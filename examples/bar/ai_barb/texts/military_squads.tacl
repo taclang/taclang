@@ -1,0 +1,349 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > gather_squad, one a gathering squad: it gathers, defends and merges, its members free to every other
+-- task. military > lead_groups: where the squads stand, and the Gunslingers' fight.
+
+-- The idle army stands in gathering squads (squad_form starts an instance). Soft: a member counts as free, and any claim or
+-- allocation takes it out. m_gather orders all squads in one firing from lead_groups, not here.
+tactic gather_squad(Q: squad) "one gathering squad: it merges and breaks off; its members are free to every other task"
+  rules    P2
+  squad    mt_defend, mt_rdefend
+  soft
+  priority P4
+
+-- A Pawn squad that broke off (pf_judge: in a tower's reach, or outweighed near one) runs to our nearest larger squad out
+-- of the towers' reach, else to our nearest tower, else home.
+-- pf_sent: a break-off move went to the unit lately
+rule pf_back "a Pawn squad that breaks off joins a larger squad, else falls back to a tower or home"
+  when     count(squad_movers) > 0
+  do       move_to(unit: U, to: pf_join) for U in squad_movers if move_due(U, pf_join);
+           mark pf_sent(U) for bar.pf_resend_s for U in squad_movers if move_due(U, pf_join)
+  with     squad_movers: set(own_unit) = {U in movers : squad_of(U) = Q}
+           -- Where a squad goes that breaks off: to the nearest stronger squad, else to the nearest tower of ours, else home.
+           pf_join: point = (squad_centre(pf_host)                                       if pf_host != none;
+              pos(argmin over D in pf_towers of dist(pos(D), squad_centre(Q)))   if count(pf_towers) > 0;
+              my_start(self)                                                 otherwise)
+           move_due(U: own_unit, P: point) = P != none and dist(pos(U), P) > bar.pf_arrive_elmos
+             and (not pf_sent(U) or command_at(U) = none or current_command(U) != task_move
+                  or dist(command_at(U), P) > bar.pf_same_elmos)
+           movers: set(own_unit) = {U in own(combat) : U.done and pf_held(U) and not micro_held(U)}
+           pf_host: squad = argmin over R in hosts of dist(squad_centre(R), squad_centre(Q))
+           pf_towers: set(own_unit) =
+             {D in own(defence) : D.done and type_of(D).ground_range > 0 and unit_within(D, squad_centre(Q), bar.pf_join_elmos)
+                                  and not pf_reached(pos(D))}
+           hosts: set(squad) = {R in squads() : not (R in pf_squads) and count(lb_units(R)) > 0 and lb_force(R) > lb_force(Q)
+                              and dist(squad_centre(R), squad_centre(Q)) <= bar.pf_join_elmos and not pf_reached(squad_centre(R))}
+
+-- A gathering squad near the strongest one of its sort is merged into it.
+rule m_merge "a gathering squad near the strongest of its sort merges into it"
+  when     Q in mergers
+  do       squad_merge(from: Q, into: m_merge_into(Q))
+  with     mergers: set(squad) = {Q in squads() : m_merge_into(Q) != Q and m_merge_fits(Q, m_merge_into(Q))}
+
+-- The forms that read every group at once: the gathering squads' orders, the Pawn squads' verdict at a tower, the nest
+-- hunt's choice of tower, the Gunslingers' kiting.
+tactic lead_groups "the lead of all groups at once: gathering squads, Pawn squads at towers, the nest hunt's tower, the Gunslingers' fight"
+  rules    P0
+  runs     nh_keep,
+             gsm_note, gsm_mark, gsm_go,  -- a fight, not a rescue: so not under unit_safety
+             m_gather, pf_judge
+
+-- The nest hunt keeps one tower as its target until it dies. It gives the tower up for a while when it waited long and
+-- never went in; artillery at work on the tower earns a longer wait.
+-- nh_tgt: the nest hunt's tower, kept until it dies or the hunt gives up
+rule nh_keep "the nest hunt keeps its tower until it dies, or gives it up after a long wait"
+  when     nh_target != none
+  do       mark nh_tgt(nh_target) for bar.nh_hold_s if not nh_give_up(nh_target);
+           mark nh_gave(nh_target) for bar.nh_retry_s if nh_give_up(nh_target)  -- the hunt gave that tower up lately
+
+-- The costly tests, done once a think for the rules below. Keep it at P0 and before gsm_go, so a
+-- group is held in the first think it has a target.
+-- Every Gunslinger's last clear place is noted too, renewed at most once in gsb_note_s: the way back it came.
+-- gsm_on_m: its group has a target (noted once a think by gsm_note; a direct read would pass the host's step budget)
+-- gsa_bail_m: alone, it left a fight it could not win a moment ago
+-- gsa_off_m: alone and going back: no other job takes it (noted once a think by gsm_note)
+rule gsm_note "the Gunslingers whose group has a target, and the known enemy towers, are noted once a think"
+  do       mark gsm_on_m(U) for bar.think_s + bar.think_s for U in gsm_mavs
+             if gsm_target(U) != none;
+           mark gsa_bail_m(U) for bar.gsa_hold_s for U in gsm_mavs if gsa_lost(U);
+           mark gsa_off_m(U) for bar.think_s + bar.think_s for U in gsm_mavs if gsa_off(U);
+           micro_note(unit: U, as: gsb_from, at: pos(U)) for U in gsm_mavs
+             if gsb_clear(pos(U))
+                and (noted(U, gsb_from) = none or noted_s(U, gsb_from) >= bar.gsb_note_s);
+           mark gsm_twr_m(T) for bar.think_s + bar.think_s  -- a known built tower (noted once a think by gsm_note)
+             for T in {T in enemies() : built_tower(T)}
+  tier     remembered
+  with     gsm_target(U: own_unit): enemy tier remembered = (argmin over E in {E in gsm_cluster(U) : not gsm_covered(E)
+                                                 and enemy_cost(E) = top_metal(U)
+                                                 and their_str(U) <= bar.gsm_ratio * our_str(U)
+                                                 and our_str(U) > 0}
+                  of dist(enemy_pos(E), gsm_centre(U))
+                  if count({E in gsm_cluster(U) : not gsm_covered(E)}) > 0)
+           -- Out of every job: it leaves such a fight, or is hurt and not healed yet.
+           gsa_off(U: own_unit) =
+             gsa_alone(U) and (gsa_bail(U) or gsm_would_hurt(U) or gsm_hurt_m(U) and gsm_share(U) < bar.gsm_healed)
+           -- The target (gsm_target): the most valuable enemy no tower covers, because experience grows with the value killed; none
+           -- unless our healthy members clearly outmatch all the enemies there.
+           top_metal(U: own_unit): metal tier remembered =
+             (max over E in {E in gsm_cluster(U) : not gsm_covered(E)} of enemy_cost(E)) else 0
+           their_str(U: own_unit): 1 tier remembered = sum over E in gsm_cluster(U) of enemy_power(E)
+           -- Strengths are the sum of the units' power, the root of dps x health (the product of the summed dps
+           -- and the summed health would send two Gunslingers at four Maces).
+           our_str(U: own_unit): 1 = sum over V in healthy(U) of power(V)
+           -- The healthy members; in an all-hurt group the kept fighter counts as one (otherwise such a group
+           -- would never have a target, and nobody would go on fighting).
+           healthy(U: own_unit): set(own_unit) = {V in gsm_group(U) : not gsm_would_hurt(V)}
+             + {V in gsm_group(U) : gsm_exempt(V) and count({W in gsm_group(U) : not gsm_would_hurt(W)}) = 0}
+
+-- A hurt Gunslinger is out until it has healed itself well above the hurt share, with company or alone; the kept
+-- fighter of an all-hurt group is not marked.
+-- gsm_hurt_m: hurt and out healing until gsm_healed of its health
+rule gsm_mark "a hurt Gunslinger stays marked as out healing until it has healed"
+  do       mark gsm_hurt_m(U) for bar.think_s + bar.think_s for U in gsm_mavs
+             if
+                gsm_share(U) < bar.gsm_healed
+                and (gsm_would_hurt(U) or gsm_hurt_m(U)) and not gsm_exempt(U)
+  priority P3
+
+-- Gunslingers attack in groups, only enemies they outmatch, and always in motion. A hurt one steps back out of reach and
+-- heals itself; of a big all-hurt group the healthiest keeps fighting.
+-- A hurt one goes back the way it came (gsm_back_pt) while a threat reaches it, hit it lately, or stands within
+-- gsm_back_elmos beyond such a reach; alone or in a group, whatever task holds it outside a probe.
+rule gsm_go "Gunslingers in a group strafe round a weaker enemy; the hurt step back and heal"
+  when     count(gsm_mine) > 0
+  claims   unit(gsm_mine, as: own_gsm)
+  do       move_to(unit: U, to: kite_pt(U)) for U in gsm_mine
+             if gsm_on_m(U) and not gsa_bail(U) and gsm_near(U) != none and (not gsm_hurt_m(U) or gsm_exempt(U))
+                and kite_pt(U) != none;
+           move_to(unit: U, to: gsm_back_pt(U)) for U in gsm_mine
+             if (gsm_hurt_m(U) and not gsm_exempt(U) or gsa_bail(U)) and gsm_back_pt(U) != none and gsb_back_due(U)
+  tier     remembered
+  -- The next strafing point. A point that fails the sidestep test is replaced first by the other side, then by
+  -- gsb_kite_back_elmos toward the way back.
+  with     kite_pt(U: own_unit): point tier remembered = (
+              kite_base(U, gsm_side(U))
+                  if kite_base(U, gsm_side(U)) != none and not kite_bad(U, kite_base(U, gsm_side(U)));
+              kite_base(U, 0 - gsm_side(U))
+                  if kite_base(U, 0 - gsm_side(U)) != none
+                     and not kite_bad(U, kite_base(U, 0 - gsm_side(U)));
+              toward(pos(U), gsm_back_pt(U), bar.gsb_kite_back_elmos)
+                  if kite_base(U, gsm_side(U)) != none and gsm_back_pt(U) != none)
+           -- The next strafing point at a given side: at its distance from the enemy, shifted sideways, so the unit always moves.
+           kite_base(U: own_unit, S: 1): point tier remembered =
+             (aside(toward(enemy_pos(gsm_near(U)), pos(U), gsm_stand(U)), enemy_pos(gsm_near(U)),
+                    bar.gsm_strafe_elmos, S)
+                  if gsm_near(U) != none)
+           -- The strafe side, by the unit's side of the line from the enemy through the group's centre: it flips as the unit crosses
+           -- that line, which keeps it in motion.
+           gsm_side(U: own_unit): 1 tier remembered =
+             (1 if across(pos(U), enemy_pos(gsm_near(U)), gsm_centre(U)) >= 0;
+              -1 otherwise)
+           -- No sidestep into a threat: P lies in the reach of more such enemies than U's present place, or in the
+           -- reach of a tower that does not reach U now.
+           kite_bad(U: own_unit, P: point) tier remembered = P != none and (n(P) > n(pos(U)) or new_tower(U, P))
+           -- How many such reaches hold P (the sidestep test counts them).
+           n(P: point): 1 tier remembered = count({E in gsb_foes(P) : in_reach(P, E, bar.gsb_pad_elmos)})
+           -- A tower holds P that does not reach U now.
+           new_tower(U: own_unit, P: point) tier remembered =
+             some T in gsb_foes(P) : built_tower(T) and in_reach(P, T, bar.gsb_pad_elmos)
+                                     and not in_reach(pos(U), T, bar.gsb_pad_elmos)
+
+-- A gathering squad fights the nearest intruder it outweighs; with none it goes to a threatened metal spot it can clear, else
+-- stands at the front. One firing for all squads: a firing's marks are dropped when all its orders are refused.
+-- m_gsent: a gathering unit was ordered lately (no re-order while idle short of its goal)
+-- m_gquick: a gathering unit was ordered within the last mil_gather_repeat_s
+-- m_qtgt: a gathering squad's target, kept until its next re-target
+rule m_gather "a gathering squad defends our territory, else stands at the front"
+  do       fight_to(unit: U, to: wl_gpt(U)) for U in gatherers if gather_due(U) and can_walk(U, m_gpt(U));
+           mark m_gsent(U) for bar.mil_retarget_s for U in gatherers if gather_due(U);
+           -- one held where it stands (fnt_gather) counts as just ordered there: no target takes it at once
+           mark m_gquick(U) for bar.mil_gather_repeat_s for U in gatherers if gather_due(U) or m_gpt(U) = pos(U);
+           mark m_qtgt(Q, m_qdtarget(Q)) for bar.mil_retarget_s for Q in m_gather_squads
+             if m_qdtarget(Q) != none and count(m_qkept(Q)) = 0
+  priority P2
+  with     gatherers: set(own_unit) =
+             {U in own(combat) : squad_of(U) != none and not pf_held(U) and not claimed(U) and not posted(U) and not st1(U)}
+           gather_due(U: own_unit) = (not m_gquick(U)
+                  and (count(m_qkept(squad_of(U))) = 0 and m_chase_due(U, m_gpt(U))
+                       or not m_gsent(U) and m_order_due(U, m_gpt(U)))  if wl_gpt(U) = m_gpt(U);
+              not m_gquick(U) and wl_walk_due(U, m_gpt(U), wl_gpt(U)) and not_engaged(U, bar.mil_engaged_elmos)  otherwise)
+           -- A unit at its post or on its way there stays with it; its gathering squad (m_gather) calls it only to an enemy the
+           -- squad answers. Without this test the two rules order the same idle units in turn.
+           posted(U: own_unit) = noted(U, cq_post_key) != none and cq_postmark(noted(U, cq_post_key)) and not cq_sq_busy(U)
+             and (cq_ordered(U)
+                  or dist(pos(U), uw_pt(U, toward(noted(U, cq_post_key), my_start(self), bar.cq_post_off_elmos))) <= bar.cq_post_r_elmos)
+           -- A unit of the field army: a task has had it once (note cq_fld). Between two tasks its squad does not order it, else it
+           -- would walk to the front and back; it waits where it stands for the next task or the army's post (cq_hold).
+           st1(U: own_unit) = cq_one and noted(U, cq_fld) != none and hold_armyu(U)
+
+-- Pawns die to towers and to stronger groups without a return: the squad leaves and joins others (pf_join).
+-- pf_out: the squad breaks off (renewed every think while its place is not fit)
+rule pf_judge "a Pawn squad standing in a tower's reach or outweighed near it breaks off for a while"
+  do       mark pf_out(Q) for bar.pf_hold_s for Q in pf_squads if bad_here(Q)
+  priority P1
+  with     bad_here(Q: squad) = pf_reached(squad_centre(Q)) or not pf_strong_at(Q, squad_centre(Q))
+
+query gsm_share(U: own_unit): 1 = health_of(U) / max_health_of(U)
+
+query gsm_centre(U: own_unit): point = median_of(gsm_group(U))
+
+-- Hurt now, whether marked or not.
+query gsm_would_hurt(U: own_unit): bool = gsm_share(U) < bar.gsm_hurt
+
+-- The kept fighter: in a big group with every member hurt, the healthiest one goes on fighting, but not below
+-- gsb_low of its health: then everybody goes back.
+query gsm_exempt(U: own_unit): bool =
+    count(gsm_group(U)) >= bar.gsm_rot_n
+    and count({V in gsm_group(U) : gsm_would_hurt(V)}) = count(gsm_group(U))
+    and (U = argmax over V in gsm_group(U) of gsm_share(V))
+    and (gsm_share(U) >= bar.gsb_low)
+
+-- The armed enemies round the group, remembered towers too.
+query gsm_cluster(U: own_unit): set(enemy) tier remembered =
+    {E in enemies_near(gsm_centre(U), bar.gsm_seek_elmos) : armed_ground(E)}
+
+-- Covered by a known enemy tower. A tower covers itself, so none is ever a target.
+query gsm_covered(E: enemy): bool tier remembered =
+    some T in enemies_near(enemy_pos(E), bar.gsm_seek_elmos) :
+        gsm_twr_m(T) and in_reach(enemy_pos(E), T, 0)
+
+-- The enemy the unit keeps its distance from in the fight: the nearest one no tower covers.
+query gsm_near(U: own_unit): enemy tier remembered =
+    argmin over E in {E in gsm_cluster(U) : not gsm_covered(E)} of dist(enemy_pos(E), pos(U))
+
+-- The distance it keeps: a share of its own range, and outside the enemy's range where that is shorter.
+query gsm_stand(U: own_unit): elmos tier remembered =
+    max(gsm_range * bar.gsm_stand_share,
+        enemy_type(gsm_near(U)).ground_range + bar.gsm_foe_pad_elmos)
+        if enemy_type(gsm_near(U)) != none
+           and enemy_type(gsm_near(U)).ground_range < gsm_range;
+    gsm_range * bar.gsm_stand_share otherwise
+  with     gsm_range: elmos = type_of(U).ground_range * (1 + bar.gsm_xp_scale * xpl / (1 + xpl))
+           -- The unit's range as it grew with experience, by the game's own formula.
+           xpl: 1 = bar.gsm_xp_k * xp_of(U)
+
+query gsb_foes(P: point): set(enemy) tier remembered =
+    {E in enemies_near(P, bar.trk_scan_elmos) : foe(E)}
+  -- The enemies a way back and a sidestep must not walk into: every known armed ground enemy and tower.
+  with     foe(E: enemy) tier remembered = armed_ground(E) or built_tower(E)
+
+-- Out of every such reach (their range + gsb_pad_elmos).
+query gsb_clear(P: point): bool tier remembered =
+    P != none and count({E in gsb_foes(P) : in_reach(P, E, bar.gsb_pad_elmos)}) = 0
+
+-- The distance to the nearest such enemy, or beyond the scan when there is none near P.
+query gsb_near_d(P: point): elmos tier remembered =
+    (min over E in gsb_foes(P) of dist(enemy_pos(E), P)) else bar.trk_scan_elmos + bar.trk_scan_elmos
+
+-- P is nearer to such an enemy than U stands now.
+query gsb_nearer(P: point, U: own_unit): bool tier remembered =
+    P != none and gsb_near_d(P) < gsb_near_d(pos(U))
+
+-- A threat reaches U, or is less than gsm_back_elmos beyond reaching it: some such enemy holds U within its range plus
+-- that pad.
+query gsb_reach_near(U: own_unit): bool tier remembered =
+    some E in gsb_foes(pos(U)) : in_reach(pos(U), E, bar.gsm_back_elmos)
+
+-- A hurt one goes back while such a threat reaches it or hit it in the last gsb_hit_s.
+query gsb_back_due(U: own_unit): bool tier remembered =
+    hit_s(U) <= bar.gsb_hit_s or gsb_reach_near(U)
+
+-- Where a hurt one goes back to: the noted place it came from, else gsb_step_elmos toward our front, never
+-- nearer to the nearest such enemy than it stands now -- then our start.
+query gsm_back_pt(U: own_unit): point tier remembered =
+    noted(U, gsb_from) if from_ok;
+    rch_pt(U, my_start(self)) if gsb_nearer(step_pt, U);
+    step_pt otherwise
+  -- The noted way back still counts: out of every such reach, at least gsb_min_elmos away, and not nearer than U now.
+  with     from_ok tier remembered = noted(U, gsb_from) != none and gsb_clear(noted(U, gsb_from))
+             and dist(pos(U), noted(U, gsb_from)) >= bar.gsb_min_elmos and not gsb_nearer(noted(U, gsb_from), U)
+           -- gsb_step_elmos from U toward our front, made walkable.
+           step_pt: point tier remembered = rch_pt(U, toward(pos(U), gsb_front, bar.gsb_step_elmos))
+           -- Our front for the way back: the army's point, unless it is nearer to such an enemy than U itself, else our start.
+           gsb_front: point tier remembered = (m_army_point if m_army_point != none and not gsb_nearer(m_army_point, U);
+              my_start(self) otherwise)
+
+-- The Gunslingers the micro holds: fighting a target or out healing, also one alone.
+-- In an attack that has set out (psh_m) only the hurt and the one that leaves: no strafing, the others go
+-- with the attack's orders.
+query gsm_mine: set(own_unit) =
+    {U in gsm_mavs : (gsm_on_m(U) or gsm_hurt_m(U) or gsm_exempt(U) or gsa_bail(U))
+                     and (not psh_m(U) or gsm_hurt_m(U) and not gsm_exempt(U) or gsa_bail(U))}
+
+-- Alone: no other Gunslinger near, and no probe's unit. It fights as a group does, and leaves
+-- a fight it cannot win before it is hit: from full health it can die within seconds.
+query gsa_alone(U: own_unit): bool =
+    type_is(type_of(U), gunslinger) and count(gsm_group(U)) = 1 and not cqp_mine(U)
+
+-- Our strength round it, whatever the type: a lone Gunslinger among a strong push stays in it.
+query gsa_ours(U: own_unit): 1 =
+    sum over V in {V in own(combat) : V.done and not m_scout(V) and not air_unit_own(V)  -- air: our ground strength
+                                      and unit_within(V, pos(U), bar.gsm_group_elmos)} of power(V)
+query gsa_lost(U: own_unit): bool tier remembered =
+    gsa_alone(U) and (sum over E in threats of enemy_power(E)) > gsa_share * gsa_ours(U)
+  -- What reaches it or nearly does (gsm_back_elmos): known towers, and mobile enemies seen lately.
+  with     threats: set(enemy) tier remembered = {E in gsb_foes(pos(U)) : in_reach(pos(U), E, bar.gsm_back_elmos)
+                                      and (built_tower(E) or last_seen_s(E) <= bar.gsa_seen_s)}
+           -- With no fighter of ours near it leaves whatever it does not outmatch (gsm_ratio, the test for its own attack): between
+           -- the two shares it would neither fight nor leave.
+           gsa_share: 1 = (bar.gsm_ratio if gsa_ours(U) <= power(U); bar.gsa_beat otherwise)
+query gsa_bail(U: own_unit): bool = gsa_alone(U) and (gsa_lost(U) or gsa_bail_m(U))
+
+query m_merge_into(Q: squad): squad =
+    top_dom(mt_defend)  if squad_mission_of(Q) = mt_defend;
+    top_dom(mt_rdefend) otherwise
+  -- The strongest squad on task X.
+  with     top_dom(X: m_task): squad = m_top_land(X)
+query m_merge_fits(Q: squad, R: squad): bool = dist(squad_centre(R), squad_centre(Q)) <= bar.mil_defend_merge_elmos
+
+query m_qdgoal(Q: squad): point tier remembered = enemy_pos(m_qdtarget(Q)) if m_qdtarget(Q) != none; m_qcgoal(Q) otherwise
+-- The squad's defence target lies behind this unit: for it there is none, it goes where a squad without a target goes. A
+-- raid at our main base is everybody's, and a unit still far behind the front (farther than what counts as at it) answers
+-- as ever. A unit the raid answer took is its task's, not the squad's.
+query m_dt_behind(U: own_unit): bool tier remembered =
+    m_qdtarget(squad_of(U)) != none and not fnt_lets(U, m_qdgoal(squad_of(U)))
+    and dist(m_qdgoal(squad_of(U)), my_start(self)) > m_base_range
+    and not (fnt_pt != none and fnt_uw(U) > fnt_way(fnt_pt) + bar.fnt_ring_elmos)
+-- Where a gathering squad without a target goes: the nearest threatened free spot it can clear, else the front.
+query m_qcgoal(Q: squad): point tier remembered =
+    (argmin over S in clear_spots of dist(S, squad_centre(Q)))
+      else (sea_front if mg_sea_squad;
+            fnt_pt if fnt_pt != none and fnt_way(m_front) < fnt_way(fnt_pt);  -- one front: no squad gathers past it
+            m_front otherwise)
+  with     clear_spots: set(point) = {S in unsafe_free : m_qpow(Q) >= bar.eg_clear_beat * m_threat(S) and pf_ok(Q, S)}
+           sea_front: point = mg_centre(type_of(m_qlead(Q)))
+           -- A squad led by hovercraft or sea-floor units on a closed map: with nothing to answer it stands
+           -- at its own type's centre (sea_front).
+           mg_sea_squad = m_qlead(Q) != none
+             and mg_closed and mg_water(type_of(m_qlead(Q))) and not mg_ship(type_of(m_qlead(Q)))
+           -- Free metal spots on our half, near an extractor of ours, that an enemy threatens.
+           unsafe_free: set(point) = {S in metal_spots() : eg_on and spot_free(S) and not spot_taken(S) and eg_on_half(S)
+                                   and not spot_safe(S) and near_ours(S)}
+           near_ours(S: point) =
+             some X in own(extractor) : dist(pos(X), S) > bar.spot_elmos
+
+query wl_gpt(U: own_unit): point tier remembered = wl_walk(U, m_gpt(U), gat)
+  -- On the way to where its squad stands, a unit walks clear of the walls: not alone, not to an enemy, and not when its own place was
+  -- moved out of a danger, for each such place would need a map of ways.
+  with     gat tier remembered =
+             count(lb_units(squad_of(U))) > 1 and (m_qdtarget(squad_of(U)) = none or m_dt_behind(U))
+             and m_gpt(U) = m_qcgoal(squad_of(U))
+
+query m_gpt(U: own_unit): point tier remembered =
+    fnt_gather(U, sea_snap(U, paf_out(dz_pt(U, gw_go(U, uw_pt(U, gpt))))))
+  with     paf_out(P: point): point = (P           if P = none;
+              P           if dist(P, my_start(self)) <= bar.dz_home_elmos or not blind(P);
+              o1(P)   if not blind(o1(P));
+              o2(P)   otherwise)
+           -- Where a squad's unit gathers: the squad's goal, moved out of tower reach, deep water, a guarded way and blind fire,
+           -- then snapped into the unit's own area (a ship of a squad whose goal is on land stays on water).
+           gpt: point tier remembered = (lt_wait(trk_pt(U, m_qcgoal(squad_of(U))))   if m_dt_behind(U);
+              trk_pt(U, m_qdgoal(squad_of(U)))            if m_qdtarget(squad_of(U)) != none;
+              lt_wait(trk_pt(U, m_qdgoal(squad_of(U))))   otherwise)
+           -- Blind fire: our units near the place lately lost health to enemies nobody saw. The point steps toward our start, once
+           -- or twice, until it is out of it; near home it stays.
+           blind(P: point) = blind_fire_near(P, bar.paf_blind_elmos, bar.paf_blind_s) >= bar.paf_blind_health
+           o1(P: point): point = toward(P, my_start(self), bar.paf_out_elmos)
+           o2(P: point): point = toward(P, my_start(self), bar.paf_out_elmos + bar.paf_out_elmos)
+
+-- A member of a squad that breaks off: it takes no gathering or strike orders meanwhile.
+query pf_held(U: own_unit): bool = pf_on and squad_of(U) != none and pf_out(squad_of(U)) and squad_of(U) in pf_squads

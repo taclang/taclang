@@ -1,0 +1,203 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- builder > reclaim_job: wrecks on the way, near and anywhere, for a stalled factory, by the Lazarus; trees while
+-- energy is short.
+
+tactic reclaim_job(J: bj_job) "the reclaims: wrecks near, far and on the way, while metal is short, the Lazarus' wrecks, the trees"
+  rules    P3
+  grouped
+  priority P4
+  leaves   when bj_left(U)
+  runs     rcw_on_way, wp_keep, wreck_party, reclaim_near, reclaim_any, gf_stall_reclaim, bg_laz_reclaim, tr_idle
+
+-- While metal is short, a constructor walking to its job reclaims a safe wreck in its reach, or a short detour away while
+-- metal stalls, with its job queued behind.
+rule rcw_on_way "a constructor walking to its job reclaims a wreck in its reach on the way (a short detour while metal stalls), then goes on"
+  do       reclaim(unit: B, target: rcw_target(B)) for B in walkers;
+           build(unit: B, type: command_type(B), at: command_at(B), queue: 1)
+             for B in walkers if current_command(B) = task_build;
+           mark tow_queued(B) for bar.tow_queued_s for B in walkers if current_command(B) = task_build and stw_tower(command_type(B));
+           reclaim(unit: B, at: command_at(B), radius: bar.bd_rec_radius_elmos, queue: 1)
+             for B in walkers if current_command(B) = task_reclaim;
+           mark rcw_sent(B) for bar.rcw_sent_s for B in walkers  -- reclaim on the way ordered lately
+  -- the reclaim is the builder's membership of reclaim_job, for rcw_hold_s
+  -- one firing for all walkers: with `each B` a second walker to the same build place is refused whole
+  claims   unit(walkers, as: own_wrcl, life: 1)
+  priority P1
+  with     walkers: set(own_unit) = {B in own(constructor) : short and walking(B) and rcw_target(B) != none}
+           short = metal_stock(self) < metal_cap(self) * bar.rcw_metal_share
+           walking(B: own_unit) = flc_builder(B) and B.done and not B.idle and not retreating(B) and count(options(B)) > 0
+             and type_of(B).build_power > 0 and not tc_keep(B) and bj_free(B) and not rcw_sent(B) and not flc_held(B)
+             and command_at(B) != none and not in_build_range(B, command_at(B)) and queued_builds(B) <= 1
+             and (current_command(B) = task_build and command_type(B) != none and command_unit(B) = none  -- not off a begun frame
+                  or current_command(B) = task_reclaim and dist(pos(B), command_at(B)) > bar.rcw_detour_elmos)
+             and not flc_walk_bad(B) and not rp_booked(B)
+             and not wp_on(B)  -- the wreck party's walk stays under the guard's watch (a wreck on the way would end it)
+
+-- The wreck party: while the metal store is under wp_store_metal and the front holds big wrecks far from our start
+-- (the middle, under our army), up to wp_share of the mobile constructors without better work go there and take the
+-- largest first. The danger tests are those of the other reclaims (safe_at, flc_job_ok, escort_ok); no claim as
+-- own_wrcl, so the guard watches the walk.
+rule wp_keep "a member of the wreck party stays one while it reclaims"
+  do       mark wp_on(B) for bar.wp_hold_s
+             for B in own(constructor) if wp_on(B) and current_command(B) = task_reclaim and wp_now
+  priority P3
+
+goal wreck_party "while metal is short and the front holds big far wrecks, idle and helping constructors reclaim the largest"
+  each     B in {RX in wp_cands : wp_on(RX) or RX = wp_join and count(wp_members) < wp_mobile * bar.wp_share}
+             : wp_wreck(B) != none
+  where    X = wp_wreck(B)
+  when     wp_now
+  score    feature_metal(X)
+  do       reclaim(unit: B, target: X); mark wp_on(B) for bar.wp_hold_s
+  priority P1
+
+query wp_now: bool =
+    metal_stock(self) < bar.wp_store_metal
+    and (sum over X in wp_wrecks of feature_metal(X)) >= bar.wp_total_metal
+query wp_wrecks: set(feature) =
+    {X in features_near(my_start(self), bar.wp_look_elmos) : feature_metal(X) >= bar.wp_wreck_metal
+       and dist(feature_pos(X), my_start(self)) >= bar.wp_far_elmos and fl_secure(feature_pos(X))
+       and safe_at(feature_pos(X))}
+query wp_big: feature = argmax over X in wp_wrecks of feature_metal(X)
+query wp_members: set(own_unit) = {B in own(constructor) : wp_on(B)}
+query wp_mobile: 1 = count({B in own(constructor) : B.done and type_of(B).speed > 0})
+-- Without better work: idle, guarding, or helping a begun building or unit (which metal short cannot feed).
+query wp_cands: set(own_unit) =
+    {B in own(constructor) : wp_now and B.done and type_of(B).speed > 0 and count(options(B)) > 0 and not retreating(B)
+       and (B in ready_builders or wp_assists(B) and not flc_held(B) and not rp_booked(B) and not lft_held(B))
+       and not fkf_keep(B) and not isk_keep(B) and jk_spot(B) = none}
+query wp_assists(B: own_unit): bool =
+    current_command(B) = task_guard
+    or current_command(B) = task_repair and command_unit(B) != none and not command_unit(B).done
+query wp_may(B: own_unit, X: feature): bool =
+    reach_ok(B, feature_pos(X)) and escort_ok(B, feature_pos(X))
+    and (type_of(B).dps > 0 or not rb_wait_near(feature_pos(X))) and flc_job_ok(B, feature_pos(X))
+-- One member a think joins: of those that may take some wreck of them (the largest may lie in water too deep for it),
+-- the one nearest the largest.
+query wp_join: own_unit =
+    argmin over B in {B in wp_cands : not wp_on(B) and (some X in wp_wrecks : wp_may(B, X))}
+      of dist(pos(B), feature_pos(wp_big))
+-- The largest first: the largest within wp_local_elmos of where it stands, else the largest anywhere (no long walks
+-- from wreck to wreck in the pile).
+query wp_wreck(B: own_unit): feature = wp_local(B) else wp_any(B)
+query wp_local(B: own_unit): feature =
+    argmax over X in {X in wp_wrecks : dist(pos(B), feature_pos(X)) <= bar.wp_local_elmos and wp_may(B, X)
+                                         and not wp_taken(B, feature_pos(X))} of feature_metal(X)
+query wp_any(B: own_unit): feature =
+    argmax over X in {X in wp_wrecks : wp_may(B, X) and not wp_taken(B, feature_pos(X))} of feature_metal(X)
+query wp_taken(B: own_unit, P: point): bool =
+    some V in wp_members : V != B and current_command(V) = task_reclaim and command_at(V) != none
+      and dist(command_at(V), P) <= bar.rc_taken_elmos
+
+-- While metal is not full, an idle builder reclaims a wreck a short walk away, when it is nearer than its nearest open
+-- spot. Beyond rc_free_walk_elmos only one builder a think is sent.
+goal reclaim_near "an idle builder reclaims a wreck near it, nearer than its nearest extractor task, while metal is not full"
+  twin     com(B, feature_pos(X), rcw_secs(B, X))
+  each     B in {RX in ready_builders : not com_is(RX)} : reclaim_target(B, reclaim_near_elmos(B)) != none and reclaim_first(B)
+                                 and not ssp_held(B)
+                                 and not (help_frame(B) != none)
+                                 and (
+                                      dist(pos(B), feature_pos(reclaim_target(B, reclaim_near_elmos(B)))) <= bar.rc_free_walk_elmos
+                                      or B = argmin over V in {V in ready_builders : reclaim_target(V, reclaim_near_elmos(V)) != none}
+                                               of dist(pos(V), feature_pos(reclaim_target(V, reclaim_near_elmos(V)))))
+  where    X = reclaim_target(B, reclaim_near_elmos(B))
+  when     reclaim_ok
+  score    -dist(pos(B), feature_pos(X))
+  do       reclaim(unit: B, target: X)
+  priority P1
+  with     reclaim_first(B: own_unit) = no_spot_task(B)
+             or dist(pos(B), feature_pos(reclaim_target(B, reclaim_near_elmos(B)))) < nearest_spot_elmos(B)
+
+-- While metal is not full, an idle builder with no other task, held ones too, reclaims the nearest wreck within
+-- reclaim_any_elmos. Beyond rc_free_walk_elmos only one builder a think is sent.
+goal reclaim_any "an idle builder with no task reclaims the nearest wreck it can reach safely while metal is not full"
+  twin     com(B, feature_pos(X), rcw_secs(B, X))
+  each     B in {RX in ready_builders : not com_is(RX)} : reclaim_target(B, bar.reclaim_any_elmos) != none
+                                 and (
+                                      dist(pos(B), feature_pos(reclaim_target(B, bar.reclaim_any_elmos))) <= bar.rc_free_walk_elmos
+                                      or B = argmin over V in {V in ready_builders : reclaim_target(V, bar.reclaim_any_elmos) != none}
+                                               of dist(pos(V), feature_pos(reclaim_target(V, bar.reclaim_any_elmos))))
+  where    X = reclaim_target(B, bar.reclaim_any_elmos)
+  when     reclaim_ok
+  score    -dist(pos(B), feature_pos(X))
+  do       reclaim(unit: B, target: X)
+
+-- While the metal store is nearly empty, a builder that is free, guards, or helps a build reclaims the nearest wreck near
+-- it first. A builder on a begun building it keeps (fkf_keep) stays.
+goal gf_stall_reclaim "while the metal store is nearly empty, a builder free or helping a factory reclaims a wreck near it first"
+  twin     com(B, feature_pos(X), rcw_secs(B, X))
+  each     B in {RX in own(constructor) + own(commander) : not com_is(RX)} : gf_stall and B.done and not retreating(B) and count(options(B)) > 0
+                                                    and (B in ready_builders or wp_assists(B))
+                                                    and gf_wreck(B) != none
+                                                    and not fkf_keep(B)
+  where    X = gf_wreck(B)
+  score    -dist(pos(B), feature_pos(X))
+  do       reclaim(unit: B, target: X)
+
+-- After the first minutes, while metal is not full and enough Lazarus stand idle, one reclaims the nearest safe wreck near
+-- it on our side of the map (below laz_max_axis). The laz_keep idle ones nearest our start stay as repairers.
+goal bg_laz_reclaim "an idle Lazarus reclaims the nearest wreck near it that it can reach safely, some stay as repairers"
+  each     B in own_kind(lazarus) : B.done and B.idle and bg_rec_on and may_go(B) and laz_target(B) != none
+  where    X = laz_target(B)
+  score    -dist(pos(B), feature_pos(X))
+  do       reclaim(unit: B, target: X); mark laz_sent(B) for bar.laz_sent_s  -- Lazarus sent to a wreck lately
+  with     may_go(B: own_unit) = (not laz_left(B)
+             and count({L in own_kind(lazarus) : L != B and L.done and L.idle
+                                                 and dist(pos(L), my_start(self)) < dist(pos(B), my_start(self))}) >= bar.laz_keep) and not owned_by(B, own_rpt)
+           laz_target(B: own_unit): feature =
+             argmin over X in {X in features_near(pos(B), bar.bg_rec_elmos) : feature_metal(X) >= bar.reclaim_min_metal
+                                                                              and reach_ok(B, feature_pos(X))
+                                                                              and safe_at(feature_pos(X))
+                                                                              and escort_ok(B, feature_pos(X))
+                                                                              and axis_share(feature_pos(X)) < bar.laz_max_axis}
+               of dist(pos(B), feature_pos(X))
+
+goal tr_idle "while energy is short and metal is not, an idle builder reclaims the tree nearest it near home"
+  each     B in build_builders : tr_short and class_of(type_of(B)) != commander and not type_of(B).water and tr_tree(B, bar.tr_walk_elmos) != none
+  where    X = tr_tree(B, bar.tr_walk_elmos)
+  score    -dist(pos(B), feature_pos(X))
+  do       reclaim(unit: B, target: X); mark tr_asked(feature_pos(X)) for bar.tr_again_s
+  priority P2
+
+-- The seconds of a wreck's reclaim at the builder's power.
+query rcw_secs(B: own_unit, X: feature): s =
+    feature_metal(X) * bar.rcw_work_wpm / max(type_of(B).build_power, bar.bd_bp_floor_wps)
+query rcw_target(B: own_unit): feature =
+    argmin over X in {X in features_near(pos(B), rcw_far) :
+                        feature_metal(X) >= bar.rcw_min_metal and not rc_rock(B, X) and rcw_secs(B, X) <= bar.rcw_max_s
+                        and (rcw_in_reach(X) or feature_metal_near(feature_pos(X), bar.rcw_field_elmos) >= bar.rcw_field_metal)
+                        and safe(feature_pos(X))}
+      of dist(pos(B), feature_pos(X))
+  with     rcw_far: elmos = (bar.rcw_detour_elmos if stall; type_of(B).build_range + bar.rcw_reach_elmos otherwise)
+           rcw_in_reach(X: feature) = dist(pos(B), feature_pos(X)) <= type_of(B).build_range + bar.rcw_reach_elmos
+           safe(P: point) = not laz_threat_near(P, bar.bd_rep_safe_elmos) and not rcw_tower(P)
+           stall = metal_stock(self) < max(bar.rcw_stall_metal, metal_cap(self) * bar.rcw_stall_share)
+           -- P lies in the reach of a known finished enemy tower (a half-built one does not fire).
+           rcw_tower(P: point) tier remembered = some E in enemies_near(P, bar.rcw_tower_scan_elmos) :
+                 static_armed(E) and enemy_built(E) >= 1
+                 and in_reach(P, E, bar.rcw_tower_pad_elmos)
+
+query reclaimers: 1 = count({B in own(constructor) + own(commander) : current_command(B) = task_reclaim})
+
+-- Reclaims are given while metal is not full nor floats in the opening and only a part of the workers reclaim.
+define reclaim_ok: bool = not metal_full and reclaimers * bar.reclaim_worker_div < workers and not float_noreclaim
+  with     float_noreclaim = now() >= bar.op_float_from_s and op_floating
+
+-- The walk to a near wreck: longer while more metal is asked for than comes in.
+query reclaim_near_elmos(B: own_unit): elmos =
+    type_of(B).speed * bar.reclaim_far_s  if metal_pull(self) * bar.reclaim_pull > mean_m;
+    type_of(B).speed * bar.reclaim_near_s otherwise
+
+-- The nearest wreck within D that B may take: in its reach where it stands or in its task area, safe, secure and escorted
+-- as a job, not at a waiting spot (unarmed builders), not another's, worth its walk (rc_ok).
+query reclaim_target(B: own_unit, D: elmos): feature =
+    argmin over X in {X in features_near(pos(B), D) : feature_metal(X) >= bar.reclaim_min_metal and not rc_rock(B, X)
+                                                      and (gf_here(B, feature_pos(X)) or reach_ok(B, feature_pos(X)))
+                                                      and safe_at(feature_pos(X)) and comm_rec_ok(B, feature_pos(X))
+                                                      and escort_ok(B, feature_pos(X))
+                                                      and (type_of(B).dps > 0 or not rb_wait_near(feature_pos(X)))
+                                                      and flc_job_ok(B, feature_pos(X)) and rc_ok(B, X)}
+      of dist(pos(B), feature_pos(X))
+
+define bg_rec_on: bool = now() >= bar.bg_rec_from_s and not metal_full
+                         and bg_idle_laz > bar.bg_rec_keep

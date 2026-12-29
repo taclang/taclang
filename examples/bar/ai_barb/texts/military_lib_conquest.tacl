@@ -1,0 +1,1356 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- Shared names of the military tasks: the conquest. The metal spots, the need of each, the groups and their stages,
+-- the probe, the holders of a cleared spot, the last spots.
+
+enum  cq_note { cq_at, cq_post_key, cq_ord, cq_way, wl_at, dj_src };  -- a member's job point; a poster's post; the place cq last ordered it to; its attack's gathering place; where an unseen shooter's shells came from (on our_com)
+enum  hold_notes { hold_key };           -- the holder's spot, noted once (noted_s is the hold's clock)
+
+-- ---- the walked way -------------------------------------------------------------------------------------------------
+
+-- Ways along the ground, for one type, the Bull: it climbs least, so where it goes the others go. The host makes a map of ways for
+-- each place a way is measured FROM, and that is dear: measure from few places (a target, our start, the army), never from a unit.
+query way_t: unit_type = kind_type(bull)
+query way_home(P: point): elmos kept = walk_dist(way_t, my_start(self), P)
+-- the place itself, or the nearest ground within cq_snap_elmos where the place is none (a spot on a mesa); none: no way there
+query way_to(P: point): point kept =
+    P if way_home(P) != none;
+    area_point(way_t, my_start(self), P, bar.cq_snap_elmos) otherwise
+query way_len(S: point, P: point): elmos kept = walk_dist(sea_t, S, P) if cq_sea(S); walk_dist(way_t, way_to(S), way_to(P)) otherwise
+
+-- A sea attack gathers, walks and falls back as a land attack does. Its ways are a submarine's:
+-- what a submarine passes, every ship passes.
+query sea_t: unit_type = kind_type(eel)
+-- the way from our shipyard's water
+query sea_home(P: point): elmos kept = walk_dist(sea_t, mg_ship_site, P)
+-- a known tower or gun reaches a ship at P
+query sea_hot(P: point): bool kept tier remembered =
+    lt_hot(P) or some T in enemies_near(P, bar.trk_scan_elmos) : enemy_type(T) != none and enemy_type(T).speed <= 0
+                   and dist(enemy_pos(T), P) <= reach_against(enemy_type(T), mg_ship_type) + bar.trk_pad_elmos
+query sea_fwd(K: point, P: point): bool tier remembered =
+    P != none and P != K and walk_dist(sea_t, K, P) != none and walk_dist(sea_t, K, P) <= bar.flt_step_elmos
+    and sea_home(K) != none and sea_home(P) != none and sea_home(P) > sea_home(K)
+-- what of the known enemy can hit a ship
+query sea_foes: set(enemy) tier remembered =
+    {E in enemies(remembered) : enemy_type(E) != none and reach_against(enemy_type(E), mg_ship_type) > 0}
+-- no more of the enemy's metal than sea_may(U) lies on U's way to P (only P's way map is read; without a way, clear)
+query sea_clear(U: own_unit, P: point): bool tier remembered =
+    walk_dist(sea_t, P, pos(U)) = none
+    or (sum over E in {E in sea_foes : dist(pos(U), enemy_pos(E)) + (walk_dist(sea_t, P, enemy_pos(E)) else dist(P, enemy_pos(E)))
+                                        <= walk_dist(sea_t, P, pos(U)) + bar.cq_def_elmos} of enemy_type(E).cost) <= sea_may(U)
+-- U's own metal; that of our ships round it divided by gf_beat, when that is more
+query sea_may(U: own_unit): metal kept =
+    max(type_of(U).cost, flt_ours(pos(U), bar.cq_def_elmos) / bar.gf_beat)
+-- a late ship joins only when its way to the meeting place leads past neither the target nor the enemy (sea_clear)
+query sea_joins(U: own_unit, S: point): bool =
+    ary_mine(U, S)
+    and (not cq_sea(S) or cq_pt(U) = S or pu_mex(S) = none
+         or way_u(U, S) + way_ln(S, pu_mex(S)) > (walk_dist(sea_t, pu_mex(S), pos(U)) else dist(pu_mex(S), pos(U))) + bar.cq_def_elmos
+            and sea_clear(U, pu_mex(S)))
+-- The middle of a sea attack: its heart, the ship with the most metal of the group within cq_gat_elmos. Round the heart
+-- nothing changes when a far ship leaves.
+query sea_core(S: point): own_unit kept = argmax over U in tv_units(S) of sea_by_m(S, pos(U)) if cq_sea(S)
+query sea_by_m(S: point, P: point): metal = sum over V in tv_units(S) of (type_of(V).cost if dist(pos(V), P) <= bar.cq_gat_elmos; 0 otherwise)
+query sea_mid(S: point): point kept = pos(sea_core(S)) if sea_core(S) != none; tv_mid(S) otherwise
+-- a ship apart from its group whose way to the stage is not clear: once the group has set out it does not go in alone
+query sea_apart(U: own_unit, S: point): bool =
+    sea_type(type_of(U)) and sea_mid(S) != none and dist(pos(U), sea_mid(S)) > bar.cq_gat_elmos
+    and not flt_follows(U, S) and not sea_clear(U, cq_stage(S))
+-- One the attack on S has let go comes back only beside its group: at the edge of sea_apart it would join and leave by
+-- turns, and each time the others would stop for it.
+query sea_let_go(U: own_unit, S: point): bool =
+    sea_type(type_of(U)) and cq_pt(U) != S and noted(U, cq_at) = S and sea_mid(S) != none and dist(pos(U), sea_mid(S)) > bar.cq_gat_elmos
+-- U comes up behind its group: the group's middle lies on U's way to the stage, and between the two lies no more of the
+-- known enemy than sea_may(U). What stands nearer the stage than the group's middle is the group's to fight.
+query flt_follows(U: own_unit, S: point): bool tier remembered =
+    g != none and u != none and dist(pos(U), sea_mid(S)) + g <= u + bar.cq_def_elmos
+    and (sum over E in {E in sea_foes : from_st(E) > g and dist(pos(U), enemy_pos(E)) + from_st(E) <= u + bar.cq_def_elmos} of enemy_type(E).cost) <= sea_may(U)
+  with     g: elmos = walk_dist(sea_t, cq_stage(S), sea_mid(S))
+           u: elmos = walk_dist(sea_t, cq_stage(S), pos(U))
+           from_st(E: enemy): elmos tier remembered = walk_dist(sea_t, cq_stage(S), enemy_pos(E)) else dist(cq_stage(S), enemy_pos(E))
+-- P is near our own water: a single ship may go there
+query sea_near(P: point): bool kept tier remembered =
+    dist(P, mg_ship_site) <= bar.sea_home_elmos  -- and water beside a shore extractor of ours, within cq_def_elmos
+    or some X in cq_ours_spots : dist(X, P) <= (bar.sea_home_elmos if cq_sea(X); bar.cq_def_elmos otherwise)
+query sea_stays(U: own_unit, P: point): bool tier remembered =
+    P = none or not sea_type(type_of(U)) or sea_near(P)
+query way_ln(S: point, P: point): elmos kept = way_len(S, P) else dist(S, P)
+
+-- The fleet fights as one or not at all.
+-- The whole fleet counts and goes; under way it turns back when worth too little.
+query flt_share(S: point): 1 = 1 if cq_sea(S); lv_army otherwise
+query flt_turns(S: point): bool tier remembered =
+    cq_sea(S) and cq_pu_off(S) and not cq_pu_went(S) and not cq_pu_bt(S)
+    and flt_able(S) < bar.flt_back_share * ary_theirs(S) and not ary_aided(S)
+-- the metal of the members that go forward and are at most flt_step_elmos of way behind the group's middle
+query flt_able(S: point): metal kept tier remembered =
+    sum over U in {U in cq_pu_fwd(S) : way_u(U, S) <= way_ln(S, tv_mid(S)) + bar.flt_step_elmos} of type_of(U).cost
+define flt_back(S: point): bool = flt_turned(S) and not cq_pu_off(S) and not cq_pu_went(S)  -- it turned back and gathers again
+define flt_holds(X: point, S: point): bool = not sea_hot(X) and flt_foes(X, bar.cq_def_elmos) <= cq_pu_gm(S)
+-- A ship in the reach of an enemy that can hit it, or just hit, neither stops nor steps back.
+query flt_fire(U: own_unit): bool tier remembered =
+    sea_type(type_of(U))
+    and (hit_s(U) <= bar.flt_hit_s
+         or some E in enemies_near(pos(U), bar.gf_look_elmos) :
+                (enemy_type(E) != none and reach_against(enemy_type(E), type_of(U)) > 0
+                 and (enemy_type(E).speed <= 0 or last_seen_s(E) <= bar.flt_seen_s)
+                 and dist(enemy_pos(E), pos(U)) <= reach_against(enemy_type(E), type_of(U)) + bar.trk_pad_elmos))
+-- The two sea sums, by metal: force_near and enemy_force_near count a submarine as nothing.
+query flt_ours(P: point, R: elmos): metal =
+    sum over U in {U in own(combat) : sea_fit_noted(U) and unit_within(U, P, R)} of type_of(U).cost
+query flt_foes(P: point, R: elmos): metal tier remembered =
+    sum over E in {E in sea_foes : dist(enemy_pos(E), P) <= R} of enemy_type(E).cost
+-- A ship goes at enemy ships as an answer or a hunt only when our ships in reach are worth their group (flt_dare), or
+-- the group is at our shipyard.
+query flt_dares(U: own_unit, E: enemy): bool tier remembered =
+    not sea_type(type_of(U)) or not sea_type(enemy_type(E)) or dist(enemy_pos(E), mg_ship_site) <= bar.cq_def_elmos
+    or flt_ours(enemy_pos(E), bar.spl_reach_elmos) >= bar.flt_dare * flt_foes(enemy_pos(E), bar.esc_group_elmos)
+-- A push does not take a ship out of a fight round it that our ships win clearly.
+query flt_busy(U: own_unit): bool tier remembered =
+    sea_type(type_of(U))
+    and some E in enemies_near(pos(U), bar.flt_busy_elmos) :
+            (enemy_type(E) != none and last_seen_s(E) <= bar.flt_busy_s and hit_lets(U, E)
+             and flt_ours(enemy_pos(E), bar.flt_busy_elmos) >= bar.gf_beat * flt_foes(enemy_pos(E), bar.flt_busy_elmos))
+
+-- The choices by ways, on land. way_least needs no map of its own: the way is at least the straight one, and at least the
+-- difference of the two ways home.
+query way_least(A: point, S: point): elmos kept =
+    max(dist(A, S), abs(way_home(way_to(A)) - way_home(way_to(S)))) if not cq_sea(S) and way_to(A) != none and way_to(S) != none;
+    dist(A, S) otherwise
+query way_army(S: point): elmos kept = (walk_dist(sea_t, ary_from(S), S) else dist(S, ary_from(S))) if cq_sea(S); way_ln(cq_anchor_pt, S) otherwise
+query way_u(U: own_unit, S: point): elmos = way_ln(S, pos(U))
+
+-- ---- one main attack ----
+-- From land level 2 on one land attack at a time takes the free army. While it lives, neither cleared nor beaten, no other
+-- land attack starts and the conquest beside it stays small; a sea attack starts as ever.
+query oma_on: bool = lv_land > 1
+query cq_whole(S: point): bool = wy_ln(S) or not wy_side(S) and (idl_to(S) or oma_on and not cq_sea(S))  -- the attack takes the free army, not only its need
+query oma_busy: bool =
+    oma_on and some K in live_keys(pd_push) : not cq_sea(K) and not cq_clr(K) and not cq_pu_bt(K)
+-- nxg_o(S): it is out, marked by cq_state (nxg_is); nxg_ld(S): the strongest of those out
+-- (a won one's next attack starts on its way: it closes once it has its group)
+query nxg_is(S: point): bool = not cq_sea(S) and (cq_pu_off(S) or cq_pu_went(S))
+    and (task_peak(cq_pu_task(S)) >= lv_enough(S) or task_age_s(cq_pu_task(S)) >= bar.nxg_wait_s)
+query nxg_lead: point tier remembered =
+    argmax over K in {K in live_keys(pd_push) : nxg_o(K) and not cq_pu_bt(K) and not cq_clr(K)} of cq_pu_gm(K) if oma_on
+-- a main attack still gathers: no other one starts
+query oma_shut: bool =
+    oma_on and some K in live_keys(pd_push) : not cq_sea(K) and not cq_clr(K) and not cq_pu_bt(K) and not nxg_o(K) and not wy_ln(K)
+-- the next group goes for the spot nearest the target of the strongest attack that is out, so they fight side by side
+query nxg_way(S: point): elmos = way_ln(ld, S) if ld != none; way_army(S) otherwise
+  with     ld: point = argmin over K in {K in live_keys(pd_push) : nxg_ld(K)} of 0
+-- who gathers at home from level 2 on waits for enough: also for what is known of the enemy on the road to the target
+query nxg_w(S: point): bool = oma_on and live(pd_push, S) and not cq_sea(S) and not nxg_o(S)
+query nxg_foe(S: point): metal kept tier remembered = wy_his(S) if wy_now and not cq_sea(S); max(gat_his(S), (road if nxg_w(S) and pu_base(S) != none; gat_his(S) otherwise)) otherwise
+  with     road: metal tier remembered =
+             sum over E in {E in enemies() : armed_ground(E) and enemy_class(E) != commander
+                            and (enemy_type(E).speed <= 0 or last_seen_s(E) <= bar.nxg_seen_s)
+                            and m_seg_dist(enemy_pos(E), pu_base(S), S) <= bar.nxg_way_elmos} of enemy_type(E).cost
+-- Goals within cq_on_elmos of each other are one fight: what our attacks that are out there have counts for us (wy_by; without
+-- the attack on S itself: wy_mates), in what a waiting one asks and in whether one is beaten.
+query wy_out(K: point): bool kept = live(pd_push, K) and not cq_sea(K) and (cq_pu_off(K) or cq_pu_went(K)) and not cq_pu_bt(K) and not cq_clr(K)
+query wy_by(S: point): metal kept tier remembered =
+    0 if cq_sea(S);
+    sum over K in {K in live_keys(pd_push) : wy_out(K) and dist(K, S) <= bar.cq_on_elmos} of cq_pu_gm(K) otherwise
+query wy_mates(S: point): metal kept tier remembered = wy_by(S) - (cq_pu_gm(S) if wy_out(S) and not cq_sea(S); 0 otherwise)
+-- what a waiting group asks to stand together; the set-out reads it
+query nxg_need(S: point): metal tier remembered =
+    max(lv_enough(S), lv_ratio(S) * nxg_foe(S) - wy_by(S)) if wy_now;  -- no cap: too weak is too weak
+    max(lv_enough(S), min(lv_ratio(S) * nxg_foe(S) - wy_by(S), bar.nxg_most_x * lv_enough(S))) otherwise
+query nxg_go(S: point): bool tier remembered =
+    here >= max(cq_pu_need(S), nxg_need(S)) and nxg_near(S) >= nxg_body(S)  -- of a big group half stands there too
+    or pu_age(S) >= bar.nxg_wait_s and here >= cq_pu_need(S) and wy_ok(S, here)
+  with     here: metal = cq_pu_here_r(S)
+-- who is farther than that from the group's body when it sets out is not with it: it stays for the next one
+query nxg_apart(U: own_unit, S: point): bool tier remembered =
+    not cq_sea(S) and mid != none and dist(pos(U), mid) > (bar.nxg_far_elmos if nxg_big(S); bar.nxg_left_elmos otherwise)
+  with     mid: point = (pos(bod_u(S)) if bod_u(S) != none; tv_mid(S) otherwise)
+-- A big group is long: its limit is nxg_far_elmos. It sets out from the front with nxg_head of it there (the front
+-- itself holds that much). On the walk that much is enough for its head only while its column is no longer than a
+-- gathering group (nxg_long): else the front's few would walk on alone. At the goal it goes in with half (nxg_half;
+-- pu_tog).
+query nxg_big(S: point): bool kept tier remembered =
+    bar.nxg_head > 0 and S != none and live(pd_push, S) and not cq_sea(S) and cq_pu_gm(S) >= bar.nxg_most_x * lv_enough(S)
+query nxg_body(S: point): metal kept tier remembered = bar.nxg_head * cq_pu_gm(S) if nxg_big(S); 0 otherwise
+query nxg_half(S: point): metal kept tier remembered = bar.atk_head_share * cq_pu_gm(S) if nxg_big(S); 0 otherwise
+-- The column: who follows the body with no gap over cq_def_elmos, four links far. Behind a gap comes another wave, nobody waits for
+-- it. Read as the mark nxg_lg.
+query nxg_long(S: point): bool kept tier remembered =
+    nxg_big(S) and bod_u(S) != none and nxg_lnk(S, nxg_lnk(S, nxg_lnk(S, nxg_lnk(S, b)))) - first > bar.cq_gat_elmos
+  with     b: elmos = way_u(bod_u(S), S)
+           first: elmos = min over U in {U in bod_ms(S) : way_u(U, S) >= b - bar.cq_gat_elmos} of way_u(U, S)
+query nxg_lnk(S: point, W: elmos): elmos kept tier remembered =
+    max(W, max over U in {U in bod_ms(S) : way_u(U, S) <= W + bar.cq_def_elmos} of way_u(U, S)) if some U in bod_ms(S) : way_u(U, S) <= W + bar.cq_def_elmos;
+    W otherwise
+query nxg_near(S: point): metal kept tier remembered =  -- what of it stands at the gathering place
+    sum over U in {U in cq_pu_fwd(S) : unit_within(U, cq_pu_stage_of(U, S), bar.nxg_close_elmos)} of type_of(U).cost
+-- ---- the enemy's known army on the way ----
+-- An attack on land goes only where it is lv_ratio times what is known of the enemy on the way: its towers and what was
+-- seen of its army in the last wy_seen_s, within nxg_way_elmos of the way and within cq_on_elmos of the goal, each unit
+-- once. An unseen way counts as open. Before wy_from_s nothing is measured: small groups and probes go out anyway.
+query wy_now: bool = now() >= bar.wy_from_s
+query wy_foe(E: enemy): bool kept tier remembered =
+    armed_ground(E) and enemy_class(E) != commander and not sea_type(enemy_type(E))
+    and (enemy_type(E).speed <= 0 or last_seen_s(E) <= bar.wy_seen_s)
+query wy_at(P: point, Q: point, R: elmos): metal kept tier remembered =  -- round P, without what stands within R of Q
+    sum over E in {E in enemies_near(P, bar.nxg_way_elmos) : wy_foe(E) and dist(enemy_pos(E), Q) > R} of enemy_type(E).cost
+query wy_end(S: point): metal kept tier remembered =  -- round the goal
+    sum over E in {E in enemies_near(S, bar.cq_on_elmos) : wy_foe(E)} of enemy_type(E).cost
+query wy_pl(S: point, F: point, D: elmos): point kept =  -- the place D of walking before S on the way from F
+    walk_toward(way_t, way_to(S), way_to(F), D) else toward(S, F, D)
+query wy_sum(S: point, F: point): metal kept tier remembered =
+    wy_end(S) + (wy_at(wy_pl(S, F, g), S, bar.cq_on_elmos) if len > g; 0 otherwise)
+    + (wy_at(wy_pl(S, F, g + g), wy_pl(S, F, g), w) if len > g + g; 0 otherwise)
+    + (wy_at(wy_pl(S, F, g + g + g), wy_pl(S, F, g + g), w) if len > g + g + g; 0 otherwise)
+    + (wy_at(F, wy_pl(S, F, last), w) if len > g; 0 otherwise)
+  with     len: elmos = way_ln(S, F)
+           g: elmos = bar.wy_gap_elmos
+           w: elmos = bar.nxg_way_elmos
+           last: elmos = (g + g + g if len > g + g + g; g + g if len > g + g; g otherwise)
+query wy_his(S: point): metal kept tier remembered = wy_sum(S, way_from(S)) if wy_now and S != none and not cq_sea(S); 0 otherwise
+query wy_ok(S: point, H: metal): bool kept tier remembered =  -- H of ours may set out; who is out already is not asked again
+    not wy_now or cq_sea(S) or cq_pu_off(S) or H + wy_by(S) >= lv_ratio(S) * wy_his(S)
+query wy_free: metal tier remembered = cq_afford_now * cq_pd_army - cq_pj_load
+-- the free army is too weak for the enemy on the way to S (wy_note marks it as wy_shut, read a think later)
+query wy_shuts(S: point): bool tier remembered = lv_ratio(S) * wy_sum(S, cq_anchor_pt) > wy_free + wy_by(S)
+-- With no open goal the army is not idle: an attack on the nearest shut spot gathers and holds the line (wy_ln). It takes the whole
+-- free army but what an open goal needs, and goes as soon as it is strong enough, so after a won fight there at once.
+query wy_waits(S: point): bool kept tier remembered =
+    wy_now  and live(pd_push, S) and not cq_sea(S) and not cq_pu_off(S) and not cq_pu_went(S) and not cq_pu_bt(S)
+    and not pkg_waits(S) and not cq_clr(S)
+    and wy_his(S) > 0  -- a way without an enemy shuts nothing, also when the free army counts below zero
+    and lv_ratio(S) * wy_his(S) > wy_free + wy_by(S) + (0 if wy_ln(S); max(cq_pu_need1(S), cq_pu_gm(S)) otherwise)
+-- One line is enough, the biggest: of two the smaller waiting one ends. With equal metal the line stays.
+query wy_two(S: point): bool =
+    wy_waits(S) and some K in live_keys(pd_push) :
+      K != S and wy_ln(K) and (cq_pu_gm(K) > cq_pu_gm(S) or cq_pu_gm(K) = cq_pu_gm(S) and not wy_ln(S))
+query wy_new: point tier remembered =
+    argmin over S in {S in metal_spots() : wy_shut(S) and pj_open(S)} of way_army(S)
+      if cq_one and cq_on_from = none and ary_land_turn and wy_free >= lv_enough(my_start(self))
+         and not (some K in live_keys(pd_push) : wy_ln(K))
+-- An open goal gets a body big enough for it while another is shut, so that the line holds; the enemy's base gets
+-- everybody.
+query wy_side(S: point): bool = wy_any(my_start(self)) and not cq_sea(S) and not ebs_pay(S) and not wy_ln(S)
+-- ... and with one body out a second one goes only while the line keeps wy_keep of the free army
+query wy_thin: bool tier remembered =
+    (some K in live_keys(pd_push) : wy_side(K) and not cq_clr(K) and not cq_pu_bt(K)) and wy_free - bar.wy_side_metal < bar.wy_keep * cq_pd_army
+query wy_want(S: point): metal kept tier remembered = max(max(cq_pu_need1(S), bar.wy_side_metal), bar.wy_more * lv_ratio(S) * wy_his(S))
+query wy_goal: point tier remembered =  -- the open goal whose body still gathers
+    argmin over K in {K in live_keys(pd_push) : wy_side(K) and not nxg_o(K) and not cq_pu_went(K) and not cq_clr(K) and not cq_pu_bt(K)} of 0
+query wy_lends(U: own_unit): bool kept tier remembered =  -- who goes from the line to it: the nearest, as many as it lacks
+    (sum over V in {V in own(combat) : wy_ln(key_of(task_of_unit(V), pd_push)) and way_u(V, wy_goal) < way_u(U, wy_goal)} of type_of(V).cost)
+    < wy_want(wy_goal) - cq_pu_gm(wy_goal)
+-- The line stands abreast across the way to the shut spot, by our finished gun or tower nearest the gathering place.
+query wy_sits(S: point): bool kept = S != none and wy_had(S) and live(pd_push, S) and not cq_pu_off(S) and not cq_pu_went(S) and not cq_pu_bt(S)
+query wy_ac(V: own_unit, S: point): elmos kept tier remembered = across(pos(V), S, cq_stage(S))
+query wy_slot(U: own_unit, S: point): point kept tier remembered =
+    aside(row_at, S, o, 1) if o >= 0; aside(row_at, S, 0 - o, 0 - 1) otherwise
+  with     n: 1 = count(cq_pu_fwd(S))
+           r: 1 = count({V in cq_pu_fwd(S) : wy_ac(V, S) < wy_ac(U, S)})
+           -- about fnt_row_n a row: by their order across, one column takes the next `rows` units, one behind the other
+           rows: 1 = wy_rows(n)
+           col: 1 = wy_col(r, rows)
+           row_at: point = toward(cq_stage(S), S, 0 - (r - col * rows) * bar.fnt_row_elmos)
+           o: elmos = (col - bar.half * (n / rows - 1)) * min(bar.wy_abreast_elmos, bar.wy_wide_elmos / max(1, n / rows))
+-- the rows of a line of N, at most eight
+query wy_rows(N: 1): 1 =
+    1                                 if N <= bar.fnt_row_n;
+    1 + 1                             if N <= bar.fnt_row_n + bar.fnt_row_n;
+    1 + 1 + 1                         if N <= bar.fnt_row_n + bar.fnt_row_n + bar.fnt_row_n;
+    1 + 1 + 1 + 1                     if N <= bar.fnt_row_n + bar.fnt_row_n + bar.fnt_row_n + bar.fnt_row_n;
+    1 + 1 + 1 + 1 + 1 + 1             if N <= (1 + 1 + 1 + 1 + 1 + 1) * bar.fnt_row_n;
+    1 + 1 + 1 + 1 + 1 + 1 + 1 + 1     otherwise
+-- R divided by M, whole (the language has no floor): by halving, up to 31
+query wy_col(R: 1, M: 1): 1 =
+    c2 + 1 if R >= (c2 + 1) * M;
+    c2 otherwise
+  with     two: 1 = 1 + 1
+           four: 1 = two + two
+           eight: 1 = four + four
+           c16: 1 = (eight + eight if R >= (eight + eight) * M; 0 otherwise)
+           c8: 1 = (c16 + eight if R >= (c16 + eight) * M; c16 otherwise)
+           c4: 1 = (c8 + four if R >= (c8 + four) * M; c8 otherwise)
+           c2: 1 = (c4 + two if R >= (c4 + two) * M; c4 otherwise)
+-- An attack on its way that learns of more than wy_turn times itself near its middle and near the rest of its way turns back at once,
+-- but not at the goal; an army that stands aside of its way does not stop it.
+query wy_turns(S: point): bool kept tier remembered =
+    live(pd_push, S) and not cq_sea(S) and (cq_pu_off(S) or cq_pu_went(S)) and not cq_pu_bt(S) and not cq_clr(S)
+    and tv_mid(S) != none and way_ln(S, tv_mid(S)) > bar.cq_stage_elmos
+    and (sum over E in {E in enemies_near(tv_mid(S), bar.wy_look_elmos) : wy_foe(E) and m_seg_dist(enemy_pos(E), tv_mid(S), S) <= bar.nxg_way_elmos} of enemy_type(E).cost)
+        > bar.wy_turn * max(cq_pu_gm(S), force_near(tv_mid(S), bar.wy_look_elmos))
+-- the spot nearest the enemy's start that we can walk to
+query oma_end: point tier remembered = argmin over K in {K in metal_spots() : way_home(K) != none} of dist(K, far_side)
+query ebs_spot: point tier remembered =   -- the base spot nearest the enemy's start that no attack of ours has
+    argmin over K in {K in metal_spots() : dist(K, far_side) <= bar.win_start_elmos and way_home(K) != none and pj_open(K)} of dist(K, far_side)
+query ebs_theirs: metal tier remembered = sum over E in {E in enemies() : ebs_foe(E)} of enemy_cost(E)
+  with     ebs_foe(E: enemy) tier remembered =
+             armed_ground(E) and enemy_class(E) = combat and enemy_type(E).speed > 0 and not sea_type(enemy_type(E))
+query ebs_pj: point = argmin over S in {S in metal_spots() : ebs_pay(S)} of dist(S, far_side) if idl_due
+query ebs_nx: point = argmin over S in {S in metal_spots() : ebs_win(S)} of dist(S, far_side)
+-- the way to the enemy's base is open to a land attack that has won F: it goes there or, too small for it, waits for
+-- the next group
+query ebs_open(F: point): bool = not cq_sea(F) and ebs_go(my_start(self)) and ebs_open_s(my_start(self))
+-- the enemy's base has a spot left to take, or an attack of ours is still at one: once it is won the army goes on to
+-- its other spots (ebs_note marks it as ebs_open_s)
+query ebs_left: bool tier remembered =
+    (some K in metal_spots() : dist(K, far_side) <= bar.win_start_elmos and way_home(K) != none
+                                  and (pj_open(K) or live(pd_push, K) and not cq_clr(K)))
+-- oma_near: S lies on the way to the enemy's base: by way of it the walk to oma_end is at most one_main_detour_elmos
+-- longer than the walk itself. A pocket behind a ridge fails this.
+-- kept: each of these three once a think for a spot, not once for every choice that walks the spots
+query oma_via(S: point): elmos kept tier remembered = way_army(S) + way_ln(oma_end, S)  -- the walk to the enemy's base by way of S
+query oma_near(S: point): bool kept tier remembered = cq_land(S) and oma_via(S) <= way_army(oma_end) + bar.one_main_detour_elmos
+-- the same from a won spot F, for where a won attack goes on far off
+query oma_on_way(T: point, F: point): bool kept tier remembered =
+    not cq_land(T) or way_ln(F, T) + way_ln(oma_end, T) <= way_ln(oma_end, F) + bar.one_main_detour_elmos
+
+-- The gathering place of an attack on land: cq_stage_elmos of walking before the spot (cq_dark_elmos under unseen fire), on the
+-- way from the member in its middle, before it has members from the army; a group already nearer gathers where it stands.
+-- Every member carries the place as a note, and the group's place is the one its members carry.
+query way_from(S: point): point =
+    pos(argmin over U in tv_units(S) of dist(pos(U), tv_mid(S))) if count(tv_units(S)) > 0;
+    mg_ship_site if cq_sea(S);
+    cq_anchor_pt otherwise
+query way_tight(S: point): point kept =
+    walk_toward(sea_t, S, way_from(S), bar.cq_stage_elmos) if cq_sea(S);
+    walk_toward(way_t, way_to(S), way_to(way_from(S)), (bar.cq_dark_elmos if cq_dark_r(S) > 0; bar.cq_stage_elmos otherwise)) otherwise
+-- The shortest way touches the walls, and so may that place. Then the place wl_off_elmos beside it is taken, on the side with more
+-- room, where it is clear of walls and as near to walk from the spot and from our start: not behind the wall.
+query way_side(S: point, L: 1): point kept = aside(way_tight(S), way_to(S), bar.wl_off_elmos, L)
+query way_wide(P: point): bool = wall_dist(way_t, P) != none and wall_dist(way_t, P) >= bar.wl_open_elmos
+query way_has(U: own_unit, S: point): bool =
+    noted(U, cq_at) = S and noted(U, cq_way) != none and noted_s(U, cq_way) <= task_age_s(pkg_task(S))
+query way_held(S: point): point kept =
+    noted(argmin over U in {U in tv_units(S) : way_has(U, S)} of dist(pos(U), S), cq_way) if some U in tv_units(S) : way_has(U, S)
+
+-- A forward place: a land spot with a turret of ours ordered (also queued), begun or standing, that no known turret
+-- or long gun reaches and where the known enemy is no stronger than we are. cq_state marks fw for fw_keep_s: the
+-- constructor's order comes and goes. Attacks meet there and idle units wait there.
+query fw_now(S: point): bool tier remembered =
+    not wet_at(S) and ((some D in own_within(defence, S, bar.tcap_elmos) : type_of(D).dps > 0 and unit_within(D, S, bar.tcap_elmos)) or xt_queued(S))
+    and not trk_hot(S) and not lt_hot(S)
+    and enemy_force_near(S, bar.cq_def_elmos, remembered) <= max(bar.cq_floor_metal, force_near(S, bar.cq_def_elmos))
+define fw_open(S: point): bool = fw(S) and not hold_secured(S)   -- its turret or extractor is not finished: it needs people
+query fw_spots: set(point) = {T in metal_spots() : fw(T)}
+query fw_any_open: bool = some T in fw_spots : fw_open(T)
+
+-- Where an attack meets before it walks on: on land the front (fnt_pt), before there is one the free army's place, the
+-- same for every goal; a fleet beside pu_mex. None: that place hardly farther than the gathering place, or a group
+-- whose middle is already past that.
+query pu_base(S: point): point kept tier remembered =
+    (walk_toward(sea_t, pu_mex(S), S, bar.cq_held_min_elmos) if cq_sea(S); pu_mex(S) otherwise)
+      if pu_mex(S) != none and way_len(S, pu_mex(S)) >= far + bar.cq_held_min_elmos
+         and (cq_sea(S) or tv_mid(S) = none or way_ln(S, tv_mid(S)) >= far + bar.cq_held_min_elmos)
+  with     far: elmos = way_ln(S, atk_place(S))
+query pu_mex(S: point): point kept tier remembered =
+    ary_mx(S) if ary_mx(S) != none;
+    ary_wx(S) if cq_sea(S) and ary_wx(S) != none;  -- another attack of that fleet meets where the fleet waits
+    none if cq_sea(S) and ary_wy(S) and (sea_home(S) else dist(S, mg_ship_site)) > bar.sea_home_elmos;  -- that fleet has nowhere to wait: not at the yard, far from the attack
+    mg_ship_site if cq_sea(S);
+    fnt_pt if fnt_pt != none;
+    fnt_home if fnt_home != none and way_len(S, fnt_home) != none  -- no front yet
+-- who gathers at pu_base: a push or a conquest group before it sets out, and a beaten push. A conquest job on a spot
+-- that a push has takes nobody (conquest_task's wants), so there only the push's state counts.
+query atk_meets(P: point): bool =
+    P != none and not cq_rr(P) and (live(pd_push, P) and (not cq_pu_off(P) and not cq_pu_went(P) or cq_pu_bt(P))
+                   or live(conquest_task, P) and not cq_went_at(P) and not live(pd_push, P))
+-- A fleet with the need, and fwd_set_out_share of itself, standing together nearer the spot than where it meets: it does not sail back
+-- to meet.
+query atk_fwd(S: point): bool kept tier remembered =
+    cq_sea(S) and pu_base(S) != none and mid != none and way_ln(S, mid) + bar.cq_held_min_elmos <= way_ln(S, pu_base(S))
+    and here >= (cq_pu_need(S) if live(pd_push, S); cq_need(S) otherwise)
+    and (here >= bar.fwd_set_out_share * atk_all(S)
+         or oma_on and cq_enough(here, (cq_pu_need(S) if live(pd_push, S); cq_need(S) otherwise), S))
+  -- With one main attack (oma_on) the place is that of the member with the most of our metal round it, not the group's middle.
+  with     mid: point = (pos(argmax over U in tv_units(S) of force_near(pos(U), bar.cq_gat_elmos)) if oma_on and count(tv_units(S)) > 0;
+                         tv_mid(S) otherwise)
+           here: metal = sum over U in {U in tv_units(S) : unit_within(U, mid, bar.cq_gat_elmos)} of type_of(U).cost
+
+-- the place D of walking before X on the way from our start; our start itself where X is nearer than that
+query way_back(X: point, D: elmos): point kept =
+    walk_toward(way_t, my_start(self), X, way_home(X) - D) if way_home(X) != none;
+    toward(X, my_start(self), min(D, dist(X, my_start(self)))) otherwise
+
+-- The waiting place P, moved back on the way to our start until no known long tower reaches it: the first of five places that is
+-- also clear of the walls, else the first out of reach, else the last.
+define lt_clear(P: point, D: elmos): bool = not lt_hot(way_back(P, D)) and way_wide(way_back(P, D))
+query lt_wait(P: point): point kept tier remembered =
+    P                                   if P = none or not lt_hot(P);
+    rows 1 .. 4: way_back(P, bar.lt_back#_elmos) if lt_clear(P, bar.lt_back#_elmos);
+    rows 1 .. 4: way_back(P, bar.lt_back#_elmos) if not lt_hot(way_back(P, bar.lt_back#_elmos));
+    way_back(P, bar.lt_back5_elmos)     otherwise
+
+-- The metal of the whole attack at S.
+query atk_all(S: point): metal kept = sum over U in tv_units(S) of type_of(U).cost
+
+-- An attack that gathers is hit at its place by a shooter nobody sees; a known long tower explains itself (lt_wait).
+query lt_fire(S: point): bool tier remembered =
+    now() >= bar.cq_keep_from_s and S != none and not cq_fli(S) and not lt_lit(S)
+    and not lt_hot(cq_stage0(S))
+    and blind_fire_near(cq_stage0(S), bar.cq_def_elmos, bar.cq_blind_s) >= bar.cq_blind_health
+    and (some U in tv_units(S) : unit_within(U, cq_stage0(S), bar.cq_def_elmos))
+
+-- A beaten attack does not wait where an armed enemy seen lately reaches its place: it goes farther back too.
+query bk_hot(S: point): bool tier remembered =
+    S != none and (cq_pu_bt(S) or atk_bt(S)) and not lt_lit(S) and not cq_sea(S)
+    and some E in enemies_near(cq_stage0(S), bar.trk_scan_elmos) : armed_mover(E) and not m_air(E) and last_seen_s(E) <= bar.uf_win_s and in_reach(cq_stage0(S), E, bar.trk_pad_elmos)
+
+-- The long tower an attack goes at first: the one nearest its gathering place among those within cq_def_elmos of its way in; and
+-- where the attack goes: that tower, then the next, then its spot.
+query lt_first(S: point): enemy kept tier remembered =
+    argmin over T in {T in lt_tws : m_seg_dist(enemy_pos(T), cq_stage0(S), cq_site_pt(S)) <= bar.cq_def_elmos}
+      of dist(enemy_pos(T), cq_stage0(S))
+      if S != none and not cq_sea(S)
+
+query lt_go(S: point): point tier remembered =
+    enemy_pos(lt_first(S)) if lt_first(S) != none;
+    enemy_pos(sh_first) if sh_first != none;
+    cq_site_pt(S) otherwise
+  -- Then what can shoot, before the spot's building: of the built turrets that reach the way in from the group's middle
+  -- (its gathering place while it has none) or the spot, the one nearest there. Not the guns of lrt_min_range_elmos and
+  -- more: a Basilica reaches every way.
+  with     sh_first: enemy tier remembered kept =
+             (argmin over T in {T in enemies() : built_tower(T) and enemy_type(T).ground_range < bar.lrt_min_range_elmos
+                                                 and way_in_reach(sh_from, cq_site_pt(S), T, 0)}
+                of dist(enemy_pos(T), sh_from)
+                if S != none and not cq_sea(S))
+           sh_from: point = tv_mid(S) else cq_stage0(S)
+
+-- ---- the conquest's spots, needs and groups -------------------------------------------------------------------------
+
+query cq_conq_gate: bool = now() >= bar.cq_from_s
+
+-- the gathering radius of a group of N: a packed disc's radius grows with the root of its members
+define cq_gat_rn(N: 1): elmos =
+    min(bar.cq_gat_elmos, bar.cq_gat_min_elmos + bar.cq_gat_unit_elmos * pow(N, bar.cq_gat_pow))
+
+-- Gathered: the group (G metal) holds the need N and most of it stands together (H metal), or after the longest wait
+-- (A its age) what stands there holds the need alone.
+define cq_one_in(G: metal, H: metal, N: metal, A: s): bool =
+    G >= N and H >= bar.cq_gat_share * G
+    or A != none and A >= bar.cq_gat_max_s and H >= N
+
+-- On land enough stands together: H, at least lv_enough and the need N, which holds the level's ratio already. The attack
+-- goes at once, whoever is still on the way follows. At sea cq_enough_x times the need.
+define cq_enough(H: metal, N: metal, S: point): bool =
+    H >= lv_enough(S) and H >= (bar.cq_enough_x if cq_sea(S); 1 otherwise) * N and H >= nxg_body(S) and not nxg_lg(S)
+define cq_land_in(G: metal, H: metal, N: metal, A: s, S: point): bool =
+    cq_one_in(G, H, N, A) or cq_enough(H, N, S)
+
+-- The guns' own attack, as cq_state marked it (cq_gm_now); after a change the old mark lives for a
+-- moment more, so the newest counts.
+-- The spot an attack moves a gun to: the guns' own attack (cq_gm_now), a gathering one too once they are with one.
+query cq_gm_spot: point = argmin over S in {S in metal_spots() : cq_fsm(S)} of since(cq_fsm(S))
+
+query cq_lkp(S: point): bool = S != none and live(pd_push, S) and cq_pu_gm(S) >= cq_pu_need(S)
+
+-- free, or a member of a conquest job: what the campaign counts and orders as its own
+define cq_free(U: own_unit): bool = free(U) or cqp_cq_u(U)
+
+-- A member its conquest job holds (a soft one reads free). `free_for` does not see the task's policy, so counts of what
+-- a taker may take leave these out.
+define cq_held(U: own_unit): bool = cqp_cq_u(U) and not free(U)
+
+-- A land spot without a known defence (its need is the floor) gets a small job, beside the one big group. A sea spot is
+-- never small: the sea army has one big group of its own.
+query cq_small(S: point): bool tier remembered = not cq_sea(S) and (cq_need(S) <= bar.cq_floor_metal or cq_rr(S))
+-- An enemy building beside or behind the front whose need is at most fnt_go_share of the free army: one conquest job at
+-- a time goes back for such a spot (cq_rr), takes only its need, the nearest first, and gathers short of the spot
+-- instead of at the front. Everything larger, and every push, keeps the front's test (rch_fit).
+query cq_rear_ok(S: point): bool tier remembered =
+    fnt_pt != none and cq_land(S) and not fnt_fore(S) and cq_theirs(S) and cq_need(S) <= bar.fnt_go_share * fnt_free_metal
+query cq_rr_new: point tier remembered =
+    argmax over P in {P in live_keys(conquest_task) : cq_live(P) and cq_rear(P)} of cq_age(P)
+      if not (some P in live_keys(conquest_task) : cq_live(P) and rr_on(P))
+  with     rr_on(P: point) = cq_rr(P) and (cq_went_at(P) or cq_rear(P))
+query cq_big_tgts: set(point) = {P in cq_tgts : not cq_isdj(P) and not cq_small(P) and not cq_sea(P)}
+query cq_big_n: 1 = count(cq_big_tgts)
+
+query cq_small_tgts: set(point) = {P in cq_tgts : not cq_isdj(P) and cq_small(P) and not cq_sea(P)}
+
+query cq_seen_r(P: point): metal tier remembered =
+    sea_res if cq_sea(P) or P != none and ground_height(P) != none and ground_height(P) < 0 - bar.sea_deep_elmos; enemy_force_near(P, bar.cq_def_elmos, remembered) otherwise
+  -- the metal at P that can hit a surface ship (mg_ship_type, our cheapest)
+  with     sea_res: metal tier remembered = sum over E in {E in enemies_near(P, bar.cq_def_elmos) : enemy_type(E) != none
+                            and reach_against(enemy_type(E), mg_ship_type) > 0} of enemy_type(E).cost
+
+-- radar dots, only a few of them: most are the enemy's buildings, not its army
+query cq_blip_r(P: point): metal tier remembered =
+    bar.cq_blip_metal * min(blips_near(P, bar.cq_def_elmos), bar.cq_blip_max_n)
+query cq_loss_r(P: point): metal = bar.cq_loss_w * lost_near(P, bar.cq_def_elmos, bar.cq_loss_s)
+
+-- a price for a shooter nobody saw: we were hit there and no known armed enemy explains it
+query cq_dark_r(P: point): metal =
+    bar.cq_dark_metal if blind_fire_near(P, bar.cq_def_elmos, bar.cq_blind_s) >= bar.cq_blind_health
+                         and not seen_armed;
+    0 otherwise
+  with     seen_armed tier remembered =
+             some E in enemies_near(P, bar.cq_def_elmos) : enemy_type(E) != none and enemy_type(E).dps > 0
+                                                           and last_seen_s(E) <= bar.cq_shooter_s
+
+-- The resistance expected at P: what we know there and the radar dots, at least what we lost there or the unseen
+-- shooter's price. Where a probe held the spot, only what is known.
+query cq_res(P: point): metal tier remembered =
+    cq_seen_r(P) if cqp_weak(P);
+    max(cq_seen_r(P) + cq_blip_r(P), max(cq_loss_r(P), cq_dark_r(P))) otherwise
+
+-- how often the place beat us lately; each time raises its need by cq_esc_mult
+query cq_lvl(P: point): 1 =
+    0 if cqp_weak(P);
+    1 + 1 + 1 if cq_e3(P);  1 + 1 if cq_e2(P);  1 if cq_e1(P);  0 otherwise
+query cq_need(P: point): metal tier remembered = max(bar.cq_floor_metal, lv_need(P) * cq_need1(P))
+-- ... and the careful need, whatever our level (levels.tacl)
+query cq_need1(P: point): metal tier remembered =
+    max(bar.cq_floor_metal, bar.cq_ratio * cq_res(P)) * pow(bar.cq_esc_mult, cq_lvl(P))
+query cq_anchor_pt: point = m_army_point else my_start(self)
+
+-- all our fit land fighters, whoever holds them
+query cq_army0: metal = sum over U in {U in own(combat) : spl_fit0(U) and not sea_type(type_of(U))} of type_of(U).cost
+
+-- a unit at home stays there until the home guard holds its share
+query cq_home_reserve(U: own_unit): bool = unit_within(U, my_start(self), m_base_range) and not home_full and not sea_type(type_of(U))
+  with     home_full = home_m > bar.cq_home_share * cq_army0
+           home_m: metal =
+             sum over U in {U in own(combat) : spl_fit0(U) and not sea_type(type_of(U)) and unit_within(U, my_start(self), m_base_range)} of type_of(U).cost
+
+-- Not the campaign's: kept home, or held by anyone but its own conquest, defend and push jobs.
+query cq_reserve(U: own_unit): bool =
+    (not cq_free(U) and not cq_sk_mine(U) and not cq_pu_mine(U)) or cq_home_reserve(U)
+query cq_fit(U: own_unit): bool = spl_fit0(U) and not cq_reserve(U)
+
+-- its squad answers an intruder
+query cq_sq_busy(U: own_unit): bool = squad_of(U) != none and cq_sqdef(squad_of(U))
+
+-- Its current order is cq's own: it walks to the place cq last ordered it to. Another rule's order ends cq's hold on it.
+query cq_ordered(U: own_unit): bool =
+    noted(U, cq_ord) != none and command_at(U) != none
+    and dist(command_at(U), noted(U, cq_ord)) <= bar.cq_post_r_elmos
+query cq_still(U: own_unit): bool = unbusy or cq_ordered(U)
+  with     unbusy = U.idle or command_at(U) = none
+
+-- ... for cq_idle_wait_s: a unit just freed may get its old holder's next order first. Probes start one a think, so a
+-- unit of which a full probe group stands free waits for them a little longer, until no probe can start: else it is
+-- taken before its probe starts (cqp_wt, a mark of cqp_state: written out here, cq_hold would nest too deep). The mark
+-- is read a think after the probe's target shows, so for a unit a probe could take (cqp_cd) the free wait is one think
+-- longer.
+query cq_on_ours(U: own_unit): bool =
+    cq_still(U) and cq_idl(U) and since(cq_idl(U)) >= bar.cq_idle_wait_s + (bar.think_s if cqp_cd(U); 0 otherwise)
+    and (since(cq_idl(U)) >= bar.cq_idle_wait_s * (1 + bar.cqp_max_groups) or not cqp_wt(U))
+query cqp_waits(U: own_unit): bool = cqp_new1 != none and cqp_could(U)
+-- a probe may start and a full group of its type stands free
+query cqp_could(U: own_unit): bool =
+    cqp_free_slot
+    and (type_is(type_of(U), marauder) and cqp_nfree(marauder) >= bar.cqp_n_mar
+         or type_is(type_of(U), bull) and cqp_nfree(bull) >= bar.cqp_n_bull
+         or type_is(type_of(U), gunslinger) and cqp_nfree(gunslinger) >= bar.cqp_n_gun
+         or type_is(type_of(U), blitz) and bar.cqp_n_blitz > 0 and cqp_nfree(blitz) >= bar.cqp_n_blitz
+         or type_is(type_of(U), pawn) and bar.cqp_n_pawn > 0 and cqp_nfree(pawn) >= bar.cqp_n_pawn)
+
+-- the field army: the fit land fighters the campaign may use
+query cq_army: metal = sum over U in {U in own(combat) : cq_fit(U) and not sea_type(type_of(U))} of type_of(U).cost
+
+-- The metal for the conquest jobs: all but the posts' share while a spot is due; the whole army when no spot is ours to
+-- post at, or under the sea focus.
+query cq_attack: metal =
+    cq_army if any_due and sfo_now;
+    cq_army if any_due and cq_one and count(cq_ours_spots) = 0;
+    cq_army * lv_army if any_due; 0 otherwise
+  with     any_due = some S in metal_spots() : cq_cand(S)
+
+-- The threat's place: the nearest armed enemy seen lately that reaches the spot; else where the shots came from, or the
+-- radar dot there; when nothing flies any more, where the last ones came from (dj_place).
+query cq_shooter(S: point): enemy tier remembered =
+    argmin over E in {E in enemies_near(S, bar.cq_look_elmos) : enemy_type(E) != none and enemy_type(E).dps > 0
+                      and last_seen_s(E) <= bar.cq_shooter_s and in_reach(S, E, bar.cq_reach_pad_elmos + bar.cq_hit_elmos)}
+      of dist(enemy_pos(E), S)
+query cq_threat_pt(S: point): point kept tier remembered =
+    (enemy_pos(cq_shooter(S)) if cq_shooter(S) != none) else (enemy_pos(blip_at(shot_pt)) if blip_at(shot_pt) != none)
+    else shot_pt else (dj_place if dj_dk(S))
+  with     blip_at(P: point): enemy tier remembered =
+             (argmin over E in {E in enemies_near(P, bar.cq_blip_snap_elmos) : enemy_type(E) = none} of dist(enemy_pos(E), P)
+                if P != none)
+           shot_pt: point = shot_from(S, bar.cq_hit_elmos, bar.cq_back_elmos)
+-- A shooter nobody sees that hits hard: where its shells came from, noted (dj_src, the latest one). The shells show it for
+-- some two seconds; the job goes on for that place when the spot is dead and nothing flies any more.
+query dj_dark_now(P: point): bool tier remembered =
+    P != none and cq_shooter(P) = none and cq_dark_r(P) > 0 and dj_shot(P) != none
+query dj_shot(P: point): point = shot_from(P, bar.cq_hit_elmos, bar.cq_back_elmos)
+query dj_place: point = noted(our_com, dj_src) if our_com != none
+query dj_goes_on(P: point): bool tier remembered =
+    live(strike, P) and cq_shooter(P) = none and dj_place != none
+    and noted_s(our_com, dj_src) <= cq_age(P) + bar.cq_hot_s and dist(dj_place, P) <= bar.cq_look_elmos  -- shells of this job, not of an older one
+query dj_dark_pt: point = argmin over S in {S in metal_spots() : cq_hot(S) and dj_dark_now(S)} of dist(S, my_start(self))
+
+-- where a job fights: a defend job at its threat, a conquest job at the spot
+query cq_task_pt(P: point): point tier remembered =
+    cq_threat_pt(P) if P != none and cq_isdj(P) and cq_threat_pt(P) != none;
+    P otherwise
+
+-- What a push wants: the spot's need, and enough against its towers that the tower keepout (kout_keep) lets it in.
+query cq_pu_need(S: point): metal tier remembered = max(bar.cq_floor_metal, lv_need(S) * cq_pu_need1(S))
+-- ... and the careful need: a push fills up to it before it goes in, so it is earlier at a higher level, not smaller
+query cq_pu_need1(S: point): metal tier remembered =
+    max(cq_need1(S), bar.tzone_beat * lg_sa_towers_metal(cq_site_pt(S), bar.cq_def_elmos))
+
+query cq_pu_mine(U: own_unit): bool =
+    task_of_unit(U) != none and instance_of(task_of_unit(U), pd_push)
+query cq_pu_task(S: point): task = task_of(pd_push, S)
+-- the push that borrows the probes' reserve now
+query rsv_k: point =
+    argmin over S in {S in live_keys(pd_push) : rsv_to(S)} of dist(S, my_start(self))
+
+-- ---- an attack on its way: halts, the way back, what comes near it --------------------------------------------------
+
+-- An attack keeps its members until it is destroyed or home again, also when our base is attacked: a push from its start,
+-- a big conquest group once it has gone in.
+query atk_locks(P: point): bool = P != none and not wy_ln(P) and (live(pd_push, P) or cq_gone_at(P))
+query atk_lock(U: own_unit): bool = atk_locks(cq_pt(U))
+-- The attack on P has set out: a push that left its assembly or went in, or the big conquest job gone in; not one that
+-- gathers, not the push that holds the line. Its members get psh_m: no micro moves them but the spread and the leave from
+-- a tower.
+query psh_out(P: point): bool =
+    P != none and not wy_ln(P)
+    and (live(pd_push, P) and (cq_pu_off(P) or cq_pu_went(P)) or cq_gone_at(P))
+
+-- An attack takes others only while its spearhead has momentum. Ships and defend jobs: closed once gone in.
+query atk_shut(P: point): bool =
+    P != none and (nxg_o(P) or atk_spent(P) or cq_pu_bt(P) or cq_pu_clr(P) if not cq_isdj(P);
+                   atk_closed(P) otherwise)
+query atk_closed(P: point): bool =
+    P != none and (cq_pu_went(P) or cq_went_at(P) and (not cq_isdj(P) or cq_dj_wait(P)))
+-- A member far from the fight of a spearhead without momentum is called back.
+query atk_late(U: own_unit, S: point): bool =
+    S != none and atk_spent(S) and not atk_near(U)
+    and (not lv_bold or cq_sea(S) or nxg_apart(U, S))  -- no holding back (level 3): who is with the body goes on
+-- the member hit lately that is nearest the spot
+query atk_front(S: point): own_unit kept =
+    argmin over U in {U in tv_units(S) : U.done and hit_s(U) <= bar.atk_steam_s} of way_ln(S, pos(U))
+-- its momentum is lost: round that member we lost as much as we dealt, and the members there are too few, or none gets
+-- forward
+query atk_tired(S: point): bool kept tier seen =
+    atk_front(S) != none and not cq_isdj(S) and lost > 0 and (not there or lost >= bar.atk_lost_share * atk_all(S))
+    and (not atk_walks(S) and not comes or worth >= bar.atk_head_share * atk_all(S))  -- on the way in one unit's fight is not the attack's
+    and dealt_near(pos(atk_front(S)), bar.cq_def_elmos, bar.atk_steam_s) <= lost
+    and (worth < max(enemy_force_near(pos(atk_front(S)), bar.cq_def_elmos, seen), bar.atk_head_share * cq_need(S))
+           and (not there or ours < max(gat_his(S), cq_loss_r(S)))  -- at the target all of ours there count, the enemy's commander only by what it kills
+         or not cq_sea(S) and not some U in head : wl_ok(U))
+  with     head: set(own_unit) = {U in tv_units(S) : unit_within(U, pos(atk_front(S)), bar.cq_def_elmos)}
+           worth: metal = sum over U in head of type_of(U).cost
+           lost: metal = lost_near(pos(atk_front(S)), bar.cq_def_elmos, bar.atk_steam_s)
+           comes: bool = cq_pu_went(S) and not cq_sea(S) and way_ln(S, pos(atk_front(S))) > bar.cq_on_elmos  -- gone in, not yet there
+           there: bool = cq_pu_went(S) and not cq_sea(S) and not comes
+           ours: metal = sum over U in {U in tv_units(S) : unit_within(U, S, bar.cq_on_elmos)} of type_of(U).cost
+-- The walk of an attack that has set out, up to its gathering place, and who waits on it for the last one.
+query atk_walks(S: point): bool kept tier remembered =
+    S != none
+    and (cq_pu_off(S) and not cq_pu_went(S)
+         or live(conquest_task, S) and cq_went_at(S) and pu_mex(S) != none and tv_mid(S) != none
+            and way_ln(S, tv_mid(S)) > way_ln(S, cq_stage(S)) + bar.cq_held_min_elmos)
+query atk_closes(S: point): bool kept tier remembered =  -- it still closes up on its walk
+    atk_walks(S) and out_s - atk_way_s(S) < bar.cq_gat_max_s
+  with     out_s: s = (since(cq_pu_off(S)) if cq_pu_off(S);
+                       (task_gathered_s(pkg_task(S)) else task_gathered_s(cq_task(S))) otherwise)
+query atk_big(U: own_unit, S: point): bool kept tier remembered =  -- enough is with it: it waits for nobody
+    cq_enough((flt_ours(pos(U), bar.cq_def_elmos) if cq_sea(S); force_near(pos(U), bar.cq_def_elmos) otherwise),
+              (cq_pu_need(S) if live(pd_push, S); cq_need(S) otherwise), S)
+-- On the walk a unit ahead of the last one by more than pu_ahead_elmos + pu_halt_elmos stops and waits; it goes on when
+-- the last is within pu_ahead_elmos. Those that set out together walk together: with a body only those marked atk_set
+-- wait, and only for marked ones within reach of the body; one that joined later is not waited for. Without a body (a
+-- fleet, small conquest jobs) every member counts. In a long column (nxg_lg) a unit behind its middle waits for nobody:
+-- the head waits for it.
+query atk_ahead(U: own_unit, S: point): bool tier remembered =
+    bod_ahead(U, S) or shl_waits(U, S)
+    or ((bod_u(S) = none or atk_set(U) and (not nxg_lg(S) or way_u(U, S) <= way_ln(S, tv_mid(S)))) and atk_closes(S) and not atk_big(U, S) and not flt_fire(U)
+        and way_u(U, S) < atk_last(S) - bar.pu_ahead_elmos - (bar.pu_halt_elmos if not U.idle; 0 otherwise))
+define atk_halt(U: own_unit, S: point): bool = atk_ahead(U, S) and not U.idle and not wl_shoots(U)
+
+-- The body of a land attack that has set out: the member with the most of the attack within cq_def_elmos of it.
+query bod_ms(S: point): set(own_unit) kept tier remembered = {U in tv_units(S) : U.done and not cq_back(U)}
+-- With a front the body is of those at the front or past it on the way to the goal: new units behind the front may be
+-- more, but the attack is not theirs.
+query bod_fs(S: point): set(own_unit) kept tier remembered =
+    {U in bod_ms(S) : fnt_pt != none and (unit_within(U, fnt_pt, bar.fnt_ring_elmos) or way_u(U, S) <= way_ln(S, fnt_pt))}
+query bod_by(U: own_unit, S: point): metal kept tier remembered =
+    sum over V in {V in bod_ms(S) : dist(pos(V), pos(U)) <= bar.cq_def_elmos} of type_of(V).cost
+query bod_u(S: point): own_unit kept tier remembered =
+    argmax over U in (bod_fs(S) if count(bod_fs(S)) > 0; bod_ms(S) otherwise) of bod_by(U, S)
+      if S != none and not cq_sea(S) and not cq_isdj(S) and (cq_pu_off(S) or cq_gone_at(S))
+         and not cq_pu_bt(S) and not atk_bt(S)
+-- A unit that far ahead of it, and not under fire, waits for it where it stands: for bod_s at most, and only for a body
+-- that can come up in that time.
+query bod_ahead(U: own_unit, S: point): bool kept tier remembered =
+    bod_u(S) != none and not (bod_w(S) and since(bod_w(S)) >= bar.bod_s) and not cq_cleared(S)
+    and not hit_s(U) < bar.bod_hit_s and not wl_shoots(U)
+    and way_u(U, S) >= way_u(bod_u(S), S) - bar.bod_far_elmos
+    and way_u(U, S) < way_u(bod_u(S), S) - bar.cq_def_elmos + (bar.pu_halt_elmos if U.idle; 0 otherwise)
+    and way_u(U, S) > bar.cq_def_elmos                                -- one that has arrived does not wait at the target
+    and not atk_big(U, S)                                             -- one with enough of ours beside it is a body itself
+
+-- An attack, on land or at sea, that still gathers or walks fights an enemy that comes near it, together: its members go at it by fight
+-- orders instead of standing under its fire. Gone, they gather on.
+query gf_on(S: point): bool kept tier remembered =
+    S != none
+    and (not cq_pu_went(S) and not cq_pu_bt(S) if live(pd_push, S);
+         live(conquest_task, S) and not cq_isdj(S) and (not cq_went_at(S) or atk_walks(S)) and not atk_bt(S) otherwise)
+-- Only an enemy that reaches it counts, gathering or walking: a member that goes forward stands in its weapon range
+-- (a held group goes only at a shooter that reaches it, not at artillery that shells another place).
+query gf_reaches(S: point, E: enemy): bool tier seen =
+    gf_close(S, E)
+    or some U in tv_units(S) : U.done and not cq_back(U) and in_reach(pos(U), E, 0)
+    or gf_sub(S, E) and some U in tv_units(S) : U.done and not cq_back(U) and dist(pos(U), enemy_pos(E)) <= enemy_type(E).water_range
+-- a submarine has no weapon against land, so mr_armed and in_reach miss it
+query gf_sub(S: point, E: enemy): bool tier seen =
+    cq_sea(S) and enemy_type(E) != none and as_sub(enemy_type(E)) and enemy_type(E).water_dps > 0
+-- ... and, while the attack still gathers on land, one near its gathering place that has anybody of ours under fire: gone from
+-- there, nobody goes after it
+query gf_close(S: point, E: enemy): bool tier seen =
+    live(pd_push, S) and not cq_sea(S) and not cq_pu_off(S) and cq_stage(S) != none and dist(enemy_pos(E), cq_stage(S)) <= bar.gf_near_elmos
+    and some U in own_within(combat, enemy_pos(E), bar.gf_near_elmos) : hit_s(U) <= bar.gf_hit_s
+-- A fleet, gathering or on its way, goes at a ship of his in its own sea that is near our water or has one of ours under
+-- fire: it does not lie by while others fight. Seen lately is enough, or it would turn back at each gap in our sight.
+query gf_sea(S: point): enemy kept tier remembered =
+    argmin over E in {E in sea_foes : sea_type(enemy_type(E)) and dist(enemy_pos(E), sea_mid(S)) <= bar.ary_call_elmos
+                       and last_seen_s(E) <= bar.flt_seen_s and ary_wat(enemy_pos(E)) = ary_wat(sea_mid(S))
+                       and (sea_near(enemy_pos(E)) or some U in own_within(combat, enemy_pos(E), bar.gf_near_elmos) : hit_s(U) <= bar.gf_hit_s)}
+      of dist(enemy_pos(E), sea_mid(S))
+      if cq_sea(S) and gf_on(S) and sea_mid(S) != none
+-- the enemy it goes at: the nearest to the group's middle of the mobile armed ones in view that reach it; only when our
+-- force there is clearly stronger than theirs round it
+query gf_near(S: point): enemy kept tier seen =
+    argmin over E in {E in enemies_near(tv_mid(S), bar.gf_look_elmos) : (mr_armed(E) or gf_sub(S, E)) and enemy_type(E).speed > 0
+                       and gf_reaches(S, E)}
+      of dist(enemy_pos(E), tv_mid(S))
+      if gf_on(S) and tv_mid(S) != none
+query gf_foe(S: point): enemy kept tier remembered =
+    gf_sea(S) if gf_sea(S) != none and gf_ships >= bar.gf_beat * flt_foes(enemy_pos(gf_sea(S)), bar.cq_def_elmos);
+    gf_near(S) if gf_near(S) != none
+      and (flt_ours(tv_mid(S), bar.cq_def_elmos) >= bar.gf_beat * flt_foes(enemy_pos(gf_near(S)), bar.esc_group_elmos) if cq_sea(S);
+           force_near(tv_mid(S), bar.cq_def_elmos) >= bar.gf_beat * enemy_force_near(enemy_pos(gf_near(S)), bar.esc_group_elmos, remembered) otherwise)
+  -- the ships round the group and those that fight there already
+  with     gf_ships: metal tier remembered =
+             sum over U in {U in flt_us : (unit_within(U, sea_mid(S), bar.cq_gat_elmos) or unit_within(U, enemy_pos(gf_sea(S)), bar.cq_gat_elmos))} of type_of(U).cost
+-- the ships that come along: no attack holds them, or their attack goes at an enemy near it
+query flt_ready: set(own_unit) = {U in flt_us : not atk_lock(U) or flt_joins(cq_pt(U))}
+query flt_us: set(own_unit) = {U in own(combat) : sea_fit_noted(U)}
+-- a member that goes at it: it goes forward, is not outmatched or badly hurt, stands near enough and can hit it
+query gf_goes(U: own_unit, S: point): bool kept tier remembered =
+    gf_foe(S) != none and not cq_back(U) and hp_share(U) >= bar.op_hunt_min_hp
+    and unit_within(U, enemy_pos(gf_foe(S)), (bar.ary_call_elmos if cq_sea(S); bar.gf_join_elmos otherwise)) and hit_lets(U, gf_foe(S)) and not cq_out(U)
+query atk_way_s(S: point): s kept tier remembered =
+    0 if pu_mex(S) = none;
+    max(0, way_len(S, pu_mex(S)) - way_ln(S, cq_stage(S))) / pace otherwise
+  -- The walk's time: at the slowest member's speed, no faster than the Bull's.
+  with     spd(T: unit_type): elmos / s = T.speed
+           pace: elmos / s = (min(spd(way_t), min over U in tv_units(S) of type_of(U).speed) if count(tv_units(S)) > 0;
+              spd(way_t) otherwise)
+-- atk_set: marked (pkg_state) is who stands within cq_def_elmos of the body in the first pkg_run_s after the set-out; the mark
+-- is renewed while the walk lasts.
+query atk_sets(U: own_unit): bool tier remembered =
+    cq_pt(U) != none and bod_u(cq_pt(U)) != none and atk_walks(cq_pt(U))
+    and (atk_set(U) or atk_off_age(cq_pt(U)) <= bar.pkg_run_s and dist(pos(U), pos(bod_u(cq_pt(U)))) <= (bar.nxg_far_elmos if nxg_big(cq_pt(U)); bar.cq_def_elmos otherwise))
+query atk_off_age(S: point): s kept tier remembered =
+    since(cq_pu_off(S)) if cq_pu_off(S);
+    (task_gathered_s(pkg_task(S)) else task_gathered_s(cq_task(S))) otherwise
+query atk_last(S: point): elmos kept =  -- a follower farther behind than cq_gat_elmos is not waited for
+    ((max over U in {U in bod_ms(S) : atk_set(U) and way_u(U, S) <= way_u(bod_u(S), S) + bar.bod_far_elmos} of way_u(U, S)) else 0) if bod_u(S) != none;
+    max over U in {U in tv_units(S) : way_u(U, S) <= from + bar.cq_gat_elmos} of way_u(U, S) if count(tv_units(S)) > 0; 0 otherwise
+  -- The window starts at the group's middle, so that far fast ones do not stop it waiting.
+  with     first: elmos = min over U in tv_units(S) of way_u(U, S)
+           from: elmos = max(first, way_ln(S, tv_mid(S)))
+
+-- Where a beaten attack on S walks back to, one place for the whole group: on land the front, no farther.
+query atk_back_pt(S: point): point tier remembered =
+    fnt_pt if fnt_pt != none and not cq_sea(S);
+    (pt else cq_stage(S)) otherwise
+  -- Before there is a front, and at sea: in front of our foremost safe turret on the way home, and so it holds the turret too.
+  -- The turret is kept while the group falls back; with none the group goes back to its gathering place.
+  with     pt: point tier remembered = (walk_toward(rbk_type(S), pos(rbk_new(S)), S, bar.rbk_front_elmos)
+                if S != none and not cq_sea(S) and rbk_new(S) != none)
+
+query rbk_new(S: point): own_unit tier remembered =
+    u if u != none and rbk_safe(pos(u));
+    argmin over T in {T in m_defend_towers : ok(T)} of rbk_walk(S, pos(T)) otherwise
+  with     u: own_unit = argmin over T in {T in own(defence) : rbk_at(S, T) and T.done} of 0
+           -- The turret stands on the group's way home, and every unit of the group can go there.
+           ok(T: own_unit) tier remembered =
+             T.done and type_of(T).dps > 0 and lwn_dry(pos(T)) and dist(pos(T), S) >= bar.cq_stage_elmos
+             and rbk_walk(S, pos(T)) != none and rbk_walk(S, pos(T)) <= bar.rbk_far_elmos and home(pos(T)) != none and home(S) != none
+             and rbk_walk(S, pos(T)) + home(pos(T)) <= home(S) + bar.cq_def_elmos
+             and rbk_safe(pos(T))
+             and not (some U in rbk_grp(S) : not reachable(type_of(U), S, pos(T)))
+           home(P: point): elmos = walk_dist(rbk_type(S), my_start(self), P)
+
+-- The land units that fall back from S; the way is measured with the costliest one's type, for the heavy ones climb least.
+query rbk_grp(S: point): set(own_unit) =
+    {U in own(combat) : cq_back(U) and cq_last_pt(U) = S and not type_of(U).air and not sea_type(type_of(U))}
+query rbk_type(S: point): unit_type =
+    type_of(argmax over U in rbk_grp(S) of type_of(U).cost) if count(rbk_grp(S)) > 0;
+    kind_type(bull) otherwise
+query rbk_walk(S: point, P: point): elmos = walk_dist(rbk_type(S), S, P)
+
+-- No known tower and no known long gun reaches the place, and no unseen one fires at it.
+query rbk_safe(X: point): bool tier remembered =
+    not (some E in enemies_near(X, bar.rbk_look_elmos) : armed_ground(E) and in_reach(X, E, bar.rbk_pad_elmos)
+             and (built_tower(E) or enemy_type(E).speed > 0 and enemy_type(E).ground_range >= bar.rbk_gun_elmos))
+    and cq_dark_r(X) = 0
+-- ... each member's own place there: out of tower reach and deep water.
+query atk_back_of(U: own_unit, S: point): point tier remembered = cq_sea_pt(U, trk_pt(U, atk_back_pt(S)))
+query atk_home(S: point): bool =
+    bt_s >= bar.atk_home_s
+    or count({U in tv_units(S) : unit_within(U, atk_back_of(U, S), bar.atk_home_elmos)}) >= bar.atk_home_share * count(tv_units(S))
+  -- It is home: atk_home_share of its members stand there, or atk_home_s have passed since it was beaten.
+  with     bt_s: s = (since(cq_pu_bt(S)) if cq_pu_bt(S); since(atk_bt(S)) otherwise)
+
+-- ---- a group's members, its gathering place and their orders --------------------------------------------------------
+
+-- the members that go forward, and those that fall back
+query cq_pu_fwd(S: point): set(own_unit) =
+    {U in task_units(cq_pu_task(S)) : U.done and not cq_back(U)} if live(pd_push, S);
+    {} otherwise
+
+query cq_pu_gm(S: point): metal = sum over U in cq_pu_fwd(S) of type_of(U).cost
+
+-- the push has gathered and gone in
+query cq_pu_went(S: point): bool =
+    live(pd_push, S) and task_gathered_s(cq_pu_task(S)) != none
+
+-- the push has a group to hand on when its spot falls: it has gone in, or on land it has gathered a body
+query cq_pu_hands(S: point): bool =
+    cq_pu_went(S) or live(pd_push, S) and not cq_sea(S) and cq_pu_gm(S) >= lv_enough(S)
+
+-- A won push goes on as one body: from its cleared spot (cq_on_from) to the nearest spot not far off where a probe died
+-- or the enemy stands and whose need the group holds by itself (cq_on_next). A new push starts there and gets the members.
+query cq_on_from: point =
+    argmin over K in {K in live_keys(pd_push) : cq_pu_hands(K) and cq_clr(K) and not cq_pu_bt(K)} of dist(K, cq_anchor_pt)
+      if count(live_keys(pd_push)) > 0
+
+-- What a defend job meets at its threat: known towers, mobiles seen in the last cq_fresh_s, radar dots only while
+-- the shooter is unseen; at least what we lost there or the unseen shooter's price.
+query cq_dseen_r(P: point): metal tier remembered =
+    sum over E in {E in enemies_near(P, bar.cq_def_elmos) : enemy_type(E) != none and enemy_type(E).dps > 0
+                   and (enemy_type(E).speed <= 0 or last_seen_s(E) <= bar.cq_fresh_s)} of enemy_type(E).cost
+query cq_bare(P: point): metal tier remembered =
+    max(bar.cq_floor_metal, bar.cq_ratio * dres) * pow(bar.cq_esc_mult, cq_lvl(P)) if P != none and cq_isdj(P);
+    cq_need(P) otherwise
+  with     dres: metal tier remembered =
+             max(cq_dseen_r(cq_task_pt(P)) + (0 if cq_shooter(P) != none; cq_blip_r(cq_task_pt(P)) otherwise),
+                 max(cq_loss_r(cq_task_pt(P)), (bar.cq_dark_metal if dj_dk(P); cq_dark_r(cq_task_pt(P)) otherwise)))
+
+-- The metal a job wants. At sea at least sea_navy_share of the enemy's known navy; a defend job what its threat asks; a small job beside the
+-- big one its bare need; the big one all the attack metal the small ones leave; else the attack metal is shared by need.
+query cq_tneed(P: point): metal tier remembered =
+    max(cq_need(P), (bar.sea_navy_share * ary_theirs(P)))  if cq_sea(P) and not cq_isdj(P);
+    cq_bare(P)                                                      if cq_isdj(P);
+    cq_need(P)                                                      if cq_rr(P) or cq_one and cq_small(P) and cq_big_n > 0;
+    max(cq_need(P), cq_attack - small_need)                      if cq_one and not cq_small(P);
+    max(cq_need(P), cq_attack * cq_need(P) / max(need_sum, bar.cq_floor_metal))   otherwise
+  with     small_need: metal = sum over P in cq_small_tgts of cq_need(P)
+           need_sum: metal = sum over P in {P in cq_tgts : not cq_isdj(P) and not cq_sea(P)} of cq_need(P)
+
+query cq_last_pt(U: own_unit): point kept = cq_pt(U) else noted(U, cq_at)
+query cq_mine_dj(U: own_unit): bool = cq_pt(U) != none and cq_isdj(cq_pt(U))
+
+-- From cq_keep_from_s a conquest group keeps its members from the small intruders' answer and the escorts, also a member
+-- another order moves.
+define cq_kept(U: own_unit): bool = now() >= bar.cq_keep_from_s and key_of(task_of_unit(U), conquest_task) != none
+
+query cq_mem_ok(U: own_unit): bool = dmem_ok or cmem_ok
+  -- a member of a live defend job, not falling back
+  with     dmem_ok = cq_mine_dj(U) and cq_live(cq_pt(U)) and not cq_back(U) and cq_sk_mine(U)
+           -- a member of a live conquest job, not falling back: kept, or idle or on cq's own order
+           cmem_ok = cq_pt(U) != none and not cq_isdj(cq_pt(U)) and cq_live(cq_pt(U)) and not cq_back(U)
+             and (cq_free(U) and not cq_sq_busy(U) and (cq_on_ours(U) or cq_kept(U)))
+
+query cq_members: set(own_unit) =
+    {U in own(combat) : cq_mem_ok(U) and texts_fit(U)
+                        and (cq_isdj(cq_pt(U)) or not cq_won(cq_pt(U)) or is_keeper(U))}
+  with     is_keeper(U: own_unit) = cq_pt(U) != none
+             and not type_is(type_of(U), tier3)  -- a tier 3 unit never stays behind at a spot
+             and count({V in own(combat) : cq_pt(V) = cq_pt(U) and not cq_back(V)
+                                           and not type_is(type_of(V), tier3)
+                                           and cq_free(V)
+                                           and dist(pos(V), cq_pt(U)) < dist(pos(U), cq_pt(U))}) < bar.hold_keep_n
+           -- Once a spot is won only the members nearest it stay, as many as hold a spot; the others are free for the next job.
+
+query cq_backs: set(own_unit) =
+    {U in own(combat) : cq_back(U) and (cq_sk_mine(U) or cq_free(U) and not cq_sq_busy(U))}
+
+-- The metal of the job's group at P, and what of it is within cq_gat_elmos of where it fights. (Keep `cq_pt(U) != none`:
+-- cq_m outlasts the membership by a think.)
+query cq_gmetal(P: point): metal =
+    sum over U in {U in own(combat) : cq_m(U) and not cq_back(U)
+                                      and cq_pt(U) != none and dist(cq_pt(U), P) <= bar.spot_elmos} of type_of(U).cost
+
+-- ... a defend job counts our whole force near the threat
+query cq_here_d(P: point): metal =
+    max(here, force_near(cq_task_pt(P), bar.cq_stage_elmos)) if cq_isdj(P);
+    here otherwise
+  with     here: metal = sum over U in {U in own(combat) : cq_m(U) and not cq_back(U)
+                                               and cq_pt(U) != none and dist(cq_pt(U), P) <= bar.spot_elmos
+                                               and unit_within(U, cq_task_pt(P), bar.cq_gat_elmos)} of type_of(U).cost
+
+-- A raid is met at once: its shooter walks or walked lately, or nobody saw it and its fire is light. Against a foe that
+-- stands, and one nobody sees that hits hard, a defend job first gathers (cq_dj_wait): it counts only its own
+-- members at its stage, not our other force near the threat.
+query cq_walks(E: enemy): bool tier remembered = enemy_speed(E) * bar.blip_still_s > bar.blip_still_elmos
+query cq_rd_now(P: point): bool tier remembered =
+    (cq_dark_r(P) = 0) and not dj_dk(P) if cq_shooter(P) = none;
+    cq_rdw(cq_shooter(P)) or cq_walks(cq_shooter(P)) otherwise
+query cq_dj_wait(P: point): bool = cq_isdj(P) and not cq_rd(P) and not cq_rd_now(P)
+
+-- A tower does not come to us: a defend job against one is an attack, and it runs only while the army no attack holds
+-- can bring what it goes in with. One that has gone in goes on. The same at sea: against his ships, away from our
+-- shipyard, only while the ships that come along are worth those round the shooter, seen lately or not. A few go down
+-- one by one; with the fleet they win.
+query dj_dear(P: point): bool tier remembered =
+    P != none and cq_isdj(P) and not cq_went_at(P)
+    and (dj_tower and cq_go_share(P) * cq_tneed(P) > dj_army
+         or dj_ship and bar.flt_dare * flt_foes(cq_threat_pt(P), bar.cq_def_elmos) > dj_fleet)
+  with     dj_ship tier remembered =
+             cq_shooter(P) != none and sea_type(enemy_type(cq_shooter(P))) and dist(cq_threat_pt(P), mg_ship_site) > bar.cq_def_elmos
+           dj_fleet: metal tier remembered =
+             sum over U in {U in flt_ready : ary_lets(U, cq_threat_pt(P))} of type_of(U).cost
+           dj_tower tier remembered =
+             cq_shooter(P) != none and enemy_type(cq_shooter(P)) != none and enemy_type(cq_shooter(P)).speed <= 0 and not wet_at(cq_threat_pt(P))
+           dj_army: metal =
+             sum over U in {U in own(combat) : cq_fit(U) and not sea_type(type_of(U)) and not atk_lock(U)} of type_of(U).cost
+
+define cq_dj_sum(P: point, X: point, R: elmos): metal =
+    sum over U in task_units(task_of(strike, P)) of (type_of(U).cost if U.done and not cq_back(U) and unit_within(U, X, R); 0 otherwise)
+
+query cq_go_share(P: point): 1 = bar.cq_dj_gat_share if cq_dj_wait(P); bar.cq_gat_share otherwise
+
+-- the job at P is gathered and goes in
+query cq_goes_in(P: point): bool tier remembered =
+    cq_live(P) and (cq_land_in(cq_one_gm(P) + ary_aid(P), cq_one_here(P) + ary_aid(P), cq_need(P), cq_age(P), P) or atk_fwd(P)) and (not cq_sea(P) or ary_aided(P) or cq_one_gm(P) >= bar.sea_navy_share * ary_theirs(P)) if cq_one and not cq_isdj(P);
+    cq_live(P) and (go_here >= cq_go_share(P) * cq_tneed(P)
+                    or cq_age(P) >= bar.cq_gat_max_s and cq_gmetal(P) >= cq_bare(P)) otherwise
+  with     go_here: metal = (dj_here if cq_dj_wait(P); cq_here_d(P) otherwise)
+           dj_here: metal =
+             (cq_dj_sum(P, cq_stage_k(P), cq_gat_rn(count(task_units(task_of(strike, P))))) if P != none and live(strike, P);
+              0 otherwise)
+
+-- a conquest job's members that go forward, their metal, and the radius they gather in
+query cq_one_fwd(P: point): set(own_unit) =
+    {U in task_units(task_of(conquest_task, P)) : U.done and not cq_back(U)} if P != none and live(conquest_task, P);
+    {} otherwise
+query cq_one_gm(P: point): metal = sum over U in cq_one_fwd(P) of type_of(U).cost
+query cq_gat_rk(P: point): elmos =
+    cq_gat_rn(count(task_units(task_of(conquest_task, P)))) if cq_one and P != none and live(conquest_task, P);
+    bar.cq_gat_elmos otherwise
+
+-- The metal of the members that stand where they were sent. Count each at its own stage (cq_stage_of), not at the job's: a
+-- member's stage may be set back, and the group would never count as gathered.
+query cq_one_here(P: point): metal =
+    sum over U in {U in cq_one_fwd(P) : unit_within(U, cq_stage_of(U), cq_gat_rk(P))} of type_of(U).cost
+
+-- Where an attack gathers.
+-- cq_stage0: short of the spot toward our start (a defend job's short of the threat toward the spot, cq_stage_k);
+-- farther back under fire from the dark. It lies on the way the group walks, and stays where it is once the group has
+-- members, who carry it as a note.
+-- atk_place: where they gather before going in: out of the long towers' reach (lt_wait) and away from unseen fire
+-- (lt_lit). It moves as soon as such a tower is known, and forward again when it is gone.
+-- cq_stage: where they gather now: an attack meets first at pu_base, beside our extractor, and at atk_place once it has
+-- left that one (atk_meets).
+query cq_stage0(P: point): point =
+    way_held(P) if P != none and way_held(P) != none;
+    way_new(P)  if P != none and way_new(P) != none;
+    toward(P, stage_from, bar.cq_dark_elmos) if cq_dark_r(P) > 0;
+    toward(P, stage_from, bar.cq_stage_elmos) otherwise
+  with     way_new(S: point): point kept =
+             (way_tight(S)        if cq_sea(S)  or way_tight(S) = none or way_wide(way_tight(S));
+              way_side(S, 1)      if side_ok(S, 1) and (not side_ok(S, 0 - 1) or wall_dist(way_t, way_side(S, 1)) >= wall_dist(way_t, way_side(S, 0 - 1)));
+              way_side(S, 0 - 1)  if side_ok(S, 0 - 1);
+              way_tight(S)        otherwise)
+           -- From cq_one on not toward the army's point: that moves with the strongest squad every few seconds, and the
+           -- group would turn with it.
+           stage_from: point = (my_start(self) if cq_one; cq_anchor_pt otherwise)
+           side_ok(S: point, L: 1) kept = way_wide(way_side(S, L))
+             and way_len(S, way_side(S, L)) != none and way_len(S, way_side(S, L)) <= way_ln(S, way_tight(S)) + bar.wl_off_elmos + bar.wl_off_elmos
+             and way_home(way_side(S, L)) != none and way_home(way_side(S, L)) <= way_home(way_to(way_tight(S))) + bar.wl_off_elmos + bar.wl_off_elmos
+query cq_stage(P: point): point kept tier remembered =
+    pu_base(P) if atk_meets(P) and pu_base(P) != none;
+    atk_place(P) otherwise
+query atk_place(P: point): point kept tier remembered =
+    walk_toward(sea_t, P, pu_mex(P), bar.cq_stage_elmos + bar.lt_back3_elmos) if sea_far(P) and pu_mex(P) != none;
+    cq_stage0(P) if cq_sea(P);
+    way_back(cq_stage0(P), bar.cq_dark_elmos) if P != none and lt_lit(P) and not lt_hot(cq_stage0(P)) and not lt_hot(way_back(cq_stage0(P), bar.cq_dark_elmos));
+    lt_wait(cq_stage0(P)) otherwise
+query cq_stage_k(P: point): point tier remembered =
+    lt_wait(toward(cq_task_pt(P), P, bar.cq_dark_elmos))  if cq_isdj(P) and (dj_dk(P) or cq_dark_r(cq_task_pt(P)) > 0);
+    lt_wait(toward(cq_task_pt(P), P, bar.cq_stage_elmos)) if cq_isdj(P);
+    cq_stage(P) otherwise
+
+-- where a group goes in: the known enemy building nearest the spot, else the spot
+query cq_bld(P: point): enemy tier remembered =
+    argmin over E in {E in enemies_near(P, bar.cq_site_elmos) : enemy_type(E) != none and enemy_type(E).speed <= 0}
+      of dist(enemy_pos(E), P)
+query cq_site_pt(P: point): point tier remembered = enemy_pos(cq_bld(P)) if cq_bld(P) != none; P otherwise
+query cq_went(U: own_unit): bool = cq_last_pt(U) != none and cq_went_at(cq_last_pt(U))
+
+-- No group waits where unseen fire has just hurt us: such a stage moves cq_dark_elmos toward our start. The fire alone
+-- counts here, not cq_dark_r: a known enemy near it makes the place no better to wait at.
+query cq_stage_lit(X: point): point tier remembered =
+    way_back(X, bar.cq_dark_elmos)
+        if now() >= bar.cq_keep_from_s and X != none and blind_fire_near(X, bar.cq_def_elmos, bar.cq_blind_s) >= bar.cq_blind_health;
+    X otherwise
+
+-- the member's own stage: out of tower reach, unseen fire and deep water, and never far behind it (fnt_own). On land one
+-- that falls back, or whose attack has ended, gets the front.
+query cq_stage_of(U: own_unit): point tier remembered =
+    cq_sea_pt(U, trk_pt(U, fnt_pt)) if land_front and cq_back(U);
+    fnt_own(U, cq_sea_pt(U, trk_pt(U, fnt_pt))) if land_front and ended;
+    cq_own(U, cq_sea_pt(U, cq_stage_lit(trk_pt(U, mine)))) if mine != none;
+    cq_own(U, cq_sea_pt(U, trk_pt(U, cq_stage_k(cq_last_pt(U))))) if cq_last_pt(U) != none and dj_dk(cq_last_pt(U));  -- it is out of the shooter's reach already
+    cq_own(U, cq_sea_pt(U, cq_stage_lit(trk_pt(U, cq_stage_k(cq_last_pt(U)))))) if cq_last_pt(U) != none;
+    pos(U) otherwise
+  with     land_front: bool = fnt_pt != none and not sea_type(type_of(U))
+           ended: bool = cq_last_pt(U) != none and not cq_isdj(cq_last_pt(U)) and count(tv_units(cq_last_pt(U))) = 0
+           mine: point =
+             (noted(U, cq_way) if cq_last_pt(U) != none and noted(U, cq_at) = cq_last_pt(U)
+                                  and not cq_isdj(cq_last_pt(U)) and count(tv_units(cq_last_pt(U))) = 0)
+
+-- X, or where it stands if X lies behind it (fnt_own); the one job behind the front (cq_rr) goes back
+query cq_own(U: own_unit, X: point): point = X if cq_last_pt(U) != none and cq_rr(cq_last_pt(U)); fnt_own(U, X) otherwise
+
+-- where the member is sent: once its group has gone in, the threat or the spot's building; till then its stage, and its
+-- gathering place while the group closes up on its walk
+query cq_upt(U: own_unit): point tier remembered =
+    cq_sea_pt(U, cq_task_pt(cq_pt(U)))                       if cq_went(U) and cq_mine_dj(U);
+    (cq_cut_pt(U) if cq_stage_of(U) = pos(U); cq_stage_of(U) otherwise)
+                     if cq_went(U) and cq_pt(U) != none and not cq_isdj(cq_pt(U)) and not cq_cleared(cq_pt(U))
+                        and atk_closes(cq_pt(U)) and not atk_big(U, cq_pt(U));
+    cq_sea_pt(U, lt_go(cq_pt(U)))                           if cq_went(U) or (cq_pt(U) != none and not cq_isdj(cq_pt(U)) and cq_cleared(cq_pt(U)));
+    cq_stage_of(U) otherwise
+
+-- The front never sends a member back (fnt_own): one whose gathering place lies behind it has no goal to close up on
+-- and marches on. In a job spread wider than its gathering radius one that is behind closes up on the foremost member
+-- not out ahead of the front.
+query cq_cut_pt(U: own_unit): point =
+    pos(lead) if apart and lead != none and way_u(U, cq_pt(U)) > way_u(lead, cq_pt(U));
+    cq_sea_pt(U, lt_go(cq_pt(U))) otherwise
+  with     lead: own_unit = argmin over V in {V in tv_units(cq_pt(U)) : fnt_pt = none or fnt_uw(V) >= fnt_way(fnt_pt) - bar.fnt_step_elmos}
+                              of way_u(V, cq_pt(U))
+           apart: bool = some V in tv_units(cq_pt(U)) : dist(pos(V), tv_mid(cq_pt(U))) > cq_gat_rk(cq_pt(U))
+
+-- outmatched where it stands: the enemies in view there are stronger than ours (a probe's unit never counts as such)
+query cq_out(U: own_unit): bool tier seen =
+    enemy_force_near(pos(U), bar.cq_out_elmos, seen) > bar.cq_out_beat * force_near(pos(U), bar.cq_out_elmos)
+    and not cqp_held(U) and not (sea_type(type_of(U)) and type_of(U).ground_range <= 0)  -- submarines count 0 in force_near
+
+-- our force stands at the spot and no enemy building is known there
+query cq_cleared(P: point): bool tier remembered =
+    P != none and (force_near(P, bar.cq_at_elmos) > 0 or cq_sea(P)) and cq_bld(P) = none and (not cq_sea(P) or cq_sea_sees(P))
+
+-- the threat is gone from under our force, or the spot has not been hit for a while
+query cq_def_cleared(S: point): bool tier remembered =
+    cq_live(S)
+    and ((force_near(cq_task_pt(S), bar.cq_at_elmos) > 0 and not armed_near(cq_task_pt(S)))
+         or (not cq_hot(S) and cq_age(S) >= bar.cq_quiet_s and not dj_dk(S)))
+  with     armed_near(P: point) tier remembered =
+             some E in enemies_near(P, bar.cq_site_elmos) : enemy_type(E) != none and enemy_type(E).dps > 0
+
+-- gone in, and it lost much of what the job wanted, or the enemies in view there are stronger than the group; one that is
+-- closed and has nobody left is beaten too
+query cq_beaten(P: point): bool tier remembered =
+    cq_live(P) if atk_closed(P) and cq_task(P) != none and count(task_units(cq_task(P))) = 0;
+    cq_live(P) and cq_went_at(P) and pkg_beaten(P) if not cq_isdj(P);
+    cq_live(P) and cq_went_at(P)
+    and (cq_lost >= bar.cq_beat_share * cq_tneed(P)
+         or enemy_force_near(cq_task_pt(P), bar.cq_out_elmos, seen) > bar.cq_out_beat * ours_at) otherwise
+  -- What the job lost at its place: a defend job at most its own group's losses, not the buildings a raid took before it
+  -- came.
+  with     cq_lost: metal tier remembered =
+             (min(lost_near(cq_task_pt(P), bar.cq_def_elmos, bar.cq_beat_s), task_lost(task_of(strike, P))) if cq_isdj(P);
+              lost_near(cq_task_pt(P), bar.cq_def_elmos, bar.cq_beat_s) otherwise)
+           -- what fights there for us
+           ours_at: metal = (max(cq_gmetal(P), cq_here_d(P)) if cq_isdj(P); cq_gmetal(P) otherwise)
+
+-- Whom a defend job or a push may use: a fit unit, not kept home, not falling back, not one a conquest group just freed
+-- while it is in at its spot. No test of who holds it: the allocation decides that, and a test here would leave the job's
+-- own members uncounted.
+query cq_dsuit(U: own_unit): bool =
+    (spl_fit0(U) or sea_fit_noted(U)) and texts_fit(U) and (not cq_home_reserve(U) or rsv_u(U))
+    and not cq_back(U)
+    and not (cq_last_pt(U) != none and not cq_isdj(cq_last_pt(U)) and cq_went(U)
+             and free(U) and (dist(pos(U), cq_last_pt(U)) <= bar.cq_stage_elmos))
+
+query cq_ours_spots: set(point) = {T in metal_spots() : cq_ours(T)}
+
+-- the land units that hold the posts: nobody's, idle or on cq's own order
+query cq_posters: set(own_unit) tier remembered =
+    {U in own(combat) : idle_ok(U) and not mem_or_back(U) and cq_on_ours(U) and not sea_type(type_of(U))}
+  with     idle_ok(U: own_unit) = (spl_fit0(U) or sea_fit_noted(U)) and free(U) and not cq_home_reserve(U) and not cq_sq_busy(U)
+           mem_or_back(U: own_unit) = cq_mem_ok(U) or cq_back(U)
+
+-- whom the defend jobs and pushes take first: 1 idle units without a squad, 2 the posts', 3 the rest
+query cqg_tier(U: own_unit): 1 =
+    1         if cqg_i(U) and not cqg_p(U);
+    1 + 1     if cqg_p(U);
+    1 + 1 + 1 otherwise
+
+-- a unit fit for a conquest job, of land or sea
+define cq_fit0(U: own_unit): bool = spl_fit0(U) or sea_fit_noted(U)
+
+-- ---- the sea's conquest ---------------------------------------------------------------------------------------------
+
+-- a wet metal spot our ships reach that is no land spot: the sea army's to take
+query cq_sea(P: point): bool kept = P != none and sea_spot(P) and not cq_land(P)
+
+-- ships for a wet job, land units for a land job
+query cq_sea_dom_ok(U: own_unit, P: point): bool =
+    sea_type(type_of(U)) = cq_sea(P)
+
+-- a unit of ours that sees under water stands at P: without one a wet spot does not count as cleared
+query cq_sea_sees(P: point): bool =
+    some U in own(combat) : unit_within(U, P, bar.cq_at_elmos) and sees_at(type_of(U))
+  -- A place under water counts as seen only by a sonar unit.
+  with     sees_at(T: unit_type) = not wet_at(P) or type_is(T, sonar_unit)
+
+-- the place U is ordered to for X: a ship's in its own water, a land unit's where it can stand and reach
+query cq_sea_pt(U: own_unit, X: point): point =
+    sea_snap(U, X) if sea_type(type_of(U)); uw_pt(U, X) otherwise
+
+-- ---- a push keeps moving --------------------------------------------------------------------------------------------
+
+-- Once an attack has gone in, its brawlers walk on by move orders, firing as they go (all their weapons are on turrets): a
+-- fight order would stop them at their longest range at the first target, in the way of those behind. The long ranges
+-- keep their fight orders.
+query pkm_mv(U: own_unit): bool kept =
+    type_of(U).ground_range > 0 and type_of(U).ground_range < bar.pkm_rear_elmos and not fs_class(U)
+    and not sea_type(type_of(U))
+-- a member of a push that has gone in, or of a conquest group of some size that has; not once the spot is cleared
+query pkm_on(U: own_unit, S: point): bool kept =
+    S != none and pkm_mv(U) and not cq_cleared(S) and not atk_walks(S) and not shl_in(S)  -- the screen of a fleet that shells does not walk on
+    and (live(pd_push, S) and cq_pu_went(S) and not cq_pu_bt(S)
+         or live(conquest_task, S) and cq_went_at(S) and count(tv_units(S)) >= bar.pkm_min_n)
+
+-- what it keeps its distance to: known enemies on the ground, the mobile ones only while in view
+query pkm_foes(U: own_unit): set(enemy) kept tier remembered =
+    {E in enemies_near(pos(U), bar.pkm_look_elmos) : enemy_type(E) != none and not enemy_type(E).air
+                                                     and (enemy_type(E).speed <= 0 or last_seen_s(E) <= bar.sc_mark_s)}
+define pkm_free(U: own_unit, W: point): bool tier remembered =
+    count({E in pkm_foes(U) : dist(enemy_pos(E), W) < bar.pkm_keep_elmos}) = 0
+define pkm_open(U: own_unit, W: point): bool tier remembered = pkm_free(U, W) and not rch_bad(U, W)
+query pkm_pt(U: own_unit, P: point, G: point): point kept tier remembered =
+    cq_sea_pt(U, pkm_end) if foe = none;
+    cq_sea_pt(U, pkm_by(foe, hand(foe))) if pkm_open(U, pkm_by(foe, hand(foe)));
+    cq_sea_pt(U, pkm_by(foe, 0 - hand(foe))) if pkm_open(U, pkm_by(foe, 0 - hand(foe)));
+    cq_sea_pt(U, toward(enemy_pos(foe), pos(U), bar.pkm_keep_elmos)) otherwise
+  -- Where it walks next on its way to P with the goal G: past the enemy in its way; where it cannot pass, up to
+  -- pkm_keep_elmos before it; at the end so far before the nearest to it of the enemies round P: the others there are then no nearer.
+  with     pkm_end: point tier remembered = (P if pkm_free(U, P);
+              toward(enemy_pos(argmin over E in {E in pkm_foes(U) : dist(enemy_pos(E), P) < bar.pkm_keep_elmos} of dist(enemy_pos(E), pos(U))), pos(U), bar.pkm_keep_elmos) otherwise)
+           -- the nearest one in its way to the goal G (one beside the goal is met there)
+           foe: enemy tier remembered kept =
+             argmin over E in {E in pkm_foes(U) : dist(enemy_pos(E), G) >= bar.pkm_keep_elmos and dist(enemy_pos(E), G) < dist(pos(U), G)
+                                                  and max(across(enemy_pos(E), pos(U), G), 0 - across(enemy_pos(E), pos(U), G)) < bar.pkm_keep_elmos}
+               of dist(enemy_pos(E), pos(U))
+           -- past it on the side where it stands farther from the way, else on the other
+           pkm_by(F: enemy, Sd: 1): point tier remembered =
+             aside(enemy_pos(F), pos(U), bar.pkm_keep_elmos + bar.pkm_pad_elmos, Sd)
+           hand(F: enemy): 1 tier remembered = (0 - 1 if across(enemy_pos(F), pos(U), G) > 0; 1     otherwise)
+-- a new order when the point has moved, or while it still stands on a fight order
+query pkm_due(U: own_unit, P: point): bool =
+    due_by(U, P, bar.pkm_arrive_elmos, bar.pkm_reorder_elmos)
+    or current_command(U) = task_fight and dist(pos(U), P) > bar.pkm_arrive_elmos
+
+-- ---- clear of the walls ---------------------------------------------------------------------------------------------
+
+-- The engine's way to a far goal touches the walls, and a group squeezes itself round every corner. So a member of an attack on
+-- land is sent to the next place on a way that keeps clear of them, instead of straight to its goal P. The host makes a map of ways
+-- for each goal: only goals that stand still come here, and only groups, for one unit alone does not jam.
+-- The host keeps 16 maps. The attacks of pkm_min_n and more, the storms and the gathering squads always walk so; the groups of two
+-- and three and the probes only while no more than wl_maps_n attacks and probes are out.
+query wl_spare: bool =
+    count({K in metal_spots() : live(conquest_task, K) or live(pd_push, K) or live(probe, K)}) <= bar.wl_maps_n
+query wl_pt(U: own_unit, P: point): point kept =
+    P if P = none or not grp or sea_type(type_of(U)) or type_of(U).air or dist(pos(U), P) <= bar.wl_near_elmos;
+    walk_clear(way_t, pos(U), P, bar.wl_clear_elmos, wl_lane(U), bar.wl_half_elmos) otherwise
+  with     grp kept = (big(cq_pt(U)) if cq_pt(U) != none; key_of(task_of_unit(U), nest_hunt) != none otherwise)
+           big(S: point) kept = count(tv_units(S)) >= bar.pkm_min_n or count(tv_units(S)) > 1 and wl_spare
+-- ... where it walks on by move orders: past the enemies near it
+query wl_go(U: own_unit, P: point, G: point): point kept tier remembered =
+    pkm_pt(U, P, G) if wl_pt(U, P) = P;
+    pkm_pt(U, wl_pt(U, P), wl_pt(U, P)) otherwise
+
+-- A new order on the way: the next place has moved far enough, or the unit is about to reach the one it has, or it goes round a jam.
+define wl_late(U: own_unit, W: point): bool =
+    task_elsewhere(U, W, bar.mil_reorder_elmos)
+    or (dist(pos(U), command_at(U)) <= bar.wl_next_elmos or wl_lane(U) != 0) and task_elsewhere(U, W, bar.pkm_reorder_elmos)
+-- a unit that shoots at something in its range is left to it
+define wl_shoots(U: own_unit): bool =
+    current_command(U) = task_attack and command_at(U) != none and dist(command_at(U), pos(U)) <= type_of(U).ground_range
+query wl_go_due(U: own_unit, P: point, G: point): bool tier remembered =
+    pkm_due(U, wl_go(U, P, G)) if wl_pt(U, P) = P or wl_go(U, P, G) != wl_pt(U, P);
+    dist(pos(U), P) > bar.mil_arrive_elmos and (wl_late(U, wl_pt(U, P)) or current_command(U) = task_fight) otherwise
+query wl_fight_due(U: own_unit, P: point): bool tier remembered =
+    m_due(U, P) if wl_pt(U, P) = P;
+    dist(pos(U), P) > bar.mil_arrive_elmos and not wl_shoots(U)
+        and wl_late(U, wl_pt(U, P)) otherwise
+query wl_back_due(U: own_unit, P: point): bool =
+    U.idle or m_due(U, P) if wl_pt(U, P) = P;
+    dist(pos(U), P) > bar.mil_arrive_elmos and wl_late(U, wl_pt(U, P)) otherwise
+-- The next place of a unit outside the attacks that walks with others to P; On: it walks clear of the walls.
+query wl_walk(U: own_unit, P: point, On: bool): point kept tier remembered =
+    P if not On or P = none or sea_type(type_of(U)) or type_of(U).air or dist(pos(U), P) <= bar.wl_near_elmos;
+    walk_clear(way_t, pos(U), P, bar.wl_clear_elmos, 0, bar.wl_half_elmos) otherwise
+define wl_walk_due(U: own_unit, P: point, W: point): bool =
+    dist(pos(U), P) > bar.mil_arrive_elmos and not wl_shoots(U) and wl_late(U, W)
+
+-- ---- a jam at a wall ------------------------------------------------------------------------------------------------
+
+query wl_goal(U: own_unit): point kept tier remembered =
+    cq_pu_stage_of(U, cq_pt(U)) if key_of(task_of_unit(U), pd_push) != none and cq_back(U);
+    cq_pu_upt(U, cq_pt(U))      if key_of(task_of_unit(U), pd_push) != none;
+    atk_back_of(U, cq_pt(U))    if atk_goes(U);
+    cq_stage_of(U)              if cq_back(U);
+    cq_upt(U)                   otherwise
+query wl_walks(U: own_unit): bool kept tier remembered =
+    not U.idle and wl_goal(U) != none and dist(pos(U), wl_goal(U)) > bar.wl_near_elmos
+
+-- every wl_s a member's place is noted; at the next note it has come at least wl_share of what its speed allows, or not
+query wl_noted(U: own_unit): bool = noted(U, wl_at) != none and noted_s(U, wl_at) >= bar.wl_s
+
+query wl_stuck(U: own_unit): bool kept tier remembered = wl_slow(U) and wl_ok(U) and wl_walks(U) and quiet
+  with     quiet tier remembered kept = hit_s(U) > bar.wl_hit_s
+             and not some E in enemies_near(pos(U), type_of(U).ground_range + bar.wl_foe_elmos) : last_seen_s(E) <= bar.sc_mark_s
+query wl_by(U: own_unit): set(own_unit) kept tier remembered =
+    {V in tv_units(cq_pt(U)) : unit_within(V, pos(U), bar.wl_r_elmos) and wl_stuck(V)}
+
+query wl_lane(U: own_unit): elmos kept =
+    0                       if hit_s(U) <= bar.wl_hit_s;
+    bar.wl_half_elmos       if wl_right(U);
+    0 - bar.wl_half_elmos   if wl_left(U);
+    0                       otherwise
+
+-- ---- the probe ------------------------------------------------------------------------------------------------------
+
+query cqp_inprobe(U: own_unit): bool =
+    task_of_unit(U) != none and instance_of(task_of_unit(U), probe)
+
+-- U stands in the probes' reserve (the set-aside, probe_pool): no probe has it yet
+query cqp_set_by(U: own_unit): bool = task_of_unit(U) != none and instance_of(task_of_unit(U), probe_pool)
+
+-- a unit of the set-aside that a finished probe handed on, not one built for it
+query cqp_goer(U: own_unit): bool = cqp_set_by(U) and task_joined_by(U) = joined_handed
+
+query cqp_cq_u(U: own_unit): bool =
+    task_of_unit(U) != none and instance_of(task_of_unit(U), conquest_task)
+
+query cqp_nfit: set(own_unit) =
+    {U in own(combat) : named_t(U) and (hp_share(U) >= bar.cqp_fit_hp or cqp_inprobe(U)) and not rsv_u(U) and fit(U)}
+  -- The fit units of the probes' types. The type is tested first, so the dear fit test runs for few units, and the
+  -- readers share this one set: a fit test in each of them would pass the step limit.
+  with     named_t(U: own_unit) = type_is(type_of(U), blitz) or type_is(type_of(U), pawn) or type_is(type_of(U), bull)
+             or type_is(type_of(U), gunslinger) or type_is(type_of(U), marauder)
+           -- A unit a probe may take: a land fighter, never the commander. Left alone are the members of defend jobs,
+           -- pushes and conquest jobs, a spot's holder and the units the hold picks from, and the intruder answers' units.
+           fit(U: own_unit) = cqp_on and spl_fit0(U)
+             and class_of(type_of(U)) != commander and not micro_held(U)
+             and cqp_free(U)
+             and (not (cq_sk_mine(U)
+                                             or owned_by(U, own_hold) or hold_poolu(U) or cq_pu_mine(U)))
+             and (cqp_mine(U) or not intr_u(U))
+             and (cqp_inprobe(U) or not cqp_cq_u(U))
+           intr_u(U: own_unit) = owned_by(U, own_spl) or owned_by(U, own_esc)
+
+-- the size of a probe group of kind K
+query cqp_kind_n(K: kind): 1 =
+    bar.cqp_n_blitz if K = blitz;
+    bar.cqp_n_pawn if K = pawn;
+    bar.cqp_n_bull if K = bull;
+    bar.cqp_n_gun if K = gunslinger;
+    bar.cqp_n_mar if K = marauder;
+    0 otherwise
+query cqp_nfree(K: kind): 1 =
+    count({U in cqp_nfit : type_is(type_of(U), K) and not cqp_inprobe(U)})
+
+-- The kind of the next probe: a probe is of one kind, the best of which a full group stands free. While the better kind has
+-- no full group the next lower one goes. A kind with the number 0 does not probe.
+query cqp_next_kind: kind =
+    marauder if cqp_nfree(marauder) >= bar.cqp_n_mar;
+    bull if cqp_nfree(bull) >= bar.cqp_n_bull;
+    gunslinger if cqp_nfree(gunslinger) >= bar.cqp_n_gun;
+    blitz if bar.cqp_n_blitz > 0 and cqp_nfree(blitz) >= bar.cqp_n_blitz;
+    pawn if bar.cqp_n_pawn > 0 and cqp_nfree(pawn) >= bar.cqp_n_pawn
+
+
+-- ---- the holders of a cleared spot, and the last spots --------------------------------------------------------------
+
+-- The metal spot nearest a place (a guard's post).
+query guard_spot_at(Q: point): point = argmin over S in metal_spots() of dist(S, Q) if Q != none
+
+query hold_holders: set(own_unit) = {U in own(combat) : owned_by(U, own_hold)}
+
+-- ---- a guard for a forward turret -------------------------------------------------------------
+
+-- A forward spot (fw) whose turret or extractor is not finished, at which no attack gathers and too little of ours is near,
+-- gets a guard of its own: hold_need of metal, from hold_guard, within the holders' share of the army.
+query hold_need(P: point): metal tier remembered =
+    max(bar.hold_guard_metal, bar.rtk_outnumber * enemy_force_near(P, bar.cq_stage_elmos, remembered))
+-- the metal of the task's members, and of those near the spot
+query hold_members(P: point): set(own_unit) =
+    task_units(task_of(spot_hold, P)) if P != none and live(spot_hold, P);
+    {} otherwise
+query hold_mem(P: point): metal = sum over U in hold_members(P) of type_of(U).cost
+query hold_near_mem(P: point): metal = sum over U in {U in hold_members(P) : unit_within(U, P, bar.cq_def_elmos)} of type_of(U).cost
+-- an attack that has not gone in, worth the guard, gathers there (the places the attacks gather at are read once a think)
+query hold_gathering: set(point) =
+    {K in live_keys(pd_push) + live_keys(conquest_task) : not cq_pu_went(K) and not (live(conquest_task, K) and cq_went_at(K))}
+query hold_met(P: point): bool kept tier remembered =
+    some K in hold_gathering : cq_grp_m(K) >= hold_need(P) and dist(cq_stage(K), P) <= bar.cq_def_elmos
+-- whether the spot takes guards: only when the whole guard can be had at once, so that nobody trickles
+query hold_grows(P: point): bool kept tier remembered =
+    cq_one and fw_open(P) and not hold_met(P)
+    and force_near(P, bar.cq_def_elmos) - hold_near_mem(P) < hold_need(P)
+    and hold_need(P) <= hold_left + hold_mem(P)
+    and hold_need(P) <= hold_mem(P) + (sum over U in {U in own(combat) : hold_guard(U, P)} of type_of(U).cost)
+-- who may join it: a fit land unit nearer home than the spot, within hold_reach_elmos, free or lent; never the commander
+query hold_guard(U: own_unit, P: point): bool tier remembered =
+    class_of(type_of(U)) != commander and hold_fit_u(U) and not sea_type(type_of(U)) and not cq_back(U) and dist(pos(U), P) <= bar.hold_reach_elmos
+    and way_ln(my_start(self), pos(U)) < way_ln(my_start(self), P) and rch_fit(U, P) and (free(U) or hold_lent(U, P))
+-- lent: its attack has not set out and keeps its need without the guard
+query hold_lent(U: own_unit, P: point): bool tier remembered =
+    K != none and (cq_pu_mine(U) or cqp_cq_u(U)) and hold_lends(K) >= hold_need(P)
+  with K: point = cq_pt(U)
+-- what the attack at K that has not set out can give away and still hold its need; below 0 where it can give nothing. One
+-- that stands at its target goes in next and gives nothing: others would have to come to it from far off.
+query hold_lends(K: point): metal kept tier remembered =
+    cq_pu_gm(K) - cq_pu_need(K)  if live(pd_push, K) and not cq_pu_off(K) and not cq_pu_went(K);
+    cq_one_gm(K) - cq_need(K)    if live(conquest_task, K) and not live(pd_push, K) and not cq_went_at(K);
+    0 - cq_need(K) otherwise
+define hold_full(G: group, P: point): bool = count(G) >= 1 and (not hold_grows(P) or grp_metal(G) >= hold_need(P))
+-- the next spot to get a guard: one a think, so that the share is counted right, and only while the limit of spots
+-- is not reached
+query hold_next: point tier remembered =
+    argmin over S in {S in fw_spots : hold_grows(S) and not hold_noted(S)} of dist(S, cq_anchor_pt)
+      if count(hold_spots) < bar.hold_max_n
+
+-- Our extractor and a finished tower stand there: the holder is relieved.
+query hold_secured(P: point): bool =
+    cq_ours(P) and ((some X in own(defence) : X.done and type_of(X).dps > 0 and unit_within(X, P, bar.tcap_elmos))
+                  or xt_wet_towered(P))
+
+-- A builder of ours is ordered to the spot or stands at it: the holder steps aside, and the hold does not time out.
+query hold_builder(P: point): bool = queued_at(P, bar.tcap_elmos) > 0 or builder_at
+  with     builder_at = some B in own(constructor) + own(commander) : B.done and in_build_range(B, P)
+
+-- Who may hold the spot P: the units of the group that went in at its cluster, or the survivor of the probe that found P
+-- weak, near enough and of a type that reaches it. A land spot takes any such unit beside it, whatever its
+-- last job, a push member the attack can spare, and one that still fits in the holders' share.
+query hold_pool(P: point): set(own_unit) kept =
+    {U in pool_base : not cq_back(U) and rch_fit(U, P) and not owned_by(U, own_hold)
+                        and (dry and (cq_free(U) or cqp_goer(U) or hold_spare(U, P)) and not sea_type(type_of(U))  -- held ones too: conquest, probe and push yield to the hold
+                                 and dist(pos(U), P) <= bar.hold_from_elmos and type_of(U).cost <= hold_left
+                             or not dry and (cq_last_pt(U) != none and cluster_of(cq_last_pt(U)) = cluster_of(P) or cqp_goer(U) and cqp_weak(P))
+                                 and (cq_free(U) or cqp_goer(U))
+                                 and move_domain(type_of(U)) >= bar.mg_dom_floor  -- by domain: any_fit_at is too dear here
+                                 and dist(pos(U), P) <= bar.hold_pick_elmos)}
+  with     pool_base: set(own_unit) = {U in own(combat) : class_of(type_of(U)) != commander and hold_poolu(U)}  -- not the commander
+           dry: bool = not wet_at(P)
+
+-- The spot has a holder whose time is not up (a builder at work there stops the clock).
+query hold_keep(P: point): bool =
+    holder_at != none
+    and (noted_s(holder_at, hold_key) < bar.hold_max_s or hold_builder(P))
+  with     holder_at: own_unit = argmin over U in {U in hold_holders : noted(U, hold_key) = P} of dist(pos(U), P)

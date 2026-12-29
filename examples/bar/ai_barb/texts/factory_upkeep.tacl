@@ -1,0 +1,187 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- factory > factory_upkeep: the nano turrets' work, and the factories' pause or priority by the stores.
+
+tactic factory_upkeep "the nano turrets' work and the factories' build priority or pause by the stores"
+  rules    P2
+  runs     nano_tasks, factory_priority, t1r_note
+
+-- A free nano turret helps the build nearest done in its range, else repairs, else reclaims while metal is empty, else
+-- patrols. Each repair has a patrol to the target's place queued behind it: a patrol to the turret's own place would
+-- end at once. It waits while energy is empty, except on a cheap fighter's build.
+rule nano_tasks "a free nano turret helps build the unit nearest done in its range, else repairs, else reclaims while metal is empty, else patrols where it stands"
+  do       repair(unit: N, target: nano_target(N))
+             for N in nanos_free if nano_target(N) != none and command_unit(N) != nano_target(N);
+           mark nano_worked(N) for bar.forever_s  -- this turret has had a repair to do
+             for N in nanos_free if nano_target(N) != none and command_unit(N) != nano_target(N);
+           patrol_to(unit: N, to: pos(nano_target(N)), queue: 1)
+             for N in nanos_free if nano_target(N) != none and command_unit(N) != nano_target(N);
+           reclaim(unit: N, at: pos(N), radius: bar.nano_reclaim_elmos)
+             for N in nanos_free if nano_target(N) = none and reclaim_due(N);
+           patrol_to(unit: N, to: pos(N))
+             for N in nanos_free if nano_target(N) = none and not reclaim_due(N) and N.idle and nano_worked(N);
+           repair(unit: N, target: nano_fix(N))
+             for N in own_kind(any_construction_turret) if nano_switch(N) and nano_fix(N) != none;
+           patrol_to(unit: N, to: pos(nano_fix(N)), queue: 1)
+             for N in own_kind(any_construction_turret) if nano_switch(N) and nano_fix(N) != none;
+           pause(unit: N, on: 1)
+             for N in own_kind(any_construction_turret) if N.done and energy_empty and command_unit(N) != none and not paused(N)
+                                                       and not nano(N);
+           pause(unit: N, on: 0)
+             for N in own_kind(any_construction_turret) if N.done and paused(N) and (not energy_empty or nano(N))
+  with     nano_target(N: own_unit): own_unit = nano_air(N) else nano_build(N) else nano_fix(N)
+           -- A hurt aircraft of ours in its reach comes before a build: it circles over the turrets until it is whole.
+           nano_air(N: own_unit): own_unit =
+             argmin over U in {U in aws_units + tp_units : aws_hurt(U) and unit_within(U, pos(N), bar.nano_assist_elmos)} of dist(pos(U), pos(N))
+           nanos_free: set(own_unit) =
+             {N in own_kind(any_construction_turret) : N.done and (N.idle or current_command(N) = task_patrol)}
+           reclaim_due(N: own_unit) = metal_empty and N.idle
+             and count({X in features_near(pos(N), bar.nano_reclaim_elmos) : feature_metal(X) >= bar.reclaim_min_metal}) > 0  -- a tree carries no metal
+           -- While metal is empty a turret leaves an ordinary build for a hurt unit; not while it is plenty (metal_plenty: a
+           -- number, the empty share is of a large store).
+           nano_switch(N: own_unit) = N.done and metal_empty and not metal_plenty and current_command(N) = task_repair
+             and command_unit(N) != none and not command_unit(N).done and not nano_high(command_unit(N))
+           nano(N: own_unit) = ep_on and command_unit(N) != none and class_of(type_of(command_unit(N))) = combat
+             and type_of(command_unit(N)).energy_cost <= bar.ep_nano_energy
+           -- The build nearest done in its range; while metal is empty only one of the opening's units (nano_high) or one nearly
+           -- done. While metal is plenty a fusion comes before the units.
+           nano_build(N: own_unit): own_unit = argmin over X in {X in nano_scope(N) : not X.done
+                                                    and (not metal_empty or metal_plenty or nano_high(X) or nano_left(X) < nano_max_work)
+                                                    and not (some G in own(factory) : t1r_rest(G) and command_unit(G) = X)}
+               of nano_left(X) * (0 if metal_plenty and en_big(type_of(X)); 1 otherwise)
+
+-- Factories at work give way to the rest of the economy when the stores run low: they pause while energy is empty and
+-- build slowly while the metal pull is high. Those that may run on banked energy (ep_runs) do not pause. A resting T1
+-- factory pauses, but the bot lab that replaces a Lazarus (lzr_open) works, always at low priority.
+rule factory_priority "a producing factory waits while energy is empty, else builds at low priority while the metal pull is at least twice the income"
+  do       build_priority(unit: F, high: recruit_has_metal)
+             for F in own(factory) if recruiting(F)
+                                      and (not fp_empty or ep_runs(F)) and not lzr_open(F)
+                                      and (recruit_has_metal and not high_priority(F)
+                                           or not recruit_has_metal and high_priority(F));
+           build_priority(unit: F, high: 0) for F in own(factory) if lzr_open(F) and high_priority(F);
+           pause(unit: F, on: 1) for F in own(factory) if recruiting(F) and energy_empty and not paused(F) and not ep_runs(F)
+                                                          and (not t1r_rest(F) or lzr_open(F));
+           pause(unit: F, on: 1) for F in own(factory) if recruiting(F) and t1r_rest(F) and not paused(F) and not lzr_open(F);
+           pause(unit: F, on: 0) for F in own(factory) if paused(F) and (not fp_empty or ep_runs(F))
+                                                          and (not t1r_rest(F) or lzr_open(F))
+  with     recruiting(F: own_unit) = F.done and not unit_is(F, construction_turret) and queue_length(F) > 0
+           ep_runs(F: own_unit) = ep_on and not unit_is(F, experimental_factory)
+
+-- The resting latch and the turret set's want: note the metal store above t1r_open_share and below
+-- t1r_close_share (between the shares the later of the two notes holds the state, t1r_open, renewed here while it
+-- holds), then mark the resting factories and the T2 factories whose turret set is not full, each think, for their
+-- readers. At P0, before the factory lines read the marks.
+-- t1r_hi: the metal store was above t1r_open_share lately (keyed by our start)
+-- t1r_rest: this T1 factory rests behind its T2 counterpart, or this T2 vehicle plant behind the Gantry (noted each think by t1r_note)
+-- cjt_want_fac: this T2 factory's turret set is not full (noted each think by t1r_note)
+-- cjt_low: a turret of the set's first cjt_min_n is due (keyed by our start; as above)
+-- ap_tur_at: this aircraft plant is due a turret of its own (noted as cjt_want_fac)
+-- ap_tur_on: one is due (keyed by our start; as above)
+-- cjt_near: a constructor near enough to leave field work for one of those first turrets
+-- mp_on: plenty of metal lies in the store (metal_plenty; keyed by our start)
+-- ge_paying: a reactor is being built, or the share of the income since it was begun does not pay the next one (keyed by our start)
+rule t1r_note "the metal store's crossing of the T1 rest shares, the resting factories and the turret set's want are noted"
+  do       mark mp_on(my_start(self)) for bar.think_s + bar.think_s
+             if now() >= bar.bank_from_s
+             and (metal_stock(self) >= bar.mp_from_metal or mp_on(my_start(self)) and metal_stock(self) >= bar.mp_to_metal);
+           -- eo_full: with plenty of metal the energy store is full, noted until it is under eo_to_share (keyed by our start)
+           mark eo_full(my_start(self)) for bar.think_s + bar.think_s
+             if metal_plenty
+             and (energy_stock(self) >= energy_cap(self) * bar.eo_from_share
+                  or eo_full(my_start(self)) and energy_stock(self) >= energy_cap(self) * bar.eo_to_share);
+           mark ge_paying(my_start(self)) for bar.think_s + bar.think_s
+             if (ge_big_frames > 0 or ge_paying(my_start(self))
+                and since(ge_paying(my_start(self))) / bar.one_s * bar.ge_inv_share * inc_m < kind_type(ge_inv_kind).cost);
+           mark t1r_hi(my_start(self)) for bar.think_s + bar.think_s
+             if (metal_stock(self) > metal_cap(self) * bar.t1r_open_share
+             or metal_stock(self) >= metal_cap(self) * bar.t1r_close_share
+                and metal_stock(self) <= metal_cap(self) * bar.t1r_open_share and t1r_open);
+           mark t1r_lo(my_start(self)) for bar.think_s + bar.think_s  -- ... below t1r_close_share lately
+             if (metal_stock(self) < metal_cap(self) * bar.t1r_close_share
+             or metal_stock(self) >= metal_cap(self) * bar.t1r_close_share
+                and metal_stock(self) <= metal_cap(self) * bar.t1r_open_share and not t1r_open
+                and t1r_lo(my_start(self)));
+           -- t3_on: Titans are affordable and enough turrets reach a finished Gantry (t3_up; keyed by our start)
+           mark t3_on(my_start(self)) for bar.think_s + bar.think_s
+             if mix_on
+             and (some G in own(factory) : G.done and gantry_fac(G) and nanos_at(G) >= bar.t2r_turrets);
+           mark t1r_rest(F) for bar.think_s + bar.think_s
+             for F in own(factory) if (t1r_first(F) or t2r_veh(F));
+           mark cjt_want_fac(F) for bar.think_s + bar.think_s
+             for F in own(factory) if (cjt_t2(F) and cjt_fac_want(F) and not gty_tur_now or gty_tur_now and F = gty_fac)
+                                      and our_com != none and cjt_noted(our_com);
+           mark gty_on(gty_fac) for bar.think_s + bar.think_s if gty_tur_now;  -- the set's machinery is this Gantry's
+           mark gty_same(gty_fac, nanos_at(gty_fac)) for bar.think_s + bar.think_s if gty_tur_now;  -- ... with so many in its reach
+           -- No place is free at this Gantry, or none more has come within gty_ask_s: the host moves a turret out of a plant's real
+           -- exit (it keeps a factory's lane free), and one that lands out of reach would be ordered again for ever.
+           mark gty_full(gty_fac) for bar.ag_full_s
+             if gty_tur_now and (cjt_next = none and gty_on(gty_fac) and since(gty_on(gty_fac)) >= bar.ag_tur_s
+                or gty_same(gty_fac, nanos_at(gty_fac)) and since(gty_same(gty_fac, nanos_at(gty_fac))) >= bar.gty_ask_s);
+           mark cjt_t2low(my_start(self)) for bar.think_s + bar.think_s if t2_low;  -- the advanced plants' first turrets are due (keyed by our start)
+           -- ... but no place is free for them, or they are due for gty_ask_s: the Gantry's turn for ag_full_s (keyed by our start)
+           mark cjt_t2no(my_start(self)) for bar.ag_full_s
+             if t2_low and gty_fac != none and cjt_t2low(my_start(self))
+                and (cjt_next = none and since(cjt_t2low(my_start(self))) >= bar.ag_tur_s or since(cjt_t2low(my_start(self))) >= bar.gty_ask_s);
+           micro_note(unit: C, as: cjt_at, at: cjt_next) for C in own(commander) if C = our_com and cjt_next != none;
+           mark cjt_noted(C) for bar.think_s + bar.think_s  -- cjt_at was noted on this commander lately
+             for C in own(commander) if C = our_com and cjt_next != none and noted(C, cjt_at) != none;
+           mark cjt_open(P) for bar.think_s + bar.think_s  -- this place of the turret set is free (noted each think by t1r_note)
+             for P in cjt_places if (cjt_set_due or cjt_own != none) and place_ok(P) and bf_ok(P);
+           mark cjt_low(my_start(self)) for bar.think_s + bar.think_s if min_now;
+           mark ap_tur_at(F) for bar.think_s + bar.think_s for F in {ap_tur_fac} if ap_tur_now;
+           mark ap_tur_on(my_start(self)) for bar.think_s + bar.think_s if ap_tur_now;
+           mark cjt_near(B) for bar.think_s + bar.think_s
+             for B in own(constructor) if (min_now or cjt_bank_now) and our_com != none and cjt_noted(our_com)
+                                          and option_of(B, param_kind(bar.nano_kind)) != none
+                                          and dist(pos(B), noted(our_com, cjt_at)) <= bar.cjt_take_elmos
+  priority P0
+           -- A place is free with no building of ours on it and out of every factory's zone (nbz_fac). The next one to build at is the one
+           -- nearest the factories. The search is costly, so t1r_note marks the free places (cjt_open) and notes the next one on
+           -- the commander once a think; nano_place reads the note.
+  with     cjt_next: point = argmin over P in {P in cjt_places : cjt_open(P)} of dist(P, cjt_to)
+           place_ok(P: point) = (P != none and dist(P, pos(cjt_own)) <= bar.nano_assist_elmos
+              and not cjt_taken(P) and nbz_fac(P, nbz_pad(kind_type(param_kind(bar.nano_kind)))) = none if cjt_own != none;
+              P != none
+              and (not cjt_shared or (all G in cjt_t2facs : dist(P, pos(G)) <= bar.nano_assist_elmos))
+              and (cjt_shared or (some G in cjt_t2facs : dist(P, pos(G)) <= bar.nano_assist_elmos and cjt_fac_want(G)))
+              and not cjt_taken(P) and nbz_fac(P, nbz_pad(kind_type(param_kind(bar.nano_kind)))) = none otherwise)
+           -- Asked of the plants, not of nano_factory: that one is the Gantry while its own set is built, and the
+           -- plants' first turrets would never come. A Gantry still gets its turn (cjt_t2no).
+           t2_low = (cjt_set_due and cjt_n < cjt_now_n and not energy_stalling and not (gty_fac != none and cjt_t2no(my_start(self))))
+           min_now = ap_tur_now or gty_first or t2_low
+           -- The point the set's places are built nearest to: the factory with a set of its own, else the middle
+           -- between the T2 factories.
+           cjt_to: point = (pos(cjt_own) if cjt_own != none; cjt_mid otherwise)
+-- A building of ours stands on a turret set's place P.
+query cjt_taken(P: point): bool =
+    some X in own(energy_maker) + own(defence) + own(other) + own(extractor) + own_kind(construction_turret) :
+        type_of(X).speed = 0 and unit_within(X, P, bar.cjt_gap_elmos)
+
+query nano_scope(N: own_unit): set(own_unit) =
+    {X in own(combat) + own(constructor) + own(commander) + own(factory) + own(extractor) + own(energy_maker)
+          + own(defence) + own(other) : X != N and unit_within(X, pos(N), bar.nano_assist_elmos)}
+
+define nano_max_work: work = bar.max_build_sec * inc_m * bar.rep_work_wpm
+
+query nano_high(X: own_unit): bool =
+    type_of(X).speed > 0
+    and (some F in own(factory) : command_unit(F) = X and F.done and fac_in_opener(F))
+
+query nano_fix(N: own_unit): own_unit =
+    (argmin over X in {X in nano_scope(N) : X.done and hp_share(X) < 1 and fs_class(X)} of dist(pos(X), pos(N)))  -- long-range units first
+    else (argmin over X in {X in nano_scope(N) : X.done and hp_share(X) < 1 and not lc_down(X)} of dist(pos(X), pos(N)))
+
+-- The income carries the factories: the metal pull is below recruit_pull_mult times the mean income.
+define recruit_has_metal: bool = mean_m * bar.recruit_pull_mult > metal_pull(self)
+
+-- With metal banked and energy income covering the pull, the empty-energy pause spares the fighters' production: every
+-- factory but the experimental one, and the construction turrets that help a cheap fighter. The mark eh_ep holds it on a while.
+query ep_on: bool =
+    ep_on0 or eh_ep(my_start(self)) and metal_stock(self) > bar.ep_bank_metal
+    and energy_stock(self) > energy_cap(self) * bar.eh_ep_floor_share  -- not on a dry store
+
+-- Energy counts as empty for the factories until the store is well above the line (eh_up) or eh_hold_s have passed, so they
+-- do not pause and resume every think.
+define fp_empty: bool =
+    energy_empty
+    or eh_low(my_start(self)) and energy_stock(self) < energy_cap(self) * bar.energy_empty_share * bar.eh_up

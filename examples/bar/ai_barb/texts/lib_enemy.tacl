@@ -1,0 +1,481 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- Shared names: the enemy and danger. Threat at a place and on a way, reach, towers and radar dots, aircraft, raiders,
+-- a mass of one type, what our groups cannot answer.
+
+-- ---- threat and reach -----------------------------------------------------------------------------------------------
+
+-- The likeliest threat to a place: the nearest armed enemy ground unit seen near it lately; esc_threat_pt is its last
+-- seen place, else the enemy's start.
+query esc_threat(P: point): enemy tier remembered =
+    argmin over E in {E in enemies_near(P, bar.esc_look_elmos) :
+                        enemy_type(E) != none and enemy_type(E).dps > 0
+                        and not enemy_type(E).air and enemy_type(E).speed > 0
+                        and last_seen_s(E) <= bar.esc_recent_s}
+      of dist(enemy_pos(E), P)
+query esc_threat_pt(P: point): point tier remembered =
+    enemy_pos(esc_threat(P)) if esc_threat(P) != none;
+    far_side otherwise
+
+-- A unit only targets what its weapons can damage. A submerged unit, or a land building whose top lies under
+-- water, is hit only by water weapons, the building also by a commander that can stand that deep. A naval building on the
+-- sea floor is not covered yet.
+query hit_sunk_bld(E: enemy): bool tier remembered =
+    E != none and enemy_type(E) != none and enemy_type(E).speed <= 0 and not enemy_type(E).air
+    and not enemy_type(E).water and ground_height(enemy_pos(E)) != none
+    and ground_height(enemy_pos(E)) < 0 - enemy_type(E).height
+
+-- What only water weapons hit, and what the commander cannot hit either (hit_no_comm). Keep them sets: computed once a
+-- think, while their readers ask per unit and enemy, near the host's step budget.
+query hit_no_dry: set(enemy) tier remembered = {E in enemies() : sunk(E)}
+  with     sunk(E: enemy) tier remembered = uw_sub(E) or hit_sunk_bld(E)
+
+query tw_foe(E: enemy): bool tier remembered =
+    armed_ground(E) and (enemy_class(E) = defence or last_seen_s(E) <= bar.tw_seen_s)
+
+-- The fire of a known enemy tower, or of an armed enemy seen lately, reaches P: no tower is begun there.
+query tw_hot(P: point): bool tier remembered =
+    (some E in enemies_near(P, bar.tw_scan_elmos) :
+                 tw_foe(E) and in_reach(P, E, bar.tw_margin_elmos))
+
+define armed_foe(E: enemy): bool tier remembered = enemy_type(E) != none and enemy_type(E).dps > 0 and not enemy_type(E).air
+define armed_mover(E: enemy): bool tier remembered = armed_foe(E) and enemy_type(E).speed > 0
+define armed_ground(E: enemy): bool tier remembered = armed_foe(E) and enemy_type(E).ground_range > 0
+
+-- The enemy's ground range plus a pad covers a place, or a point of the way from A to B.
+define in_reach(P: point, T: enemy, Pad: elmos): bool tier remembered =
+    dist(enemy_pos(T), P) <= enemy_type(T).ground_range + Pad
+define in_reach_seen(P: point, T: enemy, Pad: elmos): bool tier seen =
+    dist(enemy_pos(T), P) <= enemy_type(T).ground_range + Pad
+define way_in_reach(A: point, B: point, T: enemy, Pad: elmos): bool tier remembered =
+    m_seg_dist(enemy_pos(T), A, B) <= enemy_type(T).ground_range + Pad
+
+query sc_age(S: point): s = since(sc_unseen(S)) if sc_unseen(S); 0 otherwise
+
+-- What is taken off the threat at P: the enemy commander counts at only a share of its strength (mil_comm_thr).
+query m_comm_excess(P: point): 1 tier remembered =
+    sum over E in {E in enemies_near(P, bar.mil_comm_reach_elmos) :
+                     enemy_class(E) = commander and enemy_type(E) != none
+                     and in_reach(P, E, bar.mil_threat_slack_elmos)}
+      of enemy_power(E) * (1 - bar.mil_comm_thr)
+
+-- The strength of the armed enemies whose range reaches P.
+query m_threat(P: point): 1 tier remembered = max(threat_at(P, bar.mil_threat_slack_elmos) - m_comm_excess(P), 0)
+
+query m_enemy_comms: set(enemy) tier remembered =
+    {E in enemies() : enemy_class(E) = commander and enemy_type(E) != none}
+
+-- The threat on the straight way, as m_threat at a place.
+query m_line_threat(A: point, B: point): 1 tier remembered =
+    max(threat_on_line(A, B, bar.mil_threat_slack_elmos) - line_comm_excess, 0)
+  with     line_comm_excess: 1 tier remembered =
+             sum over E in {E in m_enemy_comms : way_in_reach(A, B, E, bar.mil_threat_slack_elmos)}
+               of enemy_power(E) * (1 - bar.mil_comm_thr)
+
+query m_air(E: enemy): bool tier remembered = enemy_type(E) != none and enemy_type(E).air
+
+-- How far from our start raiders are looked for: wider after the opening.
+query op_raid_area: elmos =
+    bar.beyond_map_elmos if not op_opening;
+    bar.op_raid_area_elmos otherwise
+query op_raiders: set(enemy) tier seen =
+    {E in enemies_near(my_start(self), op_raid_area) :
+       (op_opening or eg_on)
+       and enemy_type(E) != none and enemy_class(E) = combat
+       and not enemy_type(E).air and enemy_type(E).ground_range > 0
+       and op_at_ours(enemy_pos(E))
+       and not trk_hot(enemy_pos(E))}  -- not inside a known tower's reach
+
+-- The tower keepout: whichever form sends it, an armed ground unit goes into the reach of enemy towers (its goal or its
+-- way there) only with tzone_beat times their metal beside it. A standing untyped contact under whose fire we took losses
+-- counts as a tower.
+-- Whom it binds: not the commander, scouts, ships or aircraft, not a unit that retreats or that unit safety holds, nor
+-- units whose group's own verdict judges them: the assault on a shooter, the answer to a small intruder, a
+-- group or a probe that has gone in and a push that holds its need.
+query kout_unit(U: own_unit): bool =
+    type_of(U).dps > 0 and type_of(U).speed > 0 and not type_of(U).air and not type_of(U).water
+    and class_of(type_of(U)) != commander
+    and not m_scout(U) and not m_retreat(U)
+    and not rescued(U)
+    and not in_assault(U)
+    and not owned_by(U, own_spl)
+    and not t_bound(U)  -- gone in together, or in a probe
+    and not mm_in(U)  -- gone in with all at a stronger group
+    and not cq_pgm(U)  -- in a push that holds its need, also on its way to its stage
+
+-- The metal of the towers that hold the unit's goal or its way there (those it does not outrange).
+query kout_metal(U: own_unit, P: point): metal tier remembered =
+    tzone_metal(U, P) + blip_metal(U, P)
+
+-- The force beside the unit is too small for those towers. Free: a nest hunter already in the nest's reach, and an
+-- outranger hunter on its way to its shooter.
+query kout_bad(U: own_unit, P: point): bool tier remembered =
+    P != none and kout_unit(U) and not tzone_under(U)
+    and bar.tzone_beat * kout_metal(U, P) > force_near(pos(U), bar.tzone_grp_elmos)
+    and not lg_ar_exempt(U, P)
+
+query kout_route_bad(U: own_unit, P: point): bool tier remembered =
+    P != none and kout_unit(U) and not tzone_under(U)
+    and not lg_ar_exempt(U, P)
+    and (grp_bad or esc_bad or uf_back)  -- nor back to the fire it just left
+  with     grp_bad tier remembered = (cq_sk_mine(U) or owned_by(U, own_tw) or owned_by(U, own_fs)
+              or cq_pt(U) != none)
+             and bar.tzone_beat * kout_metal(U, P) > grp_force
+           esc_bad tier remembered = (owned_by(U, own_cxe) or owned_by(U, own_ctr))
+             and bar.tzone_beat * kout_metal(U, P) > type_of(U).cost
+           -- While uf_out stands, a way that leads the unit back toward the place it left is refused by the tower keepout's
+           -- constraint (kout_route_bad), for every order form; any other way is free.
+           uf_back = cq_one and uf_away(U) and noted(U, uf_left) != none
+             and m_seg_dist(noted(U, uf_left), pos(U), P) + bar.uf_pad_elmos < dist(noted(U, uf_left), pos(U))
+           -- The metal that travels with the unit: its own job's, its nest hunt's, or itself alone (fire support, an escort);
+           -- force_near would count every unit that only stands beside it.
+           grp_force: metal = (sum over V in {V in own(combat) : cq_sk_mine(V) and cq_pt(V) = cq_pt(U)}
+                of type_of(V).cost
+                if cq_sk_mine(U) and cq_pt(U) != none;  -- a defend job's member
+              sum over V in {V in own(combat) : cq_pt(V) = cq_pt(U)}
+                of type_of(V).cost
+                if cq_pt(U) != none;
+              sum over V in {V in own(combat) : owned_by(V, own_tw)} of type_of(V).cost
+                if owned_by(U, own_tw);
+              type_of(U).cost
+                if owned_by(U, own_fs) or owned_by(U, own_cxe) or owned_by(U, own_ctr);
+              force_near(pos(U), bar.tzone_grp_elmos) otherwise)
+
+-- safe for a builder's task; a metal spot only when its cluster's centre is safe too
+query safe_at(P: point): bool = m_threat(P) <= bar.task_threat_barb * bar.mil_power_per_barb
+query spot_safe(S: point): bool = safe_at(S) and safe_at(cluster_centre(cluster_of(S)))
+
+-- ---- towers and radar dots ------------------------------------------------------------------------------------------
+
+-- A fighter a fight with the tag T may take: no scout, and no long-range unit (the nest hunt counts those as support).
+query nh_free_for(U: own_unit, T: owner): bool =
+    ground_fighter(U) and texts_fit(U) and free_for(U, T) and not owned_by(U, own_lr) and not nh_scout(U)
+
+-- A Tick or Rover is no fighter of the nest hunt or the front hit, whether marked as a scout or not.
+query nh_scout(U: own_unit): bool = (unit_is(U, tick) or unit_is(U, rover))
+query nh_free(U: own_unit): bool = nh_free_for(U, own_tw)
+
+-- The nest of a tower: its towers within nh_nest_elmos of it (itself too).
+query nh_nest(D: enemy): set(enemy) tier remembered =
+    {T in enemies_near(enemy_pos(D), bar.nh_nest_elmos) : built_tower(T)}
+
+query nh_target: enemy =
+    kept_or(nh_kept, nh_new)
+  -- The hunt's tower (nh_target): the one kept, else the one nearest our start that reaches ours; never one that is gone.
+  with     nh_kept: enemy = argmin over D in {D in nh_towers : nh_tgt(D) and not nh_gave(D)} of since(nh_tgt(D))
+           nh_new: enemy tier remembered =
+             argmin over D in {D in nh_towers : nh_hits(D) and not nh_gave(D)} of dist(enemy_pos(D), my_start(self))
+           -- A tower whose reach holds a free fighter of ours that it outranges.
+           nh_hits(D: enemy) tier remembered =
+             some U in own(combat) : dist(pos(U), enemy_pos(D)) < enemy_type(D).ground_range + bar.lg_tw_margin_elmos
+                                     and type_of(U).ground_range + bar.lg_tw_outrange_elmos <= enemy_type(D).ground_range
+                                     and nh_free(U)
+
+-- Built enough to shoot; a tower seen unfinished a while ago counts as built by now.
+query foe_built(D: enemy): bool tier remembered =
+    enemy_built(D) >= bar.foe_built_share or last_seen_s(D) > bar.foe_built_seen_s
+
+-- The shooter's type; a contact nobody has seen that walked counts as the usual artillery until it is seen.
+query lg_ar_type(E: enemy): unit_type tier remembered =
+    enemy_type(E)
+    else (kind_type(param_kind(bar.lg_ar_blip_kind)) if E != none and lg_ar_mv(E))
+
+-- An unseen contact fires from afar when nothing of ours close to it loses health.
+query lg_ar_far(E: enemy): bool tier remembered =
+    enemy_type(E) != none
+    or taken_near(enemy_pos(E), bar.lg_ar_min_range_elmos, bar.lg_ar_hit_s) <= 0
+
+-- The hunter's goal: well inside its own range of the shooter, on its own side, so the shooter stays in range when it
+-- turns away; a hunter nearer than that goes to the shooter's place.
+query lg_ar_goal_for(U: own_unit, E: enemy): point tier remembered =
+    enemy_pos(E) if dist(pos(U), enemy_pos(E)) <= type_of(U).ground_range * (bar.lg_ar_close + bar.lg_ar_close_lo) * bar.half;
+    toward(enemy_pos(E), pos(U), type_of(U).ground_range * (bar.lg_ar_close + bar.lg_ar_close_lo) * bar.half) otherwise
+
+-- Exempt from the tower keepout: a hunter's order to its goal or to the shooter's place, whatever towers the way crosses.
+query lg_ar_exempt(U: own_unit, P: point): bool tier remembered =
+    key_of(task_of_unit(U), arty_hunt) != none
+    and (dist(P, lg_ar_goal_for(U, key_of(task_of_unit(U), arty_hunt))) <= bar.lg_ar_exempt_elmos
+         or dist(P, enemy_pos(key_of(task_of_unit(U), arty_hunt))) <= bar.lg_ar_exempt_elmos
+         or lg_ar_weak(key_of(task_of_unit(U), arty_hunt))  -- the swings' places lie anywhere in the weak gun's range
+            and dist(P, enemy_pos(key_of(task_of_unit(U), arty_hunt)))
+                <= lg_ar_type(key_of(task_of_unit(U), arty_hunt)).ground_range + bar.lg_ar_exempt_elmos)
+
+query tzone_metal(U: own_unit, P: point): metal tier remembered =
+    sum over T in {T in enemies_near(toward(pos(U), P, dist(pos(U), P) * bar.half),
+                                     dist(pos(U), P) * bar.half + bar.tzone_scan_elmos) :
+                     tw(T)}
+      of enemy_cost(T)
+  with     tw(T: enemy) tier remembered = twr(T, reach_against(enemy_type(T), type_of(U)))
+           -- The finished tower T can hit the unit, is not outranged by it, and the unit's way to P leads deeper into T's reach. R is
+           -- T's reach against the unit, an argument so that it is read once (cost limit).
+           twr(T: enemy, R: elmos) tier remembered =
+             R > 0 and enemy_class(T) = defence and enemy_type(T) != none and (enemy_type(T).dps > 0 or enemy_type(T).water_dps > 0)
+             and foe_built(T) and not dmf_dead(T)
+             and reach_against(type_of(U), enemy_type(T)) < R + bar.lg_tw_outrange_elmos
+             and m_seg_dist(enemy_pos(T), pos(U), P) < R + bar.tzone_pad_elmos
+             and m_seg_dist(enemy_pos(T), pos(U), P) < dist(enemy_pos(T), pos(U))
+
+-- A radar contact of unknown type may be a tower (blip_tower): it is then taken for a Gauntlet, its reach and metal.
+define blip_gauntlet: kind = param_kind(bar.def_c2_kind)
+
+query blip_range: elmos = kind_type(blip_gauntlet).ground_range
+query blip_bld_near(E: enemy): bool tier remembered =
+    some B in enemies_near(enemy_pos(E), bar.blip_near_elmos) :
+        B != E and enemy_type(B) != none and enemy_type(B).speed <= 0
+query blip_still(E: enemy): bool tier remembered =
+    enemy_type(E) = none and not lg_ar_mv(E)  -- a contact that has walked is no tower (out of sight its speed reads 0)
+    and enemy_speed(E) * bar.blip_still_s <= bar.blip_still_elmos
+
+query blip_metal(U: own_unit, P: point): metal tier remembered =
+    kind_metal
+    * count({E in enemies_near(toward(pos(U), P, dist(pos(U), P) * bar.half),
+                               dist(pos(U), P) * bar.half + bar.tzone_scan_elmos) :
+                 tw(E)})
+  with     kind_metal: metal = kind_type(blip_gauntlet).cost
+           tw(E: enemy) tier remembered = blip_tower(E) and not outranges and blip_way(pos(U), E)
+           blip_tower(E: enemy) tier remembered = blip_still(E) and blip_marked(E)
+             and since(blip_marked(E)) >= bar.blip_stand_s and blip_bld_near(E) and blip_hot(E)
+           outranges = type_of(U).ground_range >= blip_range + bar.lg_tw_outrange_elmos
+           blip_way(A: point, E: enemy) tier remembered = m_seg_dist(enemy_pos(E), A, P) < blip_range + bar.tzone_pad_elmos
+             and m_seg_dist(enemy_pos(E), A, P) < dist(enemy_pos(E), A)
+
+-- The unit already stands in reach of a tower of the hunted nest: it goes in with the hunt.
+query tzone_under(U: own_unit): bool tier remembered =
+    nh_target != none
+    and (some T in nh_nest(nh_target) : not trk_outranges(U, T) and in_reach(pos(U), T, 0))
+
+-- a known finished tower that is not taken as gone (dmf_dead)
+define built_tower(T: enemy): bool tier remembered =
+    enemy_class(T) = defence and enemy_type(T) != none
+    and enemy_type(T).dps > 0 and enemy_type(T).ground_range > 0 and foe_built(T) and not dmf_dead(T)
+
+define static_armed(E: enemy): bool tier remembered =
+    enemy_type(E) != none and enemy_type(E).speed = 0 and enemy_type(E).dps > 0
+
+-- The leash at towers (trk): no unit is sent into a known tower's reach unless it outranges the tower or ours there
+-- outweigh it; trk_pt moves such a point out of the reach. Only towers within trk_scan_elmos are read.
+query trk_outranges(U: own_unit, T: enemy): bool tier remembered =
+    type_of(U).ground_range >= enemy_type(T).ground_range + bar.lg_tw_outrange_elmos
+
+query trk_hot(P: point): bool = P != none and holder != none
+  -- the nearest tower that keeps units off P
+  with     holder: enemy tier remembered =
+             argmin over T in {T in enemies_near(P, bar.trk_scan_elmos) : built_tower(T) and in_reach(P, T, bar.trk_pad_elmos)
+                                                                        and not trk_strong(T)}
+               of dist(enemy_pos(T), P)
+
+-- A long tower: a known finished tower that reaches gantry_lr_elmos or more, however long ago it was seen (Pulsar 1,400,
+-- Rattlesnake 1,380). No unit of ours waits in its reach, also not where ours are many: they do not reach it from there, it
+-- reaches them. The guns of lrt_min_range_elmos and more are not in lt_tws: a Basilica's reach covers half the map.
+query lt_is(T: enemy): bool tier remembered = built_tower(T) and enemy_type(T).ground_range >= bar.gantry_lr_elmos
+query lt_tws: set(enemy) tier remembered = {T in enemies() : lt_is(T) and enemy_type(T).ground_range < bar.lrt_min_range_elmos}
+-- a place to wait at lies in such a reach, with room for the group; a unit stands in one
+query lt_hot(P: point): bool kept tier remembered =
+    P != none and (some T in lt_tws : in_reach(P, T, bar.lt_pad_elmos))
+
+-- A known finished tower of the enemy's (a frame does not shoot).
+query foe_tower(T: enemy): bool tier remembered = built_tower(T)
+
+-- A remembered enemy building that is probably gone: taken as gone (dmf_dead) or unseen for ghost_unseen_s. The
+-- host keeps a building killed out of our sight in its memory.
+query ghost_tower(D: enemy): bool tier remembered =
+    (dmf_dead(D) or last_seen_s(D) > bar.ghost_unseen_s)
+query nh_towers: set(enemy) tier remembered = {D in tw_towers : not ghost_tower(D)}
+  with     tw_towers: set(enemy) tier remembered = {D in enemies() : enemy_class(D) = defence and enemy_type(D) != none
+                                         and enemy_type(D).ground_range > 0 and foe_built(D)}
+
+-- ---- aircraft -------------------------------------------------------------------------------------------------------
+
+query enemy_air: bool tier remembered = count(enemies_of(air_unit)) > 0
+
+-- A type's damage a second against aircraft, as a plain number.
+query aad(T: unit_type): 1 = T.air_dps * bar.one_s / bar.one_health
+
+-- An anti-air type: at least Min against aircraft, reaching farther against them than against the ground, and no fighter
+-- with a side weapon against aircraft (Jaguar, Marauder, Maelstrom, Longbow, Epoch). Keep it off aad: one more query read
+-- here brings its many readers near the host's step limit.
+query aa_type(T: unit_type, Min: 1): bool =
+    T.air_dps >= Min * bar.one_health / bar.one_s and T.air_range > T.ground_range
+    and T.air_dps >= bar.aa_main_share * T.dps
+
+-- The air threat near a place: the armed aircraft known there (armed: ground damage), fading with the age of their
+-- sighting (0 after aa_mem_s).
+query aa_flyer(E: enemy): bool tier remembered =
+    enemy_type(E) != none and enemy_type(E).air and enemy_type(E).dps > 0
+query aa_fresh(E: enemy): 1 tier remembered = max(0, 1 - last_seen_s(E) / bar.aa_mem_s)
+query aa_air_at(P: point, R: elmos): metal tier remembered =
+    sum over E in {E in enemies_near(P, R) : aa_flyer(E)} of enemy_cost(E) * aa_fresh(E) if P != none;
+    0 otherwise
+query aa_air_all: metal tier remembered =
+    sum over E in {E in enemies() : aa_flyer(E)} of enemy_cost(E) * aa_fresh(E)
+
+query aa_key(P: point): point = cluster_centre(cluster_of(P)) if P != none and cluster_of(P) != none
+
+-- Mobile land anti-air: built while the armed aircraft known outweigh what we have against them (aal_due), it stands
+-- behind the army's screen, steps toward aircraft near it, escorts struck groups and withdraws first (aal_task).
+query aal_mob(T: unit_type): bool =
+    T != none and T.speed > 0 and not T.air and not mg_ship(T) and aa_type(T, bar.aal_min_aad)
+query aal_mobile: set(own_unit) = {U in own(combat) : U.done and aal_mob(type_of(U))}
+
+-- Anti-air ships: built (aan_due) while armed aircraft are near the fleet or killed ours there, until their damage
+-- matches that threat, and only up to a share of the fleet. They sail with our strongest fleet.
+query aan_ship_t(T: unit_type): bool = T != none and mg_ship(T) and aa_type(T, bar.aan_min_aad)
+query aan_ships: set(own_unit) = {U in own(combat) : sea_start and U.done and aan_ship_t(type_of(U))}
+
+query aan_base: point =
+    ary_mid(ary_top) if ary_on and sea_start and ary_top != none  -- the strongest fleet
+
+-- ---- fire we cannot answer, and a mass of one type ------------------------------------------------------------------
+
+-- From uf_arr_from_s on, the leave holds its unit only for the walk out: arrived, any task may take it. Its mark uf_out
+-- stays for uf_out_s and keeps it from the jobs that would walk it back into that fire (uf_away).
+define uf_arr: bool = now() >= bar.uf_arr_from_s
+
+define uf_away(U: own_unit): bool = uf_arr and uf_out(U)
+
+define in_assault(U: own_unit): bool = key_of(task_of_unit(U), shooter_assault) != none
+
+query pr_sig: bool tier remembered =
+    pr_open
+    and (some E in enemies() : line_unit(E))
+  -- The early signal: a Tick, a Pawn or a bot lab of the enemy was seen. It turns the vehicle plant to Janus and Blitz
+  -- (bw) before any mass is seen.
+  with     line_unit(E: enemy) tier remembered = enemy_type(E) != none
+             and (type_is(enemy_type(E), tick) or type_is(enemy_type(E), pawn) or type_is(enemy_type(E), armada_bot_lab))
+
+-- The answer to a mass stays open while we have too few Bulls on the field; lost ones open it again.
+query pr_open: bool = count({U in own(combat) : U.done and type_is(type_of(U), bull)}) < bar.pr_bulls_n
+
+-- A mass is looked for in this time only: from pr_from_s, while the answer is open. Keep pr_core and pr_typed_core without
+-- parameters: they are then computed once a think, within the host's step budget.
+query pr_window: bool = now() >= bar.pr_from_s and pr_open
+
+-- An enemy fighter of known type that may belong to a mass: any type but scouts and aircraft.
+query pr_typed(E: enemy): bool tier remembered =
+    enemy_type(E) != none and armed_mover(E) and not m_air(E) and enemy_class(E) = combat
+    and m_kind_of(enemy_type(E)) != mk_scout and last_seen_s(E) <= bar.pr_fresh_s
+query pr_typed_cands: set(enemy) tier remembered = {E in enemies() : pr_window and pr_typed(E)}
+query pr_tn_at(E: enemy): 1 tier remembered =
+    count({D in enemies_near(enemy_pos(E), bar.pr_grp_elmos) : pr_typed(D) and enemy_type(D) = enemy_type(E)})
+query pr_typed_best_n: 1 tier remembered =
+    (max over E in pr_typed_cands of pr_tn_at(E)) else 0
+query pr_typed_mass_type: unit_type tier remembered =
+    enemy_type(pr_typed_core) if pr_typed_core != none
+
+query pr_typed_lately: bool tier remembered = pr_typed_core != none or pr_typed_at(my_start(self))
+query pr_um_type: unit_type tier remembered =
+    pr_typed_mass_type if pr_typed_core != none; last_type otherwise
+  -- The type of the mass seen lately, for the time when only its radar contacts are left.
+  with     last_type: unit_type tier remembered = argmax over T in {T in buildable_types() : pr_mass_t(T)} of T.cost
+
+-- A fresh radar contact of unknown type, not under water.
+query pr_untyped_fresh(E: enemy): bool tier remembered =
+    enemy_type(E) = none and last_seen_s(E) <= bar.pr_fresh_s and not m_air(E) and not (E in hit_no_dry)
+
+query pr_over(N: 1, E: enemy): bool =
+    E != none and N >= bar.pr_grp_n and N >= bar.pr_share * local_n
+  -- A group is a mass only when it is large and a good share of the enemy's fighters around it: the enemy has put its
+  -- army into it.
+  with     local_n: 1 tier remembered =
+             (count({D in enemies_near(enemy_pos(E), bar.pr_icpt_elmos) : pr_typed(D) or pr_untyped_fresh(D)})
+                  if E != none; 0 otherwise)
+query pr_typed_core: enemy tier remembered =
+    typed_core0 if pr_over(pr_typed_best_n, typed_core0)
+  with     typed_core0: enemy tier remembered =
+             (argmax over E in pr_typed_cands of pr_tn_at(E) if pr_typed_best_n >= bar.pr_grp_n)
+
+-- The type a contact counts as when masses are counted: its own; near a mass of known type, that type; else the Pawn. For
+-- counting only: strength and metal come from pr_um_type.
+query pr_eff_type(E: enemy): unit_type tier remembered =
+    enemy_type(E) if pr_typed(E);
+    pr_typed_mass_type if pr_untyped_fresh(E) and pr_typed_core != none
+                         and dist(enemy_pos(E), enemy_pos(pr_typed_core)) <= bar.pr_grp_elmos;
+    kind_type(pawn) if pr_untyped_fresh(E) and (pr_sig or pr_typed_lately)
+query pr_cands: set(enemy) tier remembered =
+    {E in enemies() : pr_window and pr_eff_type(E) != none and (pr_typed(E) or pr_untyped_fresh(E))}
+query pr_n_at(E: enemy): 1 tier remembered =
+    count({D in enemies_near(enemy_pos(E), bar.pr_grp_elmos) :
+           D in pr_cands and pr_eff_type(D) = pr_eff_type(E)})
+query pr_best_n: 1 tier remembered =
+    (max over E in pr_cands of pr_n_at(E)) else 0
+query pr_core: enemy tier remembered =
+    core0 if pr_over(pr_best_n, core0)
+  with     core0: enemy tier remembered = (argmax over E in pr_cands of pr_n_at(E) if pr_best_n >= bar.pr_grp_n)
+
+query pr_mass_pt: point tier remembered =
+    enemy_pos(mm_core) if mm_core != none;  -- a group of any types, by its worth (mm)
+    enemy_pos(pr_core) if pr_core != none
+
+query pr_typed_mass: bool tier remembered =
+    pr_typed_core != none or typed_in_n >= bar.pr_seed_n
+  -- A mass we answer (pr_typed_mass) has enough members of known type, or some of known type while radar contacts fill up
+  -- the count. Radar contacts alone are no mass, however many.
+  with     typed_in_n: 1 tier remembered =
+             (count({D in enemies_near(enemy_pos(pr_core), bar.pr_grp_elmos) : pr_typed(D) and enemy_type(D) = pr_eff_type(pr_core)})
+                  if pr_core != none; 0 otherwise)
+
+-- We answer a mass: one is in sight or was lately. The early signal alone does not start the answer.
+query pr_live: bool =
+    now() >= bar.pr_from_s and pr_open
+    and (pr_typed_mass or pr_mass_at(my_start(self)))
+
+query pr_threat_m: bool = pr_threat_at(my_start(self))
+
+query pr_type_hp(T: unit_type): health = T.hp if T != none; 0 otherwise
+
+-- The mass is of light units, as Pawns or Blitzes are; an unknown type has health 0 here and so counts as light.
+query pr_light_mass: bool tier remembered =
+    pr_type_hp(pr_um_type) <= bar.pr_light_health
+
+query pr_ref: point tier remembered = pr_mass_pt else far_side
+query pr_post_u: own_unit =
+    argmin over X in posts of dist(pos(X), pr_ref)
+  -- The post: the extractor with a tower beside it, on our half, nearest the mass.
+  with     posts: set(own_unit) = {X in own(extractor) : X.done and eg_on_half(pos(X))
+                                    and some D in own(defence) : D.done and type_of(D).dps > 0 and unit_within(D, pos(X), bar.bgd_tower_elmos)}
+
+query pr_hot(P: point): bool tier remembered = P != none and pr_hot_at(P)
+
+-- ---- a mass of any types, by its worth ---------------------------------------------
+-- pr_ above reads one type by its number, and only while we have fewer than pr_bulls_n Bulls; mm_ reads a group by its
+-- metal, whatever its types.
+enum  mm_note { mm_key };                 -- where the group stood when it last moved, noted on our_com
+
+-- An enemy fighter on land, seen lately; it counts on our half or near an extractor of ours.
+query mm_foe(E: enemy): bool tier remembered =
+    armed_mover(E) and enemy_class(E) = combat and enemy_type(E).ground_range > 0 and not mg_ship(enemy_type(E))
+    and m_kind_of(enemy_type(E)) != mk_scout and last_seen_s(E) <= bar.mm_fresh_s
+query mm_cands: set(enemy) tier remembered =
+    {E in enemies() : now() >= bar.mm_from_s and mm_foe(E) and here(enemy_pos(E))}
+  with     here(P: point) tier remembered = eg_on_half(P)
+             or (some X in own(extractor) : X.done and unit_within(X, P, field))
+           field: elmos = dist(my_start(self), far_side) * bar.mm_field_share
+-- The metal of the group round E.
+query mm_at(E: enemy): metal tier remembered =
+    sum over D in {D in enemies_near(enemy_pos(E), bar.mm_grp_elmos) : mm_foe(D)} of enemy_cost(D)
+-- The enemy in the group's middle: that of the greatest group, the one we answer kept against another (mm_was). A group
+-- counts from mm_min_metal on when it is worth clearly more than what of ours stands at it, and then as long as
+-- mm_keep_metal of it are left.
+-- At his base (mm_base_share) what of ours stands within mm_near_elmos counts as at it, and only the group already
+-- answered is kept, so that an attack of ours there is not taken apart for a group beside it.
+-- mm_on: we answer a group (keyed by our start); mm_was: E was in it
+query mm_core: enemy tier remembered = top if top != none and (kept or begins)
+  with     top: enemy tier remembered =
+             argmax over E in mm_cands of mm_at(E) * (bar.mm_keep_k if mm_was(E); 1 otherwise)
+           kept: bool tier remembered = mm_on(my_start(self)) and mm_at(top) >= bar.mm_keep_metal
+             and (not his or mm_was(top))
+           begins: bool tier remembered = mm_at(top) >= bar.mm_min_metal
+             and mm_at(top) > bar.mm_k * force_near(enemy_pos(top), at_it)
+           his: bool tier remembered =
+             far_side != none and dist(enemy_pos(top), far_side) <= dist(my_start(self), far_side) * bar.mm_base_share
+           at_it: elmos tier remembered = (bar.mm_near_elmos if his; bar.mm_grp_elmos otherwise)
+query mm_m: metal tier remembered = mm_at(mm_core) if mm_core != none; 0 otherwise
+query mm_pt: point tier remembered = enemy_pos(mm_core) if mm_core != none
+-- We answer it: not while it stands somewhere for mm_still_s and all we have in reach is too little for it (mm_can): then
+-- our units go back to their work.
+query mm_live: bool tier remembered = mm_core != none and (mm_can or not still or (some U in own(combat) : mm_in(U)))  -- a fight stands too
+  -- one out of sight counts as walking on: its remembered place does not move
+  with     still: bool tier remembered = our_com != none and noted(our_com, mm_key) != none and last_seen_s(mm_core) <= bar.think_s + bar.think_s
+             and dist(noted(our_com, mm_key), mm_pt) <= bar.mm_still_elmos and noted_s(our_com, mm_key) >= bar.mm_still_s
+-- U stands at the group or on its way to our meeting place: guards, holders and small jobs there give U up.
+query mm_way(U: own_unit): bool tier remembered =
+    mm_live and (dist(pos(U), mm_pt) <= bar.mm_near_elmos or m_seg_dist(pos(U), mm_pt, mm_meet) <= bar.mm_reach_elmos)

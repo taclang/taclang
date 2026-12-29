@@ -1,0 +1,158 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > ws_raid: a raid on a weakly defended enemy asset gathers out of the defence's reach and goes in
+-- together. military > ws_probe: one light unit walks through the target's cluster before it.
+
+enum        ws_probe_notes { ws_probe_to };
+
+-- The weak-spot raid: free fighters of the gathering squads, the nearest first, ws_pace a think, until they outweigh the
+-- target's defence. It takes nobody before its target is kept (ws_mark): the first raider would move ws_new's search.
+tactic ws_raid(P: point) "the weak-spot raid: idle fighters near a weakly defended enemy asset gather out of its defence's reach, then go in together"
+  rules    P2
+  grouped
+  priority P2
+  takes    free
+  wants    main_group: until (ws_kept = none or not ws_start or ws_went(far_side) or grp_metal(main_group) >= ws_need) of own_unit as: own_ws
+  give by  dist(pos(U), ws_goal) if jfit(U)
+  pace     bar.ws_pace
+  leaves   when not jfit_kept(U) or ws_target = none
+  together bar.ws_gather_elmos at ws_rally until ws_go_now
+  continue while P in ws_raid_keys(self) or ws_target != none and count(task_units(task_of(ws_raid, P))) > 0
+  -- The target is tested first: without one the other terms would fault.
+  with     jfit(U: own_unit) = ws_target != none and ws_on and suit(U) and cmf_can_hit(U, ws_goal)
+             and (squad_gathers(U) and ws_ahead(U) or key_of(task_of_unit(U), ws_raid) = P)
+           jfit_kept(U: own_unit) = U.done and model_posture(U) < 1 and hp_share(U) >= bar.op_hunt_min_hp
+           suit(U: own_unit) =
+             task_fighter(U) and sendable(U) and unit_is(U, armed_mobile) and not type_of(U).air and not m_scout(U) and not sea_type(type_of(U))
+             and hp_share(U) >= bar.op_hunt_min_hp
+
+-- The raiders walk to the rally and wait there; once strong and gathered they go in at the target.
+rule ws_go "the raiders gather at the rally out of the defence's reach, then go in together"
+  when     count(task_units(my_task())) > 0 and ws_target != none
+  do       move_to(unit: U, to: dz_pt(U, cmf_go(U, ws_rally))) for U in ws_raiders if not ws_go_now and m_due(U, dz_pt(U, cmf_go(U, ws_rally)));
+           fight_to(unit: U, to: dz_pt(U, cmf_go(U, ws_goal))) for U in ws_raiders if ws_go_now and m_due(U, dz_pt(U, cmf_go(U, ws_goal)))
+
+-- The raid's memory: its target, and that it went in. A rule of its own, because marks beside ws_go's orders are set only
+-- in a think that orders a raider, and the raid would forget its target on the walk.
+rule ws_mark "the raid keeps its target and its going-in in mind"
+  when     ws_target != none
+  do       mark ws_went(far_side) for bar.ws_hold_s if ws_go_now;  -- the raid went in (marked at far_side)
+           mark ws_tgt(ws_target) for bar.ws_hold_s  -- the weak spot's target building, kept while the raid lasts
+
+-- Before a raid on a weak spot goes in, the nearest fit Tick or Rover walks through the target's cluster, so that its
+-- defence is seen, not guessed (ws_probe_send).
+tactic ws_probe(T: enemy) "the probe of a weak-spot raid: a Tick or Rover walks through the target's cluster first"
+  grouped
+  priority P1
+  wants    scout: 1 own_unit as: own_pb
+  give by  dist(pos(U), ws_goal) if ws_probe_fit(U)
+  continue while T in ws_probe_keys(self)
+
+rule ws_probe_send "a scout walks through a raid's target before the raiders go in"
+  when     count(task_units(my_task())) > 0
+  do       micro_note(unit: U, as: ws_probe_to, at: probe_point) for U in task_units(my_task()) if not ws_probed(T);
+           move_to(unit: U, to: probe_point) for U in task_units(my_task()) if not ws_probed(T);
+           mark ws_probed(T) for bar.ws_probe_hold_s if not ws_probed(T);  -- a probe went to this weak spot's target
+           move_to(unit: U, to: noted(U, ws_probe_to))
+             for U in task_units(my_task()) if ws_probed(T) and sendable(U)
+                                               and noted(U, ws_probe_to) != none and m_due(U, noted(U, ws_probe_to))
+  priority P1
+  -- Past the raid's target, seen from the raiders' rally: the probe walks through the cluster.
+  with     probe_point: point = away_from(ws_goal, ws_rally, bar.ws_probe_beyond_elmos)
+
+query cmf_can_hit(U: own_unit, P: point): bool =
+    P = none or type_of(U).air or type_of(U).speed = 0
+    or reachable_near(type_of(U), pos(U), P, max(type_of(U).ground_range, bar.mg_reach_pad_elmos))
+
+define ws_on: bool = now() >= bar.ws_from_s
+
+query ws_idle: set(own_unit) = {U in own(combat) : ws_on and ws_free(U)}
+  -- The idle force: free fit fighters in a squad that only gathers or defends.
+  with     ws_free(U: own_unit) = sendable(U) and unit_is(U, armed_mobile) and not type_of(U).air
+             and free(U) and not m_scout(U) and not ws_unfit(U)
+             and squad_of(U) != none and (squad_mission_of(squad_of(U)) = mt_defend or squad_mission_of(squad_of(U)) = mt_rdefend)
+-- Who may go: neither the target nor the rally lies behind it (fnt_lets); only these count for whether a raid starts.
+query ws_ahead(U: own_unit): bool = fnt_lets(U, ws_goal) and fnt_lets(U, ws_rally)
+query ws_idle_metal: metal = sum over U in {U in ws_idle : ws_ahead(U)} of type_of(U).cost
+query ws_raiders: set(own_unit) = {U in own(combat) : owned_by(U, own_ws) and U.done and model_posture(U) < 1 and not ws_unfit(U)}
+query ws_sent_metal: metal = sum over U in ws_raiders of type_of(U).cost
+
+-- What a raid may go at: a known enemy building without a weapon.
+query ws_asset(E: enemy): bool tier remembered =
+    enemy_type(E) != none and enemy_type(E).speed <= 0 and enemy_type(E).dps <= 0
+    and enemy_cost(E) > 0
+
+-- The raid's target (ws_target): the one kept; else, for a running raid, the next weak asset near its raiders, or none,
+-- which ends the raid; else the weak asset nearest our idle force.
+query ws_kept: enemy tier remembered = argmin over E in {E in enemies() : ws_tgt(E) and ws_holds(E)} of since(ws_tgt(E))
+  with     ws_holds(E: enemy) = ws_def_full(E) <= bar.ws_def_max_metal
+query ws_target: enemy = kept_or(ws_kept, ws_new)
+  with     ws_new: enemy = (new_at(median_of(ws_raiders), bar.ws_next_elmos) if count(ws_raiders) > 0;
+              new_at(median_of(ws_idle), bar.ws_look_elmos)    if ws_on and count(ws_idle) > 0)
+           new_at(P: point, R: elmos): enemy tier remembered = mex_at(P, R) else (argmin over E in {E in enemies_near(P, R) : ws_asset(E) and ws_def_full(E) <= bar.ws_def_max_metal}
+                of dist(enemy_pos(E), P))
+           -- A metal extractor first, another building only when none qualifies.
+           mex_at(P: point, R: elmos): enemy tier remembered =
+             argmin over E in {E in enemies_near(P, R) : enemy_class(E) = extractor and ws_asset(E) and ws_def_full(E) <= bar.ws_def_max_metal}
+               of dist(enemy_pos(E), P)
+query ws_goal: point tier remembered = enemy_pos(ws_target) if ws_target != none
+
+-- What the raid needs, and the most it may take (a share of the idle force stays back).
+query ws_need: metal = bar.ws_margin * max(ws_def_full(ws_target), bar.ws_def_min_metal)
+query ws_cap: metal = (ws_idle_metal + ws_sent_metal) * (1 - bar.ws_reserve_share)
+
+define ws_start: bool =
+    ws_on and ws_target != none and ws_idle_metal + ws_sent_metal >= bar.ws_min_metal and ws_need <= ws_cap
+
+-- Where the raiders gather: short of the target on the side they come from, out of its defence's reach.
+query ws_rally: point = toward(ws_goal, from, bar.ws_rally_elmos) if ws_goal != none
+  with     from: point = median_of(ws_raiders) else median_of(goers) else my_start(self)
+           goers: set(own_unit) = {U in ws_idle : fnt_lets(U, ws_goal)}
+-- The raid goes in, and stays in once it went. The target is tested before ws_need, which would fault without one.
+query ws_go_now: bool =
+    ws_went(far_side) or ws_target != none and ws_sent_metal >= ws_need and ws_gathered and ws_probe_ok
+
+-- One raid at a time, keyed by our start: a key by the target would end the raid when the target dies, instead of letting
+-- it go on to the next one near.
+query ws_raid_keys(Pl: player): set(point) = {P in {my_start(self)} : ws_start}
+
+-- The weak spot's defence: the known force, the standing contacts without a type, an unseen shooter.
+query ws_def_full(E: enemy): metal tier remembered =
+    def_known + bar.blip_unit_metal * blips_near(enemy_pos(E), bar.ws_def_elmos)
+                  + ws_unseen(enemy_pos(E))
+  with     def_known: metal tier remembered = enemy_force_near(enemy_pos(E), bar.ws_def_elmos)
+           -- The metal assumed for an unseen shooter: units of ours took fire they could not answer near the place lately.
+           ws_unseen(P: point): metal =
+             (bar.uf_unseen_metal if blind_fire_near(P, bar.ws_def_elmos, bar.ws_fire_s) >= bar.uf_min_health;
+              0                   otherwise)
+
+-- A hurt raider or one the micro holds (its repair) is no raider.
+query ws_unfit(U: own_unit): bool = (hp_share(U) < bar.op_hunt_min_hp or micro_held(U))
+query ws_at_rally: set(own_unit) = {U in ws_raiders : unit_within(U, ws_rally, bar.ws_gather_elmos)}
+
+-- Gathered: most raiders stand at the rally, or, after a long wait, those there are enough alone.
+query ws_gathered: bool =
+    count(ws_at_rally) >= count(ws_raiders) * bar.ws_gather_share
+    or ws_target != none and ws_tgt(ws_target) and since(ws_tgt(ws_target)) >= bar.ws_wait_s
+       and (sum over U in ws_at_rally of type_of(U).cost) >= ws_need
+
+-- May walk ahead as the probe: a Tick or Rover of ours near enough to the target.
+query ws_probe_fit(U: own_unit): bool =
+    sendable(U) and (unit_is(U, tick) or unit_is(U, rover)) and hp_share(U) >= bar.ce_min_hp
+    and unit_within(U, ws_goal, bar.ws_probe_reach_elmos)
+
+-- The probe: a free one of them.
+query ws_probe_pick: own_unit =
+    argmin over U in {U in own(combat) : ws_target != none and free(U) and ws_probe_fit(U)} of dist(pos(U), ws_goal)
+
+-- The raiders go in only after the probe walked ahead ws_probe_s, or when no probe could go.
+define ws_probe_ok: bool =
+    ws_target = none
+    or ws_probed(ws_target) and since(ws_probed(ws_target)) >= bar.ws_probe_s
+    or not ws_probed(ws_target) and ws_probe_pick = none
+
+query ws_probe_keys(Pl: player): set(enemy) =
+    {T in {ws_target} : T != none and (ws_probed(T) or probe_due)}
+  -- The raiders are gathered and strong enough, and their target was not probed yet: the ws_probe task starts. It lasts
+  -- while the target counts as probed (ws_probed).
+  with     probe_due = ws_target != none and not ws_went(far_side) and ws_sent_metal >= ws_need
+             and ws_gathered and not ws_probed(ws_target) and ws_probe_pick != none

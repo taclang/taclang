@@ -1,0 +1,62 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > spot_hold: one holder, or a guard for a forward turret, sits on a metal spot till our extractor and its
+-- turret stand, fights or falls back, and steps aside for the builder.
+
+-- A metal spot we cleared keeps one holder; a forward turret at which no attack gathers keeps a guard worth hold_need
+-- of metal. cq_state starts the task. Strict: only a rescue takes them. It ends when they are relieved, gone or timed
+-- out, or an enemy extractor stands there.
+tactic spot_hold(P: point) "one holder, or a guard for a forward turret, stays on a metal spot till extractor and tower stand"
+  priority P0
+  yields   only to mass_guard(X) when mm_way(U)  -- a group far stronger comes along: nobody holds alone in its way
+  takes    free
+  -- one holder, or a guard of hold_need metal while the forward spot grows one; the surplus is given back
+  wants    garrison: until hold_full(garrison, P) of own_unit as: own_hold
+  give by  hold_rank(U) if jfit(U) or hold_grows(P) and hold_guard(U, P) or key_of(task_of_unit(U), spot_hold) = P and not type_is(type_of(U), tier3)  -- the members too: `until` counts only those `give by` admits
+  trims
+  -- the engine stopped it short of its goal lately (it cannot get there), or it is below half health: repair; a tier 3
+  -- unit is let go
+  leaves   when rch_miss(U) or not wet_at(P) and hp_share(U) < bar.op_hunt_min_hp or type_is(type_of(U), tier3)
+  at least bar.hold_start_s
+  continue while hold_on
+  -- The holder of a land spot is the nearest of those with hold_strong of the best strength times health in the
+  -- pool; else it comes from the pool's nearest units (within hold_stand_elmos of the nearest) and is the cheapest. A
+  -- holder stays till our extractor and its turret stand and no armed enemy was seen there for hold_foe_s.
+  with     jfit(U: own_unit) = U in hold_pool(P)
+             and (hold_str(U) >= bar.hold_strong * (max over V in hold_pool(P) of hold_str(V)) if dry;
+                  dist(pos(U), P) <= hold_near + bar.hold_stand_elmos otherwise)
+           -- (one kind of number for both orders: the nearest of a dry spot's, the cheapest of a wet one's)
+           hold_rank(U: own_unit): 1 = (dist(pos(U), P) / bar.hold_from_elmos if dry; type_of(U).cost / bar.hold_guard_metal otherwise)
+           dry: bool = not wet_at(P)
+           hold_on = hold_keep(P) and not (hold_secured(P) and not hold_foe_noted(P)) and not flc_spot_held(P) and not lt_hot(P)
+           hold_near: elmos = (min over U in hold_pool(P) of dist(pos(U), P)) else 0
+
+-- The holder stands on its spot, or beside it while a builder comes; it fights a mobile enemy that comes near, or falls back
+-- toward home when outmatched. The note of its spot (hold_key) is also the clock of the hold.
+rule hold_go "the holder sits on its spot, fights what comes near, and falls back toward home when outmatched"
+  when     count(task_units(my_task())) > 0
+  do       micro_note(unit: U, as: hold_key, at: P) for U in task_units(my_task()) if noted(U, hold_key) != P;
+           fight_to(unit: U, to: enemy_pos(foe_at)) for U in task_units(my_task())
+             if foe_at != none and not cq_out(U) and hp_share(U) >= bar.op_hunt_min_hp
+                and m_chase_due(U, enemy_pos(foe_at));
+           move_to(unit: U, to: retreat_pt) for U in task_units(my_task())
+             if foe_at != none and cq_out(U) and hp_share(U) >= bar.op_hunt_min_hp
+                and due_by(U, retreat_pt, bar.hold_stand_elmos, bar.mil_reorder_elmos);
+           move_to(unit: U, to: hold_stand(U)) for U in task_units(my_task())
+             if foe_at = none and hp_share(U) >= bar.op_hunt_min_hp
+                and due_by(U, hold_stand(U), bar.hold_stand_elmos, bar.mil_reorder_elmos)
+  tier     remembered
+  priority P2
+  -- What the holder itself fights: the nearest mobile enemy freshly seen in the radius, an unarmed constructor included.
+  with     foe_at: enemy tier seen =
+             (argmin over E in {E in enemies_near(P, bar.rtk_foe_elmos) : enemy_type(E) != none and enemy_type(E).speed > 0
+                                                                                       and last_seen_s(E) <= bar.cq_fresh_s}
+                of dist(enemy_pos(E), P)
+              if P != none)
+           retreat_pt: point = toward(P, my_start(self), bar.hold_retreat_elmos)
+           -- Where the holder stands: on the spot, or beside it, off the turret's place, while a builder is ordered there. A
+           -- guard of more than one stands rbk_front_elmos in front of the spot toward the enemy, clear of that place.
+           hold_stand(U: own_unit): point =
+             (uw_pt(U, toward(P, far_side, bar.rbk_front_elmos))
+                if count(task_units(my_task())) > 1 and not wet_at(P) and far_side != none;
+              sea_snap(U, away_from(P, xt_pt(P), bar.hold_aside_elmos)) if hold_builder(P);
+              sea_snap(U, P) otherwise)

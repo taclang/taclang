@@ -1,0 +1,111 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > mass_guard, while a mass of one enemy type is read: fighters sized to it stand as one group where it
+-- heads. military > mass_shadow: one scout follows it at the edge of its sight.
+
+
+-- While the enemy comes with a mass of one unit type, a group of our fighters sized to it is held together against it, and
+-- gives units back when the mass shrinks. pr_hold orders the group.
+tactic mass_guard(P: point) "one group, sized to the mass, answers an enemy mass of one unit type, or a group worth more than what stands at it"
+  grouped
+  priority P0
+  wants    main_group: until grp_metal(main_group) >= need_m of own_unit as: own_pr
+  give by  arank(U) if afit(U)
+  trims
+  leaves   when not afit(U)
+  continue while P in mass_guard_keys(self)
+  -- The group is sized to the mass: a multiple of the mass's metal, but only a share of the army; the other fighters
+  -- keep their work.
+  with     need_m: metal = (bar.pr_need_k * mm_m if mm_live;  -- a group by its worth: the whole need, no cap
+              min(bar.pr_cap_share * pr_army_m, max(bar.pr_need_floor_metal, bar.pr_need_k * mass_m)) otherwise)
+           -- The order of joining: a Janus against a light mass first, then the nearest.
+           arank(U: own_unit): elmos = (dist(pos(U), mm_pt)                         if mm_live;
+              dist(pos(U), rank_pt)                       if pr_counter(U);
+              dist(pos(U), rank_pt) + bar.cq_pu_far_elmos otherwise)
+           -- A unit that escorts another joins only while the mass is in sight.
+           afit(U: own_unit) = (mm_fit(U) and (not (U in m_guards) or mm_way(U)) if mm_live; one_type(U) otherwise)
+           one_type(U: own_unit) = pr_live and task_fighter(U) and pr_fit(U) and (not (U in m_guards) or pr_core != none)
+           pr_army_m: metal = sum over U in {U in own(combat) : pr_fit(U)} of type_of(U).cost
+           mass_m: metal tier remembered = pr_mass_n * um_metal
+           rank_pt: point tier remembered = (pr_eng_pt if pr_eng_marked != none and pr_eng_pt != none;
+              (pr_mass_pt else pr_stand) otherwise)
+           pr_counter(U: own_unit) = pr_light_mass and type_is(type_of(U), janus)
+           -- The price of one unit of the mass.
+           um_metal: metal tier remembered = (gtr_cost(pr_um_type) if pr_um_type != none; bar.pr_pawn_metal otherwise)
+
+-- The group waits together before the building the mass walks toward and attacks the mass head on once it outweighs it.
+-- While it waits, a unit fights any enemy near it beside our extractors.
+rule pr_hold "the group waits where the mass is heading, and attacks it once it outweighs it"
+  when     pr_live and not mm_live
+  do       fight_to(unit: U, to: fight_pt) for U in pr_units if pr_engage and m_chase_due(U, fight_pt);
+           fight_to(unit: U, to: enemy_pos(foe(U), seen))
+             for U in pr_units if not pr_engage and foe(U) != none
+                                and m_chase_due(U, enemy_pos(foe(U), seen));
+           fight_to(unit: U, to: pr_stand)
+             for U in pr_units if not pr_engage and foe(U) = none and reachable(type_of(U), pos(U), pr_stand)
+                                and dist(pos(U), pr_stand) > bar.pr_home_elmos and m_due(U, pr_stand)
+  priority P0
+  with     fight_pt: point tier remembered = pr_eng_pt else pr_mass_pt
+           foe(U: own_unit): enemy tier seen = argmin over E in react_cands(U) of dist(enemy_pos(E), pos(U))
+           -- The enemy a waiting unit of the group fights: the nearest in view beside our extractors, so that it does not stand idle
+           -- while they are destroyed.
+           react_cands(U: own_unit): set(enemy) tier seen = {E in enemies_near(pos(U), bar.pr_react_elmos) :
+                 in_view(E) and armed_mover(E) and not m_air(E) and pr_in_field(enemy_pos(E))}
+
+-- A group worth more than what of ours stands at it: those ahead fall back and new ones come to the meeting place, and
+-- all go in at once (mm_all).
+-- mm_in: U has gone in; no micro moves it back (psh_m) and it stays in while the group is there
+rule mm_hold "our land units gather at our foremost strong turret before a stronger group and go in at it all together"
+  when     mm_live
+  do       mark mm_in(U) for bar.think_s + bar.think_s for U in pr_units if goes(U);
+           mark psh_m(U) for bar.think_s + bar.think_s for U in pr_units if goes(U);
+           mark lg_ar_go(U) for bar.think_s + bar.think_s for U in pr_units if goes(U);  -- nor do they spread: steps apart would hold them just outside their own range
+           fight_to(unit: U, to: mm_pt) for U in pr_units if goes(U) and m_chase_due(U, mm_pt);
+           move_to(unit: U, to: rch_pt(U, mm_meet)) for U in pr_units
+             if not goes(U) and due_by(U, rch_pt(U, mm_meet), bar.pr_home_elmos, bar.mil_reorder_elmos)
+  tier     remembered
+  priority P0
+  with     goes(U: own_unit) = mm_all or mm_in(U)
+
+-- One scout, the nearest to the mass, follows it as long as we answer it, so that we always know where it is.
+tactic mass_shadow(P: point) "one scout follows an enemy mass and does not fight"
+  grouped
+  priority P1
+  wants    scout: 1 own_unit as: own_prsh
+  give by  shadow_rank(U) if pr_shadow_fit(U)
+  leaves   when not pr_shadow_fit(U)
+  continue while P in pr_shadow_keys(self)
+  with     shadow_rank(U: own_unit): elmos = (dist(pos(U), pr_shadow_ref) if pr_shadow_ref != none; 0 otherwise)
+
+-- The scout that follows the mass keeps it just in sight, on the side toward our start.
+rule pr_shadow "the scout keeps an enemy mass at the edge of its sight"
+  when     count(task_units(my_task())) > 0
+  do       mark pr_shdw(P) for bar.pr_shadow_keep_s if pr_shadow_on;  -- a mass was read within the last pr_shadow_keep_s
+           move_to(unit: U, to: shadow_pt(U)) for U in task_units(my_task())
+             if shadow_pt(U) != none and dist(pos(U), shadow_pt(U)) > bar.pr_shadow_off_elmos and m_due(U, shadow_pt(U))
+  priority P1
+  with     shadow_pt(U: own_unit): point =
+             (toward(pr_shadow_ref, my_start(self), shadow_dist(U)) if U != none and pr_shadow_ref != none)
+           shadow_dist(U: own_unit): elmos = (type_of(U).sight - bar.pr_shadow_margin_elmos
+                  if U != none and type_of(U).sight > bar.pr_shadow_margin_elmos;
+              bar.pr_shadow_elmos otherwise)
+
+-- Who may join the answer to a mass: any fit ground fighter but fire support, anti-air, scouts and the commander.
+query pr_fit(U: own_unit): bool =
+    U.done and ground_fighter(U) and texts_fit(U) and type_of(U).dps > 0 and not fs_class(U)
+    and not aal_mob(type_of(U)) and m_kind_of(type_of(U)) != mk_scout and not m_scout(U)
+    and class_of(type_of(U)) != commander
+    and not micro_held(U)
+
+query mass_guard_keys(Pl: player): set(point) = {P in {my_start(self)} : pr_live or mm_live}
+
+query pr_shadow_ref: point tier remembered =
+    mm_pt if mm_live;
+    (typed_pt else pr_mass_pt) otherwise
+  with     typed_pt: point tier remembered = (enemy_pos(pr_typed_core) if pr_typed_core != none)
+-- A scout shadows the mass while we answer one and it, or a group of radar contacts, is in sight, and a little longer,
+-- or a mass read on and off would send it to and fro between this and its scouting.
+query pr_shadow_on: bool = mm_live or pr_live and (pr_typed_core != none or (pr_core != none))
+query pr_shadow_keys(Pl: player): set(point) = {P in {my_start(self)} : pr_shadow_on or pr_shdw(P)}
+
+define pr_shadow_fit(U: own_unit): bool =
+    task_fighter(U) and (m_kind_of(type_of(U)) = mk_scout or m_scout(U))

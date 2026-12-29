@@ -1,0 +1,20 @@
+The AI in this folder (texts/ and params.toml)
+==============================================
+
+Licence: GNU General Public License, version 2 only (SPDX: GPL-2.0-only). The licence text is in COPYING.
+
+This AI is a derivative work of BARb, the AI that comes with the game Beyond All Reason. BARb consists of two parts:
+
+- CircuitAI, its program, by rlcevg and contributors.
+  https://github.com/rlcevg/CircuitAI
+  Read for the conversion: branch "barbarian", commit e3bebd34.
+- Its configuration for Beyond All Reason, by the Beyond All Reason team and contributors
+  (luarules/configs/BARb in the game's repository), GNU General Public License, version 2 or later.
+  https://github.com/beyond-all-reason/Beyond-All-Reason
+  Read for the conversion: the profiles of game version test-31908-af896c5.
+
+What was changed: in November 2026 BARb's behaviour at its "hard" level was converted by hand and by script from C++,
+AngelScript and JSON into Taclang texts and parameters. Since then, up to December 2026, the texts have been changed and
+extended in many steps. They no longer play like BARb, and faults in them are ours, not those of BARb's authors.
+
+This is not a project of the Beyond All Reason team or of CircuitAI's authors, and they have not endorsed it.

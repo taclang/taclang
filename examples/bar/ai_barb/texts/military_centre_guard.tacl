@@ -1,0 +1,96 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > centre_guard: on a small map three fighters answer what shoots at our centre buildings. military >
+-- centre_reserve: the squads' fighters nearest the centre stand there while no push runs.
+
+enum        cg_key { cgk_reserve, cgk_centre };   -- the centre guard's posts
+
+-- On a small map cgd_n free fighters, Blitzes first, the nearest first, stay at our dense centre and answer what shoots at
+-- our buildings there. Picked before the answers take theirs; given up to an escort, to the way out of a blocked factory
+-- yard, to the hunt at an outranger, and to the answer to a mass that comes near.
+tactic centre_guard(G: cg_key) "the small map's centre guard: a few fighters that answer what shoots at our centre buildings"
+  grouped
+  priority P0
+  score    bar.cgd_task_score
+  yields   only to escort, gsm_go, cmf_door_exit, arty_hunt, mass_guard(X) when mm_way(U) or pr_mass_pt != none and ccs_target != none and dist(ccs_target, pr_mass_pt) <= bar.pr_warn_elmos
+  takes    free
+  wants    garrison: bar.cgd_n own_unit as: own_cg
+  give by  cgd_rank(U) if cgd_on and ok(U)
+  leaves   when not ok(U)
+  continue while G in cg_centre_keys(self)
+  -- Whom the centre guard takes, the lowest first: its own members, so it does not re-pick them every think; then the
+  -- nearest Blitz; then the nearest other fighter, after the opening phase the cheap ones first.
+  with     cgd_rank(U: own_unit): elmos = (0 if cgd_held(U);
+              (dist(pos(U), ccs_target) + bar.cgd_pref_elmos + (bar.cgd_cost_elmos * type_of(U).cost / bar.cq_task_metal if cq_one; 0 otherwise)
+                 if ccs_target != none and not type_is(type_of(U), blitz);
+              dist(pos(U), ccs_target) if ccs_target != none;
+              bar.cgd_pref_elmos otherwise) otherwise)
+           -- Fit to guard the centre: a healthy ground fighter, no scout and no fire-support gun.
+           ok(U: own_unit) =
+             task_fighter(U) and U.done and not gsa_off_m(U) and type_of(U).speed > 0 and not type_of(U).air and type_of(U).dps > 0
+             and class_of(type_of(U)) != commander and not m_scout(U)
+             and hp_share(U) >= bar.op_hunt_min_hp and m_kind_of(type_of(U)) != mk_scout and not fs_class(U)
+           cgd_held(U: own_unit) = owned_by(U, own_cg) and U.done and hp_share(U) >= bar.op_hunt_min_hp
+
+-- The guards stand in the centre; when a building of ours there is shot they go at the shooter, then return.
+rule cgd_guard "the centre guard holds the centre and attacks whoever shoots at our buildings there, then returns"
+  when     G = cgk_centre and cgd_on
+  do       attack(unit: U, target: cgd_target)
+             for U in cgd_guards if cgd_target != none and in_view(cgd_target)
+                                        and attack_due(U, cgd_sent(U, cgd_target));
+           fight_to(unit: U, to: cgd_goal)
+             for U in cgd_guards if cgd_target != none and not in_view(cgd_target)
+                                        and m_due(U, cgd_goal);
+           fight_to(unit: U, to: ccs_target)
+             for U in cgd_guards if cgd_target = none and m_due(U, ccs_target);
+           mark cgd_sent(U, cgd_target) for bar.op_hunt_mark_s  -- guard sent at that shooter
+             for U in cgd_guards if cgd_target != none and in_view(cgd_target)
+  priority P0
+  with     cgd_guards: set(own_unit) = (task_units(task_of(centre_guard, cgk_centre)) if live(centre_guard, cgk_centre);
+              {}                                          otherwise)
+           cgd_goal: point tier remembered = enemy_pos(cgd_target)
+
+-- While no field push runs, the fighters nearest the centre hold it, up to crs_share of the free army's metal, one more a
+-- think. It draws on the gathering squads only: a new fighter joins the army first. It empties while an attack group is
+-- short of its need.
+tactic centre_reserve(G: cg_key) "the centre reserve: the gathering squads' fighters nearest the centre, up to a share of the free army"
+  grouped
+  priority P2
+  wants    reserve: until grp_metal(reserve) >= bar.crs_share * pool_metal of own_unit as: own_ce
+  give by  dist(pos(U), crs_point) if crs_on and task_fighter(U) and crs_free(U) and not m_scout(U) and (squad_gathers(U) or key_of(task_of_unit(U), centre_reserve) = G) and not yield
+  pace     1
+  leaves   when not sendable(U) or m_scout(U) or yield
+  continue while G in cg_reserve_keys(self)
+  with     pool_metal: metal = sum over U in crs_pool of type_of(U).cost
+           -- An attack group short of its need comes before the idle reserve, which gives up its members meanwhile.
+           yield = cq_one and big_short
+           big_short = some P in cq_big_tgts : cq_one_gm(P) < cq_need(P)
+
+-- While no field push runs, the reserve's members stand at the centre; one that strayed goes back, fighting.
+rule crs_hold "while no field push runs, the centre reserve holds the centre"
+  when     G = cgk_reserve and crs_live
+  do       fight_to(unit: U, to: cmf_go(U, crs_point))
+             for U in crs_members if dist(pos(U), crs_point) > bar.crs_at_elmos and m_due(U, cmf_go(U, crs_point))
+  priority P2
+
+-- The reserve stands only while no field push runs and the front has not passed its place.
+define crs_on: bool = now() >= bar.crs_from_s and count(fpu_group) = 0 and (fnt_pt = none or fnt_way(fnt_pt) > crs_way)
+query crs_way: elmos kept tier remembered = fnt_way(crs_point)
+
+-- The centre as we can hold it: the safe cluster nearest the map's centre, else a point short of the centre.
+query crs_point: point kept tier remembered =
+    cluster_centre(argmin over K in m_safe_clusters of dist(cluster_centre(K), map_centre)) if count(m_safe_clusters) > 0;
+    toward(map_centre, my_start(self), bar.crs_back_elmos) otherwise
+
+query crs_free(U: own_unit): bool =
+    (ground_fighter(U) and texts_fit(U) and free(U) and not m_guarding(U)
+     or owned_by(U, own_ce) and sendable(U))
+    and fnt_lets(U, crs_point)
+query crs_pool: set(own_unit) = {U in own(combat) : crs_on and crs_free(U) and not m_scout(U)}
+query crs_members: set(own_unit) =
+    {U in crs_pool : owned_by(U, own_ce)}
+
+query cg_centre_keys(Pl: player): set(cg_key) = {cgk_centre}
+query cg_reserve_keys(Pl: player): set(cg_key) = {G in {cgk_reserve} : crs_live}
+
+-- The reserve starts with crs_min_n fighters to draw on and lives on with fewer while it holds one.
+query crs_live: bool = crs_on and (count(crs_pool) >= bar.crs_min_n or count(crs_members) > 0)

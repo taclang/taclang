@@ -1,0 +1,25 @@
+# Build output
+target/
+# The library keeps no lock file (dependents resolve their own versions); the example's host keeps its own
+/Cargo.lock
+# Local cargo settings
+.cargo/config.toml
+
+# The folder the last `play.py setup` used
+/examples/bar/play_dir.txt
+
+# Python bytecode
+__pycache__/
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# Editors and operating systems
+.vscode/
+.idea/
+*.swp
+*~
+Thumbs.db
+desktop.ini
+.DS_Store

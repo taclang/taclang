@@ -1,0 +1,27 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > unit_safety > micro_focus, ten times a second: focus fire. The host's assignment (focus_pick) puts enough
+-- fire on each enemy to kill it and no more, the most dangerous for its health first; each unit of a fight fires first
+-- at the enemy it names.
+
+tactic micro_focus "focus fire: each micro unit fires first at the enemy the assignment gives it, ten times a second"
+  cycle    bar.micro_s
+  runs     ff_target
+
+-- The unit gets its enemy as the game's set-target: its orders stay, and it is never sent toward that enemy.
+rule ff_target "a micro unit fires first at the enemy the assignment gives it; its orders stay"
+  do       target(unit: U, target: focus_pick(U)) for U in micro_units() if ff_follows(U)
+  priority P1
+  -- Focus fire is worth it: several targets, several of ours firing, and the assigned enemy is new and can be damaged.
+  -- Also for a unit alone that aims at what cannot shoot while its pick can.
+  -- in_view first: firing_at may name an enemy that is out of view or gone, and reading its type faults.
+  with     ff_follows(U: own_unit) = (not micro_held(U)
+             and not gtw_on(U)  -- a gun on its tower in the way (military_fire.tacl)
+             and not owned_by(U, own_ws)
+             and focus_options(U) >= bar.ff_options_min and focus_pick(U) != none
+             and (focus_mates(U) >= bar.ff_mates_min and focus_pick(U) != firing_at(U)
+                  or firing_at(U) != none and in_view(firing_at(U)) and not ff_shoots(firing_at(U))
+                     and ff_shoots(focus_pick(U))))
+             and hit_lets(U, focus_pick(U))
+
+define ff_shoots(E: enemy): bool tier seen =
+    enemy_type(E) != none and enemy_type(E).ground_range > 0 and enemy_type(E).dps > 0

@@ -1,0 +1,505 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > aircraft: our own aircraft's only writer. The scout, the strike of gunships and bombers, the fighters over
+-- our buildings. No task of the land army takes them. (military_air.tacl is the land army's anti-air.)
+
+enum  air_look { asc_c };             -- the cell the scout flies to
+
+-- Task under military_manager, spawned first there: at equal priority its claims go before every other task's.
+tactic aircraft(J: air_job) "our own aircraft: the scout over the unseen map, the strike at the enemy's economy and towers, the fighters over our buildings"
+  rules    P0
+  runs     air_hold, asc_state, rat_look, rat_look_fly, ebs_look, ebs_look_fly, asc_move, nks_fly, rat_state, rat_fly, brk_go, brk_round, brk_state, pck_note, pck_fly, maa_state, gtw_air, aws_state, aws_strike, ai_task, tp_task
+
+-- air_mine: an aircraft of ours (the reaction to its loss reads it)
+rule air_hold "our aircraft belong to the air tasks; each is marked, so that its loss is known as an aircraft's"
+  when     count(air_units) > 0 or count(aca_units) > 0
+  claims   unit(air_units, as: own_air, hold: bar.air_hold_s)
+  do       mark air_mine(U) for bar.forever_s for U in air_units + aca_units if not air_mine(U);
+           micro_note(unit: our_com, as: apt_at, at: air_home_pt) if our_com != none and air_home_pt != apt_old
+  tier     remembered
+
+-- ---- the scout ----------------------------------------------------------------------------------------------------
+-- The Blinks look into what nobody of ours sees: from asc_skim_elmos on our side of a cell, the longest
+-- unseen and nearest to us first, never two on cells within asc_sep_elmos of each other, never into known anti-air; a
+-- cell that was seen clear lets the next loop look one step deeper.
+-- asc_uns: nobody of ours sees this cell now (since() is how long it has been unseen)
+-- asc_sn: we saw this cell lately; every other cell is due, one never seen at once
+-- asc_nw: near the cell taken in the last think, which asc_op, marked a think before, does not know yet
+-- asc_op: a scout may go and look at this cell
+rule asc_state "the cells nobody sees and the look at the enemy's start are marked; a free scout's next cell is noted on it"
+  when     count(asc_units) > 0
+  do       mark asc_uns(P) for bar.sc_mark_s for P in air_cells if not asc_eye(P);
+           mark asc_sn(P) for bar.asc_due_s for P in air_cells if asc_eye(P);
+           mark asc_op(P) for bar.think_s + bar.think_s for P in air_cells if asc_free(P);
+           micro_note(unit: U, as: asc_c, at: asc_cell(U)) for U in {asc_first}
+             if asc_first != none and asc_cell(U) != none;
+           mark asc_nw(P) for bar.think_s + bar.think_s for P in air_cells
+             if asc_new != none and dist(P, asc_new) <= bar.asc_sep_elmos
+  tier     remembered
+  priority P3
+  with     asc_eye(P: point): bool =
+             force_near(P, bar.asc_eye_elmos) > 0 or (some U in asc_units : unit_within(U, P, bar.asc_see_elmos))
+           asc_age(P: point): s = (since(asc_uns(P)) if asc_uns(P); 0 otherwise)
+           -- One scout a think takes a cell, the one nearest our start of those whose cell is done: so no two take one.
+           asc_first: own_unit tier remembered =
+             (argmin over U in {U in asc_scouts : not asc_c_open(U)} of dist(pos(U), my_start(self)))
+           asc_new: point tier remembered = (asc_cell(asc_first) if asc_first != none; none otherwise)
+           asc_free(P: point): bool =
+             not asc_eye(P) and not asc_sn(P)
+             and not (some V in asc_units : asc_c_at(V) != none and dist(asc_c_at(V), P) <= bar.asc_sep_elmos)
+           asc_cell(U: own_unit): point tier remembered =
+             (argmax over P in {P in air_cells : asc_op(P) and not asc_nw(P) and air_safe(pos(U), asc_look(P))} of asc_score(U, P))
+           asc_score(U: own_unit, P: point): 1 =
+             (min(asc_age(P), bar.asc_cap_s) / bar.asc_age_s + dist(P, far_side) / bar.asc_deep_elmos - dist(pos(U), P) / bar.asc_dist_elmos + (bar.mop_air_w if mop_at != none and dist(P, mop_at) <= bar.mop_air_elmos; 0 otherwise))
+
+rule asc_move "a scout looks into the unseen land from outside it, never into known anti-air, and waits with the others while nothing is due"
+  when     count(asc_scouts) > 0
+  claims   unit(asc_scouts, as: own_air, hold: bar.air_hold_s)
+  do       move_to(unit: U, to: asc_goal(U)) for U in asc_scouts
+             if asc_goal(U) != none and due_by(U, asc_goal(U), bar.air_arrive_elmos, bar.air_reorder_elmos)
+  tier     remembered
+  with     asc_goal(U: own_unit): point tier remembered =
+             (
+              asc_look(asc_c_at(U)) if asc_c_open(U);
+              air_home_pt otherwise)
+
+query asc_units: set(own_unit) = {U in air_units : af_scout_t(type_of(U))}
+-- The scouts free for the unseen map: not those kept for the look at the enemy's base (builder > nuke_first).
+query asc_scouts: set(own_unit) = {U in asc_units : not nks_mine(U) and not rat_eye(U) and not ebs_eye(U)}
+
+rule ebs_look "the enemy's base is looked at by the fastest free Blink before the attack goes there"
+  when     ebs_weak(my_start(self)) and not ebs_lk(my_start(self)) and count(asc_scouts) > 0
+           and sc_age(oma_end) >= bar.ebs_again_s and not (some U in asc_units : ebs_eye(U))
+  do       mark ebs_lk(my_start(self)) for bar.ebs_die_s;            -- a look went out; one shot down is repeated after this
+           mark ebs_eye(U) for bar.ebs_look_s for U in {rat_scout};  -- the Blink that flies it
+           mark ebs_by(ebs_side) for bar.ebs_again_s if ebs_side != none;  -- the next look takes the other edge
+           micro_note(unit: rat_scout, as: rat_q, at: ebs_side) if ebs_side != none;
+           micro_note(unit: rat_scout, as: rat_at, at: (rat_edge(ebs_side) if ebs_side != none; far_side otherwise))
+  tier     remembered
+  priority P1
+-- Straight over the enemy's start; where known anti-air or the place of a fresh loss lies on that way (not at the start
+-- itself), along the edge as the rear attack: to the edge, the corner behind the enemy's base, its start.
+query ebs_side: point tier remembered =
+    argmin over Q in {rat_c1, rat_c2} of rat_way(Q) + (bar.rat_way_most * bar.ebs_min_metal if ebs_by(Q) or body(Q); 0 otherwise) if rat_scout != none and shut;
+    none otherwise
+  with     body(Q: point): bool = leg_into(maa_p, maa_r, pos(rat_scout), rat_edge(Q)) or leg_into(maa_p, maa_r, rat_edge(Q), Q)  -- the enemy's mobile anti-air, as in rat_side
+           shut: bool tier remembered = leg_into(maa_p, maa_r, pos(rat_scout), far_side) or
+             (some X in ad_set : dist(enemy_pos(X), far_side) > ad_reach(X) and m_seg_dist(enemy_pos(X), pos(rat_scout), far_side) <= ad_reach(X))
+             or air_lost(my_start(self)) and al_pt != none and m_seg_dist(al_pt, pos(rat_scout), far_side) <= bar.al_elmos
+rule ebs_look_fly "the look's Blink flies over the enemy's start, along the edge where the straight way is shut"
+  when     some U in asc_units : ebs_eye(U)
+  claims   unit({U in asc_units : ebs_eye(U)}, as: own_air, hold: bar.air_hold_s)
+  do       micro_note(unit: U, as: rat_at, at: noted(U, rat_q)) for U in {U in asc_units : ebs_eye(U) and noted(U, rat_q) != none}
+             if dist(noted(U, rat_at), rat_edge(noted(U, rat_q))) < bar.rat_turn_elmos and unit_within(U, rat_edge(noted(U, rat_q)), bar.rat_turn_elmos);
+           micro_note(unit: U, as: rat_at, at: far_side) for U in {U in asc_units : ebs_eye(U) and noted(U, rat_q) != none}
+             if dist(noted(U, rat_at), noted(U, rat_q)) < bar.rat_turn_elmos and unit_within(U, noted(U, rat_q), bar.rat_turn_elmos);
+           move_to(unit: U, to: noted(U, rat_at)) for U in {U in asc_units : ebs_eye(U) and noted(U, rat_at) != none}
+             if due_by(U, noted(U, rat_at), bar.air_arrive_elmos, bar.air_reorder_elmos)
+  tier     remembered
+  priority P1
+
+rule nks_fly "the two Blinks kept for the look fly it, or wait at home"
+  when     count({U in asc_units : nks_mine(U)}) > 0
+  claims   unit({U in asc_units : nks_mine(U)}, as: own_air, hold: bar.air_hold_s)
+  do       move_to(unit: U, to: noted(U, nks_goal)) for U in {U in asc_units : nks_mine(U) and nks_flying(U)}
+             if due_by(U, noted(U, nks_goal), bar.air_arrive_elmos, bar.air_reorder_elmos);
+           move_to(unit: U, to: air_home_pt) for U in {U in asc_units : nks_mine(U) and not nks_flying(U)}
+             if air_home_pt != none and due_by(U, air_home_pt, bar.air_arrive_elmos, bar.air_reorder_elmos)
+  tier     remembered
+
+-- The scout's cell, and the place it looks into it from; kept until the cell was seen or the way there is unsafe.
+query asc_c_at(U: own_unit): point = noted(U, asc_c)
+query asc_look(P: point): point = toward(P, my_start(self), bar.asc_skim_elmos)
+query asc_c_open(U: own_unit): bool tier remembered =
+    asc_c_at(U) != none and asc_uns(asc_c_at(U)) and air_safe(pos(U), asc_look(asc_c_at(U)))
+
+-- ---- the strike ---------------------------------------------------------------------------------------------------
+-- A target struck out of sight dies unseen and stays known: not seen with an aircraft of ours over its place, it is
+-- gone.
+-- aws_kept: the strike's target, held (since() is how long)
+-- aws_hurt: the strike aircraft is hurt and stays home
+-- aws_over: the flight has been over the target (since() is how long)
+-- aws_fail: it stood after the flight's pass: no target for a while
+-- aws_pl: the strike's own choice of a target, marked one think ahead (chosen and taken in one form costs too many
+-- steps)
+-- apu_on: the wave's target at the attack's way, marked one think ahead for the same reason
+-- aws_call: called home by the larger group, which waits for it; aws_came: a called one is back (both end together)
+-- maa_shut: the way to this target leads into the place where the enemy's mobile anti-air stands together, and the
+-- number is too much for the flight
+rule maa_state "the place where the enemy's mobile anti-air stands together is noted; a target behind or beside it is shut for a flight too weak for the number"
+  when     count(air_units) > 0
+  do       micro_note(unit: our_com, as: maa_at, at: maa_new) if our_com != none and maa_new != none;
+           mark maa_shut(E) for bar.think_s + bar.think_s for E in aws_aims if maa_on_way(E, aws_from, aws_ready_m)
+  tier     remembered
+  priority P3
+
+rule aws_state "the strike's target is held; one not seen with our aircraft over its place is gone; a hurt aircraft is marked to stay home"
+  when     count(aws_units) > 0 or count(tp_units) > 0
+  do       mark rda_on(E) for bar.think_s + bar.think_s for E in {rda_new} if rda_new != none;  -- the raid the strike answers first
+           mark apu_on(E) for bar.think_s + bar.think_s for E in {apu_tgt} if apu_tgt != none;
+           mark aws_gone(E) for bar.aws_gone_s for E in {aws_tgt}  -- the target was not seen with our aircraft over its place
+             if aws_tgt != none and not aws_seen(aws_tgt) and (some U in aws_ready : unit_within(U, enemy_pos(aws_tgt), bar.aws_gone_elmos));
+           mark aws_kept(E) for bar.think_s + bar.think_s for E in {aws_tgt} if aws_tgt != none;
+           mark aws_pl(E) for bar.think_s + bar.think_s for E in {nxt} if nxt != none;
+           mark apu_w(my_start(self)) for bar.think_s + bar.think_s if apu_with != none;
+           mark aws_hurt(U) for bar.think_s + bar.think_s for U in aws_units + tp_units + pck_own
+             if hp_share(U) < bar.aws_hurt_share and not (stick and aws_in(U)) or aws_hurt(U) and hp_share(U) < bar.aws_well_share;
+           mark aws_in(U) for bar.think_s + bar.think_s for U in aws_ready  -- the strike aircraft belongs to the flight under way
+             if (aws_tgt != none or nxt != none and not aws_back(my_start(self))) and not stayed
+                and not joins;  -- also in the think between two targets
+           mark aws_over(E) for bar.think_s + bar.think_s for E in {aws_tgt}
+             if aws_tgt != none
+                and (aws_over(aws_tgt) or (some U in aws_lead : unit_within(U, enemy_pos(aws_tgt), bar.aws_over_elmos)));
+           mark aws_fail(E) for bar.aws_gone_s for E in {aws_tgt} if stayed;
+           mark aws_back(my_start(self)) for bar.think_s + bar.think_s if stayed or joins;  -- the flight goes home (keyed by our start)
+           mark aws_call(U) for bar.aws_call_s for U in aws_fly if joins and not aws_call(U);
+           mark aws_came(U) for bar.aws_call_s - since(aws_call(U)) for U in aws_well
+             if aws_call(U) and not aws_came(U) and unit_within(U, air_home_pt, bar.aws_form_elmos)
+  tier     remembered
+  priority P3
+  -- stick: with a target a hurt one of the flight stays in it; it goes for repair when the flight comes home
+  with     stick: bool tier remembered = brk_aim != none
+           -- the strike's next target: the weak building chosen near the flight before its own choice
+           nxt: enemy tier remembered = weak else aws_plan
+           -- the weak one under attack is held; else, with no target (brk_aim), the weak one chosen ahead
+           weak: enemy tier remembered =
+             (argmin over E in {E in enemies() : pck(E) and (aws_kept(E) or brk_aim = none)} of last_seen_s(E)
+                if count(aws_fly) >= bar.aws_keep_n)
+           -- The flight has had its pass: aws_stay_s over the target and it still stands.
+           stayed tier remembered =
+             aws_tgt != none and (adf_tgt = none or adf_tgt != aws_tgt)
+             and aws_over(aws_tgt) and since(aws_over(aws_tgt)) >= bar.aws_stay_s
+           -- With plenty of metal the larger group flies as one: while the aircraft gathered at home are worth
+           -- more than the flight under way, it comes home and they leave together. Never in a pass or in the defence.
+           joins tier remembered =
+             metal_plenty and count(aws_fly) > 0
+             and not (aws_tgt != none and aws_over(aws_tgt)) and adf_tgt = none
+             and count(rest) >= bar.aws_min_n
+             and (sum over U in rest of type_of(U).cost) > (sum over U in aws_fly of type_of(U).cost)
+           rest: set(own_unit) = {U in aws_well : not aws_in(U) and unit_within(U, air_home_pt, bar.aws_form_elmos)}
+           -- A gunship slower than aws_slow_elmos would reach a far target after the pass is over: while one flies along,
+           -- the pass starts with the first such gunship in reach.
+           aws_slow: set(own_unit) = {U in aws_fly : af_gun_t(type_of(U)) and type_of(U).speed < bar.aws_slow_elmos / bar.one_s}
+           aws_lead: set(own_unit) = (aws_slow if count(aws_slow) > 0; aws_fly otherwise)
+
+-- The gunships and bombers gather at home and fly as one flight: a target in sight is attacked, one out
+-- of sight at its remembered place; after one pass with it standing, the flight goes home.
+rule aws_strike "the gunships and bombers strike as one group: the target worth more than the aircraft it costs, and fly home after it or when hurt"
+  when     count(aws_units) > 0
+  claims   unit(aws_units, as: own_air, hold: bar.air_hold_s)
+  owns     class strike
+  do       attack(unit: U, target: aws_tgt) for U in aws_ready if aws_tgt != none and aws_seen(aws_tgt) and due(U);
+           attack_at(unit: U, at: enemy_pos(aws_tgt)) for U in aws_ready if aws_tgt != none and not aws_seen(aws_tgt) and not aws_moves(aws_tgt) and due(U);
+           move_to(unit: U, to: enemy_pos(aws_tgt)) for U in aws_ready if aws_tgt != none and not aws_seen(aws_tgt) and aws_moves(aws_tgt) and due(U);
+           move_to(unit: U, to: wait_pt(U)) for U in aws_units
+             if (aws_tgt = none and (not aws_in(U) or not brk_busy and maa_near(pos(U)) and maa_heavy(aws_ready_m)) or not (U in aws_ready))
+                and due_by(U, wait_pt(U), bar.apt_ring_elmos, bar.air_reorder_elmos)
+  tier     remembered
+  with     due(U: own_unit) tier remembered = aws_tgt != none and not brk_busy  -- on its way out or round: no new attack
+             and (task_elsewhere(U, enemy_pos(aws_tgt), (bar.air_arrive_elmos if aws_moves(aws_tgt); bar.aws_reorder_elmos otherwise))
+                  or aws_moves(aws_tgt) and aws_seen(aws_tgt) and current_command(U) != task_attack)
+           -- home, round the danger where the straight way leads into it
+           wait_pt(U: own_unit): point tier remembered = (noted(U, brk_h) if brk_det(U)) else aws_home(U)
+
+-- Where a strike aircraft waits: a hurt one over the construction turrets; the others above the army the wave comes
+-- with, unless the enemy's mobile anti-air reaches there, else at the waiting place.
+query aws_home(U: own_unit): point tier remembered =
+    apt_rep_pt if aws_hurt(U);
+    pos(apu_with) if apu_with != none and not (maa_heavy(aws_ready_m) and maa_near(pos(apu_with)));
+    air_home_pt otherwise
+
+query aws_units: set(own_unit) =
+    {U in air_units : (af_gun_t(type_of(U)) or af_bomb_t(type_of(U))) and not rat_in(U)
+                      and not pck_in(U)}
+
+query aws_well: set(own_unit) = {U in aws_units : not aws_hurt(U)}
+query aws_fly: set(own_unit) = {U in aws_well : aws_in(U)}
+query aws_ready: set(own_unit) =
+    aws_well if rda_tgt != none;  -- against a raid every whole aircraft goes, also those that wait
+    aws_fly if count(aws_fly) > 0;
+    aws_form otherwise
+-- The flight: the aircraft gathered at home take off together, aws_min_n at least and aws_form_share
+-- of all unhurt ones, and fly on, also from target to target, while aws_keep_n of them are left; nobody joins it.
+query aws_form: set(own_unit) = {U in aws_well : unit_within(U, median_of(aws_well), bar.aws_form_elmos)}
+query aws_from: point =
+    median_of(aws_ready) else air_home_pt
+
+-- The group at home waits for the aircraft it called, at most aws_call_s, so that all leave as one. One that came home
+-- and left again is not waited for.
+query aws_waits: bool tier remembered =
+    count(aws_fly) = 0 and (some U in aws_well : aws_call(U) and not aws_came(U)
+                                                 and not unit_within(U, air_home_pt, bar.aws_form_elmos))
+
+-- It flies with aws_need unhurt aircraft and no enemy fighter seen near them.
+query aws_go_ok: bool tier remembered = count(aws_ready) >= aws_need and not aws_fig_near and not aws_waits
+                                        and not rat_held(my_start(self))
+  with     aws_need: 1 = (bar.aws_keep_n if count(aws_fly) > 0;
+              max(bar.aws_min_n, bar.aws_form_share * count(aws_well)) otherwise
+              )
+query aws_fig_near: bool tier remembered =  -- asked at a take-off only: a flight that turns home would be caught from behind
+    (count(aws_fly) = 0)
+    and (some E in enemies_near(aws_from, bar.aws_flee_elmos) : enemy_type(E) != none and af_fig_t(enemy_type(E)) and last_seen_s(E) <= bar.aws_seen_s)
+
+-- The damage one pass deals.
+query aws_dmg: health = sum over U in aws_ready of type_of(U).dps * bar.aws_pass_s
+-- The weight of a building's class; 0: no target of the strike.
+query aws_cls_w(E: enemy): 1 tier remembered =
+    bar.aws_w_mex if enemy_class(E) = extractor;
+    bar.aws_w_eco if enemy_class(E) = energy_maker;
+    bar.aws_w_def if enemy_class(E) = defence;
+    0 otherwise
+-- What the strike may take: extractors, energy makers, towers, and anti-air that moves.
+query aws_tgts: set(enemy) tier remembered =
+    {E in m_statics : aws_cls_w(E) > 0 and not aws_deep(E)} + {E in ad_set : enemy_class(E) != commander and not aws_deep(E)}
+-- What the strike, the answer to a raid or the wave may go for: the strike's own targets, armed units seen lately, the
+-- wave's target.
+query aws_aims: set(enemy) tier remembered =
+    aws_tgts + {E in enemies() : armed_mover(E) and last_seen_s(E) <= bar.adf_seen_s}
+    + ({apu_foe(apu_s)} if apu_s != none; {} otherwise)  -- apu_foe of no place faults
+-- A building deep in the enemy's half is no target of the strike, unless our guns fire at it too: the straight way
+-- there and back costs more than what dies. The rear attack takes these, from the edge.
+query aws_deep(E: enemy): bool tier remembered =
+    enemy_type(E) != none and enemy_type(E).speed = 0 and dist(enemy_pos(E), far_side) <= aws_deep_r and not gtw_due(E)
+-- Only where the starts lie far apart: on a small map the enemy's base is our front, and nearly every target stands
+-- there.
+query aws_deep_r: elmos =bar.aws_deep_elmos if dist(my_start(self), far_side) >= bar.aws_deep_from_elmos; 0 otherwise
+query aws_moves(E: enemy): bool tier remembered = enemy_type(E) != none and enemy_type(E).speed > 0
+-- Our aircraft came to E's place and did not see it, and nobody saw it since.
+query aws_void(E: enemy): bool tier remembered = aws_gone(E) and since(aws_gone(E)) <= last_seen_s(E)
+
+query aws_loss(E: enemy, A: point, M: metal): metal tier remembered =
+    bar.aws_hp_metal * (sum over X in {X in ad_set : m_seg_dist(enemy_pos(X), A, enemy_pos(E)) <= ad_reach(X)}
+        of ad_dps(enemy_type(X)) * (in_reach_s(X) + enemy_type(E).hp / bar.one_health / (max(M, bar.one_metal) / bar.one_metal * bar.aws_dps_k)))
+  -- The metal we expect to lose when a strike of M metal flies from A at E: every known anti-air whose reach the way
+  -- touches fires while we fly in and out of its reach and while E still stands; when E is itself that anti-air, only on
+  -- the way in.
+  with     in_reach_s(X: enemy): 1 tier remembered = (ad_reach(X) / bar.aws_fly_elmos if X = E;
+              ad_reach(X) / bar.aws_fly_elmos + ad_reach(X) / bar.aws_fly_elmos otherwise)
+
+query aws_gain(E: enemy): metal tier remembered = enemy_cost(E) * max(aws_cls_w(E), 1) + bar.aws_open_k * aws_open
+  -- What E's death is worth: its metal by its class; anti-air also opens the way to what stands in its reach.
+  with     aws_open: metal tier remembered =
+             (sum over X in {X in m_statics : X != E and aws_cls_w(X) > 0 and dist(enemy_pos(X), enemy_pos(E)) <= ad_reach(E)}
+                  of enemy_cost(X) * aws_cls_w(X) if ad_is(E);
+              0 otherwise)
+
+-- A strike of M metal from A takes E at a profit, and most of it comes home.
+query aws_pays(E: enemy, A: point, M: metal): bool tier remembered =
+    aws_loss(E, A, M) < aws_gain(E) and aws_loss(E, A, M) <= bar.aws_most * M
+
+query aws_ready_m: metal = sum over U in aws_ready of type_of(U).cost
+query aws_cand(E: enemy): bool tier remembered =
+    enemy_type(E) != none and not aws_void(E) and not aws_fail(E) and not maa_shut(E) and not rat_big(E) and aws_pays(E, aws_from, aws_ready_m)
+    and (not lt_is(E) or (aws_dmg >= bar.ast_k * aws_tw_hp(E) or gtw_due(E)) and not ast_shut(E))
+  -- A long-range tower: only with a wave that destroys it in one pass, the guns' shells counted (gtw_due).
+-- The health a pass at a tower has to carry: one with kills has more than its type's.
+query aws_tw_hp(E: enemy): health tier remembered =
+    max(enemy_type(E).hp, enemy_hp(E))
+-- A Rattlesnake takes a quarter of the damage while it is closed, so only while one of our ground units is in its reach
+-- (an aircraft does not open it). The Pulsar is never closed. The guns' choice of a tower reads this too.
+query ast_shut(T: enemy): bool tier remembered =
+    type_is(enemy_type(T), rattlesnake)
+    and not (some U in own(combat) : in_reach(pos(U), T, 0) and not type_of(U).air)
+-- A target's rank: what its death is worth, times the share of its health one pass takes, less the loss we expect and
+-- the flight there.
+query aws_score(E: enemy): 1 tier remembered =
+    (aws_gain(E) * min(1, aws_dmg / max(enemy_type(E).hp, bar.aws_min_health)) - aws_loss(E, aws_from, aws_ready_m)) / bar.aws_ref_metal
+    - dist(aws_from, enemy_pos(E)) / bar.aws_ref_elmos + (bar.ast_w if lt_is(E); 0 otherwise)
+    + (bar.ast_w if gtw_fire(E) or lfd_wing(E); 0 otherwise)  -- the guns' tower, or one only the wing reaches that blocks our airlift
+
+-- ---- the tower the guns fire at ------------------------------------------------------------------------------------
+-- gtw_at: this gun fires at that tower; gtw_fire: some gun does; gtw_due: with what the guns add during one pass,
+-- the flight destroys it. Read one think ahead, for the steps of the strike's choice.
+rule gtw_air "the tower our guns fire at is the bombers' too, and the guns' shells count toward the pass"
+  when     count(air_units) > 0 and count(lt_tws) > 0
+  do       mark gtw_at(U, gtw_in(U)) for bar.think_s + bar.think_s for U in fs_units if gtw_on(U) and gtw_in(U) != none;
+           mark gtw_fire(T) for bar.think_s + bar.think_s for T in {T in lt_tws : some U in fs_units : gtw_at(U, T)};
+           mark gtw_due(T) for bar.think_s + bar.think_s for T in {T in lt_tws : gtw_fire(T)}
+             if aws_dmg + gtw_vol(T) >= bar.ast_k * aws_tw_hp(T)
+  tier     remembered
+  priority P3
+-- The dps of a long gun counts its high and its low arc: only gtw_dps_share of it counts here.
+query gtw_vol(E: enemy): health tier remembered =
+    sum over U in {U in fs_units : gtw_at(U, E)} of type_of(U).dps * bar.gtw_dps_share * bar.aws_pass_s
+
+-- The order of precedence: a pass already over its target is finished (at most aws_stay_s); raids and the help for a
+-- branch in trouble (adf_tgt); the wave with the army (apu_on); the strike's own choice (aws_pl).
+query aws_tgt: enemy tier remembered =
+    none if aws_back(my_start(self));
+    ((aws_pass if aws_pass != none and not maa_shut(aws_pass)) else adf_tgt
+      else (argmin over E in {E in enemies() : apu_on(E) and not maa_shut(E)} of last_seen_s(E))
+      else (argmin over E in {E in enemies() : aws_pl(E)} of last_seen_s(E) if aws_go_ok)) otherwise
+  with     aws_pass: enemy tier remembered =
+             (argmin over E in {E in enemies() : aws_over(E) and aws_kept(E) and not aws_void(E)} of last_seen_s(E))
+
+-- The strike's own choice: the target held, else the best one.
+query aws_plan: enemy tier remembered =
+    aws_held else aws_best
+  -- The target is held while it stands and stays safe to reach, at most aws_max_s.
+  with     aws_held: enemy tier remembered =
+             (argmax over E in {E in aws_tgts : aws_kept(E) and since(aws_kept(E)) < bar.aws_max_s and aws_cand(E)} of aws_score(E)
+                  if aws_go_ok)
+           aws_best: enemy tier remembered =
+             (argmax over E in {E in aws_tgts : aws_cand(E)} of aws_score(E) if aws_go_ok)
+
+-- ---- raids, help for a branch in trouble --------------------------------------------------------------------------
+-- What flies attacks a raid on our buildings that is stronger than what we have there (adf_beats), and what beats back a
+-- branch that traded worse than 2 to 1 (adf_help), from adf_min_n aircraft on; outside our base no group of more than
+-- adf_most_k times the flight's metal, and no strike expected to cost more than aws_most of it.
+-- The raid the strike answers first: at a building of ours, stronger than our force there, and one that all our
+-- whole strike aircraft together can pay (aws_loss). It is kept until dead, unseen for adf_seen_s or gone from our buildings.
+query rda_new: enemy tier remembered =
+    argmax over E in {E in rda_foes : pays(E)} of rank(E)
+        if count(aws_well) >= bar.adf_min_n
+  with     from: point = median_of(aws_well)
+           m: metal = sum over U in aws_well of type_of(U).cost
+           pays(E: enemy): bool tier remembered = aws_loss(E, from, m) <= (bar.adf_base_most if rda_on(E); bar.aws_most otherwise) * m and not maa_shut(E)
+           rank(E: enemy): 1 tier remembered =
+             foe_force(E) / bar.aws_ref_metal
+             - dist(from, enemy_pos(E)) / bar.aws_ref_elmos + (bar.rda_hold if rda_on(E); 0 otherwise)
+             + (bar.rda_hold + bar.rda_hold if mm_by(E); 0 otherwise)  -- before a raid far off, one already answered too
+query rda_foes: set(enemy) tier remembered =
+    {E in spl_intr + esc_intr : armed_mover(E) and last_seen_s(E) <= bar.adf_seen_s
+                                and not as_sub(enemy_type(E)) and not (E in hit_no_dry) and not aws_void(E)
+                                and (mm_by(E) or (some D in ai_assets : dist(pos(D), enemy_pos(E)) <= bar.adf_near_elmos))  -- mm_by: of the group our land units gather against
+                                and (rda_on(E) or foe_force(E) >= bar.rda_min_metal and foe_force(E) >= bar.adf_k * own_force(E))}
+query rda_tgt: enemy tier remembered =
+    argmin over E in {E in enemies() : rda_on(E) and not maa_shut(E)} of last_seen_s(E)
+
+query adf_tgt: enemy tier remembered =
+    rda_tgt else (argmin over E in {E in adf_foes : adf_ok(E)} of dist(aws_from, enemy_pos(E))
+      if count(aws_ready) >= bar.adf_min_n and not aws_fig_near)
+  with     adf_foes: set(enemy) tier remembered =
+             {E in spl_intr + esc_intr : adf_hits(E)} + {E in enemies() : adf_help(E)}
+           adf_hits(E: enemy): bool tier remembered =
+             enemy_type(E) != none and enemy_type(E).dps > 0 and enemy_type(E).speed > 0 and not enemy_type(E).air
+             and last_seen_s(E) <= bar.adf_seen_s and not as_sub(enemy_type(E)) and not (E in hit_no_dry)
+           adf_help(E: enemy): bool tier remembered =
+             adf_hits(E) and (adf_weak_sea if sea_type(enemy_type(E)); adf_weak_land otherwise) and adf_at_us(E)
+           -- A branch in trouble: it traded worse than 2 to 1 in the last lv_win_s, whatever our level.
+           adf_weak_land tier remembered = lv_lost(1) >= bar.lv_min_metal and lv_killed(1) < bar.lv_bad_1 * lv_lost(1)
+           adf_weak_sea tier remembered =
+             sea_start and (nvm_theirs > nvm_ours or lv_lost(1 + 1) >= bar.lv_min_metal and lv_killed(1 + 1) < bar.lv_bad_1 * lv_lost(1 + 1))
+           adf_at_us(E: enemy): bool tier remembered =
+             some U in own(combat) : unit_within(U, enemy_pos(E), bar.adf_help_elmos) and hit_s(U) < bar.adf_hit_s and not type_of(U).air
+           adf_base(E: enemy): bool tier remembered = dist(enemy_pos(E), my_start(self)) <= m_base_range
+           adf_beats(E: enemy): bool tier remembered = foe_force(E) >= bar.adf_k * own_force(E)
+           adf_r(E: enemy): elmos tier remembered = bar.adf_near_elmos + enemy_type(E).speed * (dist(aws_from, enemy_pos(E)) / bar.aws_fly_elmos * bar.one_s)
+           -- A raid the flight is under way to is held, at most aws_max_s: adf_r shrinks as the flight comes nearer, and
+           -- without the hold it would turn round halfway each time. A flight above a raid finishes it: what is left after
+           -- the first kill is soon weaker than our turrets there.
+           adf_held(E: enemy): bool tier remembered =
+             aws_kept(E) and since(aws_kept(E)) < bar.aws_max_s
+             or count(aws_fly) > 0 and dist(aws_from, enemy_pos(E)) <= bar.spl_group_elmos
+           adf_ok(E: enemy): bool tier remembered =
+             (adf_help(E) or adf_held(E) or adf_beats(E) and (some D in ai_assets : dist(pos(D), enemy_pos(E)) <= adf_r(E)))
+             and (adf_base(E) or foe_force(E) <= bar.adf_most_k * aws_ready_m)
+             and aws_loss(E, aws_from, aws_ready_m) <= (bar.adf_base_most if adf_base(E); bar.aws_most otherwise) * aws_ready_m
+             and not maa_shut(E)
+
+-- ---- the wave with the army --------------------------------------------------------------------------------
+-- When the army of an attack meets the enemy, the aircraft arrive with it: they wait above its nearest unit and take off so
+-- that they are there at the first contact, at the long tower, else the towers at the spot. The contact is read from the
+-- front half of the group itself; one nobody foresaw counts at once, and the aircraft then arrive after their flight.
+query apu_met(S: point): bool tier remembered =
+    count({U in cq_pu_fwd(S) : m_hit_now(U)}) >= bar.apu_hit_n and enemy_force_near(tv_mid(S), bar.cq_def_elmos, remembered) >= bar.apu_min_metal
+query apu_foe(S: point): enemy kept tier remembered =
+    (argmin over X in {X in enemies_near(tv_mid(S), bar.cq_def_elmos) : armed_ground(X)} of dist(enemy_pos(X), tv_mid(S)) if apu_met(S))
+    else lt_first(S)
+    else (argmax over X in {X in enemies_near(cq_site_pt(S), bar.cq_def_elmos) : foe_tower(X)} of enemy_cost(X)
+      if lg_sa_towers_metal(cq_site_pt(S), bar.cq_def_elmos) >= bar.apu_min_metal)
+query apu_front(S: point): point kept tier remembered =
+    median_of({U in cq_pu_fwd(S) : dist(pos(U), enemy_pos(apu_foe(S))) <= dist(tv_mid(S), enemy_pos(apu_foe(S)))})
+-- The army's seconds until it is at the foe.
+query apu_walk_s(S: point): 1 tier remembered =
+    0 if apu_met(S) or apu_front(S) = none;
+    max(dist(apu_front(S), enemy_pos(apu_foe(S))) - bar.apu_reach_elmos, 0) / bar.apu_walk_elmos otherwise
+query apu_s: point tier remembered =
+    argmin over S in {S in live_keys(pd_push) : cq_pu_went(S) and tv_mid(S) != none and apu_foe(S) != none} of apu_walk_s(S)
+        if aws_go_ok
+query apu_with: own_unit tier remembered =
+    argmin over U in task_units(cq_pu_task(apu_s)) of dist(pos(U), tv_mid(apu_s))
+        if apu_s != none and apu_walk_s(apu_s) <= dist(air_home_pt, enemy_pos(apu_foe(apu_s))) / bar.aws_fly_elmos + bar.apu_lead_n;
+    none otherwise
+query apu_tgt: enemy tier remembered =
+    apu_foe(apu_s) if apu_s != none and apu_walk_s(apu_s) <= dist(aws_from, enemy_pos(apu_foe(apu_s))) / bar.aws_fly_elmos + 1; none otherwise
+
+query aws_seen(E: enemy): bool tier remembered = last_seen_s(E) <= bar.aws_seen_s
+
+-- ---- the torpedo aircraft -----------------------------------------------------------------------
+-- They hit what lies or swims in the water: the enemy's ships, submarines and buildings there, never into known anti-air.
+-- Two or more healthy ones fly together, never one alone; a hurt one heals over the construction turrets.
+query tp_units: set(own_unit) = {U in air_units : af_torp_t(type_of(U))}
+query tp_well: set(own_unit) = {U in tp_units : not aws_hurt(U)}
+query tp_ready: set(own_unit) = {U in tp_well : unit_within(U, median_of(tp_well), bar.aws_form_elmos)}
+query tp_fly: set(own_unit) =
+    tp_ready if count(tp_ready) >= bar.tp_min_n;
+    {} otherwise
+query tp_from: point = median_of(tp_well) else air_home_pt
+
+-- A ship or submarine seen within tp_seen_s, or a building in the water.
+query tp_prey(E: enemy): bool tier remembered =
+    enemy_type(E) != none and not enemy_type(E).air
+    and (enemy_type(E).speed = 0 and enemy_type(E).water
+         or (mg_ship(enemy_type(E)) or as_sub(enemy_type(E))) and last_seen_s(E) <= bar.tp_seen_s)
+query tp_foes: set(enemy) tier remembered =
+    {E in enemies() : tp_prey(E) and air_safe(tp_from, enemy_pos(E))}
+-- The target held, else the nearest.
+query tp_tgt: enemy tier remembered =
+    (argmin over E in {E in tp_foes : tp_kept(E)} of dist(tp_from, enemy_pos(E))) else (argmin over E in tp_foes of dist(tp_from, enemy_pos(E)))
+
+-- tp_kept: the torpedo aircraft's target, held
+rule tp_task "our torpedo aircraft strike ships, submarines and buildings in the water, two or more together, never one alone"
+  when     count(tp_units) > 0
+  claims   unit(tp_units, as: own_air, hold: bar.air_hold_s)
+  do       mark tp_kept(E) for bar.think_s + bar.think_s for E in {tp_tgt} if tp_tgt != none and count(tp_fly) > 0;
+           attack(unit: U, target: tp_tgt) for U in tp_fly if tp_tgt != none and aws_seen(tp_tgt) and due(U);
+           fight_to(unit: U, to: enemy_pos(tp_tgt)) for U in tp_fly if tp_tgt != none and not aws_seen(tp_tgt) and due(U);
+           move_to(unit: U, to: wait_pt(U)) for U in tp_units
+             if (tp_tgt = none or not (U in tp_fly)) and due_by(U, wait_pt(U), bar.apt_ring_elmos, bar.air_reorder_elmos)
+  tier     remembered
+  with     due(U: own_unit) tier remembered =
+             tp_tgt != none and task_elsewhere(U, enemy_pos(tp_tgt), bar.ai_reorder_elmos)
+           wait_pt(U: own_unit): point tier remembered =
+             (apt_rep_pt if aws_hurt(U); air_home_pt otherwise)
+
+-- ---- the fighters -------------------------------------------------------------------------------------------------
+-- Out of sight the fighters fly to the aircraft's last place, for ai_seen_s: turned home at once they miss the raid.
+rule ai_task "our fighters share out the enemy aircraft over our land by need; the others cover our strike flight or wait over the base"
+  when     count(ai_units) > 0
+  claims   unit(ai_units, as: own_air, hold: bar.air_hold_s)
+  do       attack(unit: U, target: ai_pick(U)) for U in ai_units if ai_pick(U) != none and aws_seen(ai_pick(U)) and due(U);
+           fight_to(unit: U, to: enemy_pos(ai_pick(U))) for U in ai_units if ai_pick(U) != none and not aws_seen(ai_pick(U)) and due(U);
+           fight_to(unit: U, to: ai_cover) for U in ai_units if covers(U) and due_by(U, ai_cover, bar.apt_ring_elmos, bar.air_reorder_elmos);
+           move_to(unit: U, to: air_home_pt) for U in ai_units if ai_pick(U) = none and not covers(U) and due_by(U, air_home_pt, bar.apt_ring_elmos, bar.air_reorder_elmos)
+  tier     remembered
+  with     due(U: own_unit) tier remembered =
+             ai_pick(U) != none and task_elsewhere(U, enemy_pos(ai_pick(U)), bar.ai_reorder_elmos)
+           covers(U: own_unit) tier remembered = ai_cover != none and ai_pick(U) = none and ai_rank(U) < count(ai_units) - max(bar.ai_rest_n, bar.ai_rest_share * count(ai_units))
+
+query ai_units: set(own_unit) = {U in air_units : af_fig_t(type_of(U))}
+
+query ai_assets: set(own_unit) = own(factory) + own(extractor) + own(energy_maker) + own(defence)
+
+
+-- The foes in a row, nearest to the waiting place first; our fighters in another, the oldest first; each foe takes what it needs.
+query ai_pick(U: own_unit): enemy tier remembered = argmin over E in {E in ai_foes : ai_before(E) <= ai_rank(U) and ai_rank(U) < ai_before(E) + ai_want(E)} of ai_order(E)
+query ai_want(E: enemy): 1 tier remembered = 1 + enemy_type(E).hp / bar.ai_each_health
+query ai_before(E: enemy): 1 tier remembered = sum over X in {X in ai_foes : ai_order(X) < ai_order(E)} of ai_want(X)
+query ai_order(E: enemy): elmos tier remembered = dist(air_home_pt, enemy_pos(E)) + (0 if aa_flyer(E) or af_fig_t(enemy_type(E)); bar.ai_unarmed_pen_elmos otherwise)
+query ai_rank(U: own_unit): 1 = count({V in ai_units : age(V) > age(U) or age(V) = age(U) and dist(pos(V), my_start(self)) > dist(pos(U), my_start(self))})
+  with     age(V: own_unit): s = (since(air_mine(V)) if air_mine(V); 0 otherwise)
+-- A foe: over our land or at our strike, out of known anti-air, the enemy fighters known there not worth more than
+-- ours; at our start any.
+query ai_foes: set(enemy) tier remembered =
+    {E in enemies() : enemy_type(E) != none and enemy_type(E).air and last_seen_s(E) <= bar.ai_seen_s and (at_start(E) or (over_ours(E) or at_cover(E)) and not ad_at(enemy_pos(E)) and dares(E))}
+  with     at_start(E: enemy) tier remembered = dist(enemy_pos(E), my_start(self)) <= bar.ai_guard_elmos
+           over_ours(E: enemy) tier remembered = own_d(E) <= bar.ai_guard_elmos and not (some X in m_statics : dist(enemy_pos(X), enemy_pos(E)) < own_d(E))
+           own_d(E: enemy): elmos tier remembered = min over D in ai_assets of dist(pos(D), enemy_pos(E))
+           at_cover(E: enemy) tier remembered = ai_cover != none and dist(enemy_pos(E), ai_cover) <= bar.ai_guard_elmos
+           dares(E: enemy) tier remembered =
+             (sum over X in {X in enemies_near(enemy_pos(E), bar.ai_mob_elmos) : enemy_type(X) != none and af_fig_t(enemy_type(X)) and last_seen_s(X) <= bar.ai_seen_s} of enemy_cost(X)) <= bar.ai_dare_k * ai_worth
+query ai_worth: metal = sum over U in ai_units of type_of(U).cost
+-- The middle of three or more unhurt strike aircraft away from the waiting place, out and home; short of it in known anti-air.
+query ai_cover: point tier remembered = toward(mid, air_home_pt, bar.ai_guard_elmos) if mid != none and ad_at(mid); mid otherwise
+  with     out: set(own_unit) = {U in aws_well : not unit_within(U, air_home_pt, bar.ai_guard_elmos)}
+           mid: point = (median_of(out) if count(out) >= bar.aws_keep_n; none otherwise)

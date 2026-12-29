@@ -1,0 +1,866 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- Shared names: the economy. Incomes and stores, stalls, the energy makers and converters, the factories and their
+-- switch, the metal the root lets the campaigns spend.
+
+enum        door_note { door_spot };        -- where a yard unit's spell began, noted
+enum        door_field { fx_size };         -- a factory's footprint (bar.fx_size_<definition>, else _default; the host's too)
+enum tide_note_kind { tide_spot };  -- the tidal generator's site, noted by tide_note
+-- The root's budget decides where unspent metal goes, since build power follows the income and not the store. While the
+-- metal store is full enough (bud_bank_keys), the economy asks (bud_bank_ask) and the root picks the need of the
+-- largest weight: the army (a threat near our start), energy (a low store) or constructors (open metal spots). An
+-- energy or constructor budget lets more constructors be made (builder_due), energy also raises the ladder's income
+-- (e_m); an army budget makes no constructor, so the factories draw fighters.
+enum  bud_option { bud_bank_where };                            -- the economy campaign's ask: where the unspent metal goes
+enum  bud_goal { bud_to_army, bud_to_energy, bud_to_builders };   -- the root's choices
+
+-- ---- incomes, stores and stalls -------------------------------------------------------------------------------------
+
+query gf_stall: bool = metal_stock(self) < bar.gf_stall_metal
+
+-- No energy building: the energy store is full while metal is short, or the energy surplus is large (eov_over).
+define cmf_e_over: bool =
+    (energy_stock(self) >= energy_cap(self) * bar.cmf_e_full_share
+     and metal_stock(self) <= bar.cmf_m_low_metal)
+    or eov_over
+
+-- The large metal bank later in the game: with energy stalling the ladder reads the whole energy income and no extractor
+-- is upgraded, so a fusion reactor comes sooner (bank_ebound); with energy enough, a construction turret needs no
+-- income test (bank_nano).
+define bank_full: bool =
+    now() >= bar.bank_from_s
+    and metal_stock(self) >= bar.bank_full_metal and metal_stock(self) >= metal_cap(self) * bar.bank_full_share
+define bank_ebound: bool = bank_full and energy_stalling
+
+-- Plenty of metal lies in the store: from mp_from_metal until below mp_to_metal, noted by t1r_note. Numbers, not shares:
+-- the store grows from 2,400 to 31,000.
+query metal_plenty: bool = mp_on(my_start(self))
+-- Energy keeps up: no stall and half the store.
+query energy_keeps_up: bool = not energy_stalling and energy_stock(self) >= energy_cap(self) * bar.ge_store_share
+
+-- Energy is short and metal is not, or the energy store drains (tr_drain_short): trees are reclaimed for their energy.
+define tr_short: bool =
+    ((energy_stalling or energy_stock(self) < energy_cap(self) * bar.tr_e_share)
+     and metal_stock(self) >= bar.tr_m_min_metal)
+    or tr_drain_short
+
+-- Energy is short enough to reclaim trees for it: income is below the draw, the store has room and metal is not short.
+-- Keep the finished factory: before it, reclaiming would stop the opening itself.
+query tr_drain_short: bool =
+    finished_factories > 0
+    and metal_stock(self) >= bar.tr_m_min_metal
+    and mean_e < energy_pull(self)
+    and energy_stock(self) < energy_cap(self) * bar.tr_drain_share
+
+-- The root's budget goes to energy now.
+query bud_b_energy: bool = bud_spend_energy(my_start(self))
+
+-- The bank above bud_bank_keep_metal as an income: spread over bud_spread seconds (a plain number, as incomes are metal).
+query bud_extra_m: metal = max(metal_stock(self) - bar.bud_bank_keep_metal, 0) / bar.bud_spread
+
+-- The metal income the energy ladder reads: it grows with the game time (energy_factor) and with an energy budget.
+define e_m: metal = (inc_min * energy_factor) + bud_extra_m * energy_factor if bud_b_energy; (inc_min * energy_factor) otherwise
+
+-- What our finished makers yield by their types' data, a second.
+query nominal_e: energy =
+    ((sum over U in {U in own(energy_maker) : U.done} of energy_yield(type_of(U)))
+     + (sum over C in {C in own(commander) : C.done} of energy_yield(type_of(C)))) * bar.one_s
+
+query mex_yield_of(X: own_unit): metal =
+    spot_worth(mex_spot(X)) * bar.mex_per_worth_metal / bar.mex_worth_units if mex_spot(X) != none and spot_worth(mex_spot(X)) > 0;
+    bar.mex_yield_metal otherwise
+
+-- basic extractors only
+query mex_nominal: metal =
+    sum over X in {X in own_kind(metal_extractor) : X.done} of mex_yield_of(X)
+query nominal_m: metal =
+    count({C in own(commander) : C.done}) * bar.comm_make_metal
+    + mex_nominal
+
+-- The mean income over the last income_samples one-second samples. One second's income alone flips
+-- switches on bursts.
+define mean_m: metal / s = metal_income_mean(self, bar.income_samples)
+define mean_e: energy / s = energy_income_mean(self, bar.income_samples)
+
+-- One second of income as an amount, at least the nominal one while a maker has just finished.
+define inc_m: metal = max(mean_m * bar.one_s, nominal_m) if m;
+                      mean_m * bar.one_s otherwise
+  with     m = fresh_metal(my_start(self))
+define inc_e: energy = max(mean_e * bar.one_s, nominal_e) if e;
+                       mean_e * bar.one_s otherwise
+  with     e = fresh_energy(my_start(self))
+
+-- min(metal income, energy income), a unit of energy counted as a unit of metal
+define inc_min: metal = min(inc_m, inc_e / bar.unit_energy_per_metal)
+-- A share of the store, at most metal_empty_max_metal: a big store does not make hundreds of metal empty.
+define metal_empty: bool =
+    metal_stock(self) < min(metal_cap(self) * bar.metal_empty_share, bar.metal_empty_max_metal)
+define metal_full: bool = metal_stock(self) > metal_cap(self) * bar.metal_full_share
+define energy_empty: bool = now() >= bar.early_eco_s and energy_stock(self) < energy_cap(self) * bar.energy_empty_share
+
+-- Energy stalls when the income is below the pull and the store is low, or when the store is empty. In the first
+-- early_eco_s the store counts as low at a share of its own.
+query e_empty_early: bool =
+    now() < bar.early_eco_s and energy_stock(self) < energy_cap(self) * bar.energy_empty_share
+
+define energy_stalling: bool =
+    e_empty_early or mean_e < energy_pull(self) and energy_stock(self) < energy_cap(self) * bar.early_stall_share
+        if now() < bar.early_eco_s;
+    energy_empty or mean_e < energy_pull(self) and energy_stock(self) < energy_cap(self) * bar.stall_share
+        otherwise
+define energy_full: bool = energy_stock(self) > energy_cap(self) * bar.energy_full_share
+
+-- Energy factor: linear from start to end factor over time, flat outside.
+define energy_factor: 1 =
+    bar.ef_start if now() <= bar.ef_start_s;
+    bar.ef_end if now() >= bar.ef_end_s;
+    bar.ef_start + (bar.ef_end - bar.ef_start) * (now() - bar.ef_start_s) / (bar.ef_end_s - bar.ef_start_s) otherwise
+
+-- The metal pull, split between factories and builders. pull_unit: the unfinished unit U's build power goes into now.
+query build_rate(U: own_unit, X: own_unit): metal / s = type_of(X).cost * type_of(U).build_power / type_of(X).build_time
+query pulling: set(own_unit) =
+    {U in own(constructor) + own(commander) + own(factory) : U.done and pull_unit(U) != none}
+  with     pull_unit(U: own_unit): own_unit = (none                            if command_unit(U) = none;
+              command_unit(U)                 if not command_unit(U).done;
+              command_unit(command_unit(U))   if class_of(type_of(command_unit(U))) = factory)
+
+-- A builder pulls from its order on, also while it walks to the site; extractors do not count.
+query type_rate(U: own_unit, T: unit_type): metal / s = T.cost * type_of(U).build_power / T.build_time
+query b_pulls(U: own_unit): bool =
+    not unit_is(U, construction_turret) and class_of(type_of(U)) != factory
+    and command_type(U) != none and command_type(U).speed = 0 and class_of(command_type(U)) != extractor
+    and (command_unit(U) = none or not command_unit(U).done)
+query b_pullers: set(own_unit) = {U in own(constructor) + own(commander) : U.done and b_pulls(U)}
+query f_pulls(U: own_unit): bool =
+    class_of(type_of(U)) = factory and not unit_is(U, construction_turret)
+    and command_unit(U) != none and not command_unit(U).done and not t1r_rest(U)
+
+define pull_b: metal / s = sum over U in b_pullers of type_rate(U, command_type(U))
+define pull_f: metal / s = sum over U in {U in pulling : f_pulls(U)} of build_rate(U, command_unit(U))
+
+-- The weight of the factories' pull against the builders': pull_mtos grows with our share of the metal
+-- spots, mob_ratio sinks when the enemy's mobile metal is above ours.
+query enemy_mobile_m: metal tier remembered =
+    sum over E in {E in enemies() : enemy_type(E) != none and enemy_type(E).speed > 0}
+      of enemy_cost(E)
+
+define mob_ratio: 1 = fighters_value(self) / enemy_mobile_m if enemy_mobile_m > fighters_value(self); 1 otherwise
+define pull_mtos: 1 =
+    0                       if count(own(extractor)) = 0;
+    bar.ms_pull_start       if count(own(extractor)) < count(metal_spots()) * bar.ms_pull_end_share;
+    bar.ms_pull_end         otherwise
+
+-- While the metal store is empty and the pull is well above the income, the side that pulls more waits: the builders or
+-- the factory.
+define metal_short: bool = metal_empty and mean_m * bar.pull_income_mult < metal_pull(self)
+define builders_hold: bool = metal_short and pull_b > pull_mtos * mob_ratio * pull_f
+
+-- ---- the enemy presses (prs) ----
+-- While the enemy's known ground army is clearly stronger than ours (on small maps, cn_small: unless ours is clearly
+-- ahead of the known one, as the enemy has more than we see), the aircraft plant, the T2 plants, a further T1 plant and
+-- new energy wait, and the metal goes into ground combat units; a standing aircraft plant orders nothing on small maps
+-- and gunships first on large ones (prs_air_silent; factory > air_line). prs_press: the enemy presses (no time limit);
+-- prs_on: the holding of plants and energy, at most prs_cap_s in all.
+-- The held seconds are kept on the commander: prs_since_at is noted when a press begins, prs_done_at when it ends, its
+-- distance from our start the seconds of all presses so far (prs_step_elmos a second).
+enum prs_note_key { prs_since_at, prs_done_at };
+query prs_ours: metal = sum over U in {U in own(combat) : U.done and not type_of(U).air and not sea_type(type_of(U))
+                                                             and type_of(U).ground_range > 0} of type_of(U).cost
+query prs_open: bool =
+    our_com != none and noted(our_com, prs_since_at) != none
+    and noted_s(our_com, prs_since_at) < noted_s(our_com, prs_done_at)
+-- The enemy's ground army as we know it: until prs_ever_until_s every ground combat unit we have seen and not seen die,
+-- since ebs_theirs forgets a tank once its last place is seen empty; later ebs_theirs, since the deaths we did not see add
+-- up.
+query prs_theirs: metal = enemy_value_seen(prs_ground_unit) if now() < bar.prs_ever_until_s; ebs_theirs otherwise
+-- The press's three numbers, for small maps (cn_small) or large ones.
+query prs_from_x: 1 = (bar.prs_ratio_small if cn_small; bar.prs_ratio otherwise)
+query prs_end_x: 1 = (bar.prs_end_ratio_small if cn_small; bar.prs_end_ratio otherwise)
+query prs_cap_s: s = (bar.prs_max_small_s if cn_small; bar.prs_max_s otherwise)
+-- Once begun a press holds at least prs_hold_s.
+query prs_press: bool =
+    now() >= bar.prs_from_s
+    and (prs_open and noted_s(our_com, prs_since_at) < bar.prs_hold_s
+         or (prs_theirs >= prs_end_x * prs_ours                                   if prs_open;
+             prs_theirs >= prs_from_x * prs_ours and prs_theirs >= bar.prs_min_metal      otherwise))
+query prs_done_s: s =
+    (dist(my_start(self), noted(our_com, prs_done_at)) / bar.prs_step_elmos * bar.one_s
+        if our_com != none and noted(our_com, prs_done_at) != none;
+     0 otherwise)
+query prs_used: s = prs_done_s + (noted_s(our_com, prs_since_at) if prs_open; 0 otherwise)
+query prs_on: bool = prs_press and prs_used < prs_cap_s
+-- The aircraft plant is silent, and gets no turret: while the enemy presses, on small maps.
+query prs_air_silent: bool = prs_press and cn_small
+-- While the enemy presses and the store holds prs_cjt_metal, the T2 land plants' turret set is as urgent up to
+-- cjt_max_n as its first cjt_min_n are otherwise: the metal goes into ground units.
+query prs_cjt_rush: bool = prs_press and metal_stock(self) >= bar.prs_cjt_metal
+query cjt_now_n: 1 = (bar.cjt_max_n if prs_cjt_rush; bar.cjt_min_n otherwise)
+-- New energy waits too, unless it stalls or its store is low.
+query prs_e_hold: bool =
+    prs_on and not (energy_stalling or energy_stock(self) < energy_cap(self) * bar.prs_e_share)
+-- T is a plant that waits: the aircraft plant, a T2 or bigger plant, or a land plant past the first prs_t1_max. Nothing
+-- on the water, and on large maps no T2 land plant whose whole price lies in the store (prs_fac_paid).
+query prs_fac_paid(T: unit_type): bool =
+    not cn_small and T != none and type_is(T, advanced_factory) and not ap_type_is(T)
+    and metal_stock(self) >= T.cost
+query prs_t1_n: 1 =
+    count({F in own(factory) : not unit_is(F, construction_turret) and not unit_is(F, advanced_factory)
+                               and not unit_is(F, experimental_factory) and not type_of(F).water
+                               and not ap_type_is(type_of(F))})
+query prs_fac_hold(T: unit_type): bool =
+    prs_on and T != none and not T.water and not type_is(T, construction_turret) and not prs_fac_paid(T)
+    and (ap_type_is(T) or type_is(T, advanced_factory) or type_is(T, experimental_factory) or prs_t1_n >= bar.prs_t1_max)
+
+-- ---- energy makers and converters -----------------------------------------------------------------------------------
+
+query power_on(X: own_unit): 1 =
+    sum over V in {V in own(constructor) + own(commander) : command_unit(V) = X} of build_speed(type_of(V))
+
+-- The place of the small energy makers at home: ahead of our start, or where that lies in a factory's lane or is full,
+-- the place plc_note noted (plc_field).
+query sb_ahead: point = toward(my_start(self), far_side, bar.energy_ahead_elmos)
+query sb_energy_at: point = noted(plc_key, plc_f_at) if plc_live and noted(plc_key, plc_f_at) != none; sb_ahead otherwise
+
+-- The energy income the ladder reads: halved while energy stalls, but whole under a large bank (bank_ebound).
+define e_e: energy = inc_e * bar.stall_half if energy_stalling and not bank_ebound;
+                     inc_e otherwise
+
+query e_count(K: kind): 1 = count(own_kind(K))
+
+query e_under(K: kind, L: 1): bool = e_count(K) < L
+query e_cond(K: kind, M: metal, E: energy): bool = e_m > M and e_e > E
+
+rows 1 .. 6 define e#_kind: kind = param_kind(bar.e#_kind)
+
+-- Wind turbine only where mean wind yield beats wind_min_energy.
+define wind_ok: bool = energy_yield(kind_type(e4_kind)) * bar.one_s >= bar.wind_min_energy
+
+-- Each maker's limit, drawn once per game in [lower, upper].
+rows 1 .. 5 query e#_lim: 1 = draw uniform(bar.e#_limit_lo, bar.e#_limit_hi) once per match
+
+define e4_ok: bool = wind_ok and e_under(e4_kind, e4_lim)
+                     and e_cond(e4_kind, bar.e4_mi_metal, bar.e4_ei_energy) and ge_can(e4_kind)
+define e5_ok: bool = e_under(e5_kind, e5_lim) and e_cond(e5_kind, bar.e5_mi_metal, bar.e5_ei_energy)
+
+define e3_full: bool = not e_under(e3_kind, e3_lim)
+define e4_full: bool = not e_under(e4_kind, e4_lim)
+
+-- Energy lies in the store and metal is what is missing: no new energy maker, the metal goes into the army and
+-- extractors. One already begun is finished. Not before the first factory stands.
+query ge_rest: bool =
+    finished_factories > 0 and not energy_stalling
+    and energy_stock(self) > energy_cap(self) * bar.ge_rest_share and metal_stock(self) < bar.ge_rest_metal
+
+-- The ladder's pick this think (none: no energy maker is due).
+query energy_pick: kind =
+    none    if ge_rest or prs_e_hold;
+    e1_kind if ok;
+    none    if e1_full and not energy_stalling;
+    e2_kind if e2_ok;
+    none    if e2_full and not energy_stalling;
+    e3_kind if e3_ok;
+    none    if e3_full and not energy_stalling;
+    e6_kind if e6_ok;
+    none    if e6_full and not energy_stalling;
+    e4_kind if e4_ok;
+    none    if e4_full and not energy_stalling;
+    e5_kind if e5_ok;
+    e5_kind if energy_stalling
+  with     ok =
+             e_under(e1_kind, e1_lim) and e_cond(e1_kind, bar.e1_mi_metal, bar.e1_ei_energy) and ge_can(e1_kind)
+           e1_full = not e_under(e1_kind, e1_lim)
+           e2_ok = e_under(e2_kind, e2_lim) and ge_can(e2_kind)
+             and (e_cond(e2_kind, bar.e2_mi_metal, bar.e2_ei_energy) or ef_e2_due)
+           e2_full = not e_under(e2_kind, e2_lim)
+           e3_ok =
+             e_under(e3_kind, e3_lim) and e_cond(e3_kind, bar.e3_mi_metal, bar.e3_ei_energy) and ge_can(e3_kind)
+             and not fld_now  -- metal full, energy short: the small makers, which a constructor builds where it stands
+           e6_ok = mg_tide_due(my_start(self)) and e6_open and our_com != none  -- its site is noted on the commander
+           e6_full = mg_tide_full(my_start(self))
+           -- The tidal generator: due under its limit where a site near our start yields more energy a metal than wind
+           -- (mg_tide_due), and picked only while a constructor other than the commander can build it (mg_tide_open). tide_note
+           -- notes both once a think.
+           e6_open = mg_tide_open(my_start(self))
+
+-- The commander's energy is solar or wind, never tidal: it and builders without the tidal option take the ladder's land
+-- pick (pick_land), the others its pick as it is. The one exception is ctd_tide.
+query e_pick_b(B: own_unit): kind = energy_pick if tide_b; pick_land otherwise
+  with     tide_b = class_of(type_of(B)) != commander and option_of(B, e6_kind) != none
+           pick_land: kind = (energy_pick if energy_pick = none or energy_pick != e6_kind;
+              e4_kind    if e4_ok;
+              none       if e4_full and not energy_stalling;
+              e5_kind    if e5_ok;
+              e5_kind    if energy_stalling)
+
+-- Q is good building ground for a base place at P: about as high, and our land units reach it.
+query bs_pt_ok(P: point, Q: point): bool =
+    Q != none and ground_height(Q) != none and ground_height(P) != none
+    and ground_height(Q) - ground_height(P) <= bar.bs_dh_elmos and ground_height(P) - ground_height(Q) <= bar.bs_dh_elmos
+    and (mg_land_type = none or reachable(mg_land_type, my_start(self), Q))
+query bs_ring(P: point): bool =
+    bs_pt_ok(P, P)
+    and bs_pt_ok(P, arc_point(P, my_start(self), bar.bs_ring_elmos, 0))
+    and bs_pt_ok(P, arc_point(P, my_start(self), bar.bs_ring_elmos, bar.bs_a45))
+    and bs_pt_ok(P, arc_point(P, my_start(self), bar.bs_ring_elmos, bar.bs_a90))
+    and bs_pt_ok(P, arc_point(P, my_start(self), bar.bs_ring_elmos, bar.bs_a135))
+    and bs_pt_ok(P, arc_point(P, my_start(self), bar.bs_ring_elmos, bar.bs_a180))
+    and bs_pt_ok(P, arc_point(P, my_start(self), bar.bs_ring_elmos, 0 - bar.bs_a45))
+    and bs_pt_ok(P, arc_point(P, my_start(self), bar.bs_ring_elmos, 0 - bar.bs_a90))
+    and bs_pt_ok(P, arc_point(P, my_start(self), bar.bs_ring_elmos, 0 - bar.bs_a135))
+query bs_step(P: point): point =
+    toward(P, my_start(self), min(bar.bs_step_elmos, dist(P, my_start(self)) - bar.bs_home_elmos))
+                                                     if dist(P, my_start(self)) > bar.bs_home_elmos;
+    P                                                otherwise
+
+-- A base place whose surroundings are no good ground (a cliff, the water's edge) steps toward our start, up to three
+-- times. From the first factory on, a big maker's, a converter's and a store's place are read as plc_note noted them
+-- (plc_room). They are kept on our finished extractor nearest our start, never on the commander: the host books a
+-- refused order of a unit to the first entry for that unit, which would be a note here.
+enum        plc_notes { plc_e_at, plc_c_at, plc_s_at, plc_f_at };
+query plc_key: own_unit = argmin over X in {X in own(extractor) : X.done} of dist(pos(X), my_start(self))
+query plc_live: bool = finished_factories > 0 and plc_key != none
+query bs_in(P: point): point =
+    noted(plc_key, plc_e_at) if plc_live and P = plc_raw(bar.energy_back_elmos) and noted(plc_key, plc_e_at) != none;
+    noted(plc_key, plc_c_at) if plc_live and P = plc_raw(bar.converter_back_elmos) and noted(plc_key, plc_c_at) != none;
+    noted(plc_key, plc_s_at) if plc_live and P = plc_raw(bar.store_back_elmos) and noted(plc_key, plc_s_at) != none;
+    bs_in0(P) otherwise
+query plc_raw(R: elmos): point = away_from(my_start(self), far_side, R)
+query bs_in0(P: point): point =
+    P                             if P = none or bs_ring(P);
+    bs_step(P)                    if bs_ring(bs_step(P));
+    bs_step(bs_step(P))           if bs_ring(bs_step(bs_step(P)));
+    bs_step(bs_step(bs_step(P)))  otherwise
+
+-- ---- the opening's layout: three solars wall to wall round the first extractor ------------
+
+-- Our first extractor (noted by fse_note), else the one nearest our start; begun is enough.
+query fse_e: own_unit =
+    argmin over X in {X in own(extractor) : fse_first(X)} of dist(pos(X), my_start(self))
+      else (argmin over X in own(extractor) of dist(pos(X), my_start(self)))
+
+-- The place DX and DZ elmos from P along the map's two axes, each counted away from the map's middle as seen from our
+-- start (negative: toward it). lay_c is the map's corner nearest our start, lay_ox and lay_oz the corners beside it.
+query lay_c: point = argmin over Q in {air_o, air_e1, air_e2, air_cc} of dist(Q, my_start(self))
+query lay_ox: point = air_e2 if lay_c = air_o; air_cc if lay_c = air_e1; air_e1 if lay_c = air_cc; air_o otherwise
+query lay_oz: point = air_e1 if lay_c = air_o; air_o if lay_c = air_e1; air_e2 if lay_c = air_cc; air_cc otherwise
+query lay_at(P: point, DX: elmos, DZ: elmos): point =
+    toward(toward(P, foot_x, DX), toward(foot_z, lay_c, DX), DZ) if P != none and map_size() != none
+  with     foot_x: point = toward(lay_c, lay_oz, m_seg_foot(P, lay_c, lay_oz))
+           foot_z: point = toward(lay_c, lay_ox, m_seg_foot(P, lay_c, lay_ox))
+query fse_at(DX: elmos, DZ: elmos): point = lay_at(pos(fse_e), DX, DZ)
+
+-- Its free places: behind it, at the corner and beside it, on the sides away from the map's middle. The numbers lie on the
+-- engine's grid, so that none of the three overlaps another or the extractor. Only by our start.
+query fse_places: set(point) =
+    {P in {fse_at(bar.fse_in_elmos, bar.fse_side_elmos), fse_at(bar.fse_side_elmos, bar.fse_side_elmos),
+           fse_at(bar.fse_side_elmos, bar.fse_in_elmos)}
+       : queued_at(P, bar.fse_free_elmos) = 0
+         and not (some X in own(energy_maker) + own(factory) + own(defence) + own(other) : dist(pos(X), P) < bar.fse_free_elmos)}
+        if not twx_go and map_size() != none and fse_e != none and dist(pos(fse_e), my_start(self)) <= bar.op_home_elmos;
+    {} otherwise
+-- The one the commander reaches with the fewest steps.
+query fse_place: point = argmin over P in fse_places of dist(P, pos(our_com)) if our_com != none
+
+-- A base place needs room, or the game refuses every order for it. The host cuts an order's search short of the next
+-- metal spot, so near one only the very place counts. P stays where it has room; else the nearest place on the rings
+-- behind and beside our start that has.
+-- A place noted for one maker is not given to another: the converter's keeps plc_apart_elmos from the big maker's, the
+-- store's from both.
+query plc_apart(Q: point, A: point): bool = A = none or dist(Q, A) >= bar.plc_apart_elmos
+query plc_next(P: point, A: point, B: point): point =
+    (argmin over Q in plc_ring : plc_ok(Q) and plc_flat(Q) and plc_apart(Q, A) and plc_apart(Q, B) of dist(Q, P)) else P
+query plc_room(P: point, A: point, B: point): point =
+    P if P = none or plc_ok(P) and plc_apart(P, A) and plc_apart(P, B); plc_next(P, A, B) otherwise
+query plc_e_new: point = plc_room(bs_in0(plc_raw(bar.energy_back_elmos)), none, none)
+query plc_c_new: point = plc_room(bs_in0(plc_raw(bar.converter_back_elmos)), plc_e_new, plc_e_new)
+query plc_s_new: point = plc_room(bs_in0(plc_raw(bar.store_back_elmos)), plc_e_new, plc_c_new)
+-- No metal spot near, few buildings of ours, no build refused or left there lately.
+query plc_ok(Q: point): bool =
+    Q != none and not (some S in metal_spots() : dist(S, Q) < bar.plc_spot_elmos)
+    and count({X in base_statics : unit_within(X, Q, bar.plc_crowd_elmos)}) <= bar.plc_crowd_n
+    and not fac_refused(Q)
+query plc_flat(Q: point): bool =
+    reachable(mg_land_type, my_start(self), Q) and ground_height(Q) != none and ground_height(Q) > 0
+    and build_place(kind_type(e2_kind), Q, bar.plc_flat_elmos) != none
+-- The small makers' field: ahead of our start where no factory's lane runs and there is room, else the nearest free place
+-- of the rings behind our start to one side, or to the other where that one lies in a lane.
+query plc_field: point =
+    sb_ahead           if plc_ok(sb_ahead) and nbz_fac(sb_ahead, bar.nbz_pad_elmos) = none;
+    plc_side(1)        if nbz_fac(plc_side(1), bar.nbz_pad_elmos) = none;
+    plc_side(0 - 1)    otherwise
+query plc_side(S: 1): point =
+    plc_next(arc_point(my_start(self), far_side, bar.plc_ring_elmos, bar.bs_a180 + S * (bar.plc_deg + bar.plc_deg)), none, none)
+-- A place R behind our start, A degrees to one side of straight behind; and the two places A to either side.
+query plc_behind(R: elmos, A: 1): point = arc_point(my_start(self), far_side, R, bar.bs_a180 + A)
+query plc_pair(R: elmos, A: 1): set(point) = {plc_behind(R, A), plc_behind(R, 0 - A)}
+query plc_ring: set(point) = arc(bar.plc_ring_elmos) + arc(bar.plc_ring_elmos + bar.plc_step_elmos)
+    + arc(bar.plc_ring_elmos + bar.plc_step_elmos + bar.plc_step_elmos)
+  -- Without the places the map's edge cut (arc_point keeps within the map, so those lie nearer than the ring): a
+  -- building there is half off the map, and the game sets it elsewhere.
+  with     arc(R: elmos): set(point) = {P in all(R) : dist(P, my_start(self)) > R - bar.plc_edge_elmos}
+           all(R: elmos): set(point) = {plc_behind(R, 0)} + plc_pair(R, bar.plc_deg) + plc_pair(R, bar.plc_deg + bar.plc_deg)
+             + plc_pair(R, bar.plc_deg + bar.plc_deg + bar.plc_deg)
+
+-- where small energy makers and stores go, kept off cliff edges
+query energy_place: point =
+    fse_place if finished_factories = 0 and fse_place != none;
+    bs_in(plc_raw(bar.energy_back_elmos)) if finished_factories = 0 or ep_big;
+    bs_in0(sb_ahead) if plc_live and dist(sb_energy_at, sb_ahead) <= bar.plc_flat_elmos;
+    sb_energy_at if plc_live;
+    bs_in0(sb_ahead) otherwise  -- the solar field: the search packs it
+
+query cv_conv_type(T: unit_type): bool =
+    T != none and (type_is(T, energy_converter) or type_is(T, naval_energy_converter) or type_is(T, advanced_energy_converter))
+query cv_over: energy = (mean_e - energy_spend(self)) * bar.one_s
+
+query ef_low: bool = energy_stock(self) < energy_cap(self) * bar.ef_e_share
+
+-- Energy carries more tier 2 (advanced extractors, advanced and experimental factories).
+query fus_done: 1 = count({U in own_kind(e2_kind) : U.done})
+query ef_t2_ok: bool = not ef_low or fus_done > 0 and not energy_empty
+
+-- The second reactor goes before the silo, whose building and missile will need it: the silo waits until it stands.
+query ef_second: bool = nks_next and fus_done >= 1 and fus_done < bar.ef_silo_fus and ge_can(e2_kind)
+query ef_next: bool = ef_second and e_count(e2_kind) < bar.ef_silo_fus
+-- The first fusions are due without the income test once tier 2 has begun, one before the silo, and more when energy runs low.
+query ef_e2_due: bool = t2_began and (e_count(e2_kind) < bar.ef_fus_first or ef_next or ef_low)
+  -- The tier-2 economy has begun: an advanced extractor or a tier-2 factory stands, or one of the extractors is being built.
+  with     t2_began = count(own_kind(advanced_metal_extractor)) > 0 or t2_factories > 0
+             or (some V in own(constructor) : current_command(V) = task_build and command_type(V) != none
+                                              and type_is(command_type(V), advanced_metal_extractor))
+
+query ep_on0: bool = metal_stock(self) > bar.ep_bank_metal and mean_e >= energy_pull(self)
+
+query eov_over: bool =
+    energy_stock(self) >= energy_cap(self) * bar.eov_share
+    and metal_stock(self) <= metal_cap(self) * bar.eov_mshare
+    and not metal_plenty  -- a large store can hold plenty of metal and still be under eov_mshare
+    and eov_counted_hold
+    or eo_full(my_start(self))  -- with plenty of metal the energy store alone decides
+
+-- In the opening the first factory's draw empties the energy store within eop_runway_s: energy is due now, although the
+-- opening holds energy makers back.
+query eop_due: bool =
+    finished_factories > 0 and now() < bar.energy_hold_until_s
+    and mean_e < energy_pull(self)
+    and energy_stock(self) < (energy_pull(self) - mean_e) * bar.eop_runway_s
+
+-- What our finished converters take.
+query eov_conv_draw: energy =
+    sum over U in {U in own_kind(energy_converter) + own_kind(naval_energy_converter) + own_kind(advanced_energy_converter) : U.done}
+       of type_of(U).converter_capacity * bar.one_s
+query eov_surplus: bool = cv_over + eov_conv_draw > 0
+
+-- There is energy to spare. While the store is nearly full, what the converters take counts as spare too, not as spending
+-- that new energy buildings must cover.
+query eov_counted_hold: bool =
+    cv_over > 0
+    or energy_stock(self) >= energy_cap(self) * bar.eov_hi_share and eov_surplus
+
+-- A finished builder of ours can build the kind; the energy ladder skips the others.
+query ge_can(K: kind): bool =
+    (some B in own(constructor) + own(commander) : B.done and option_of(B, K) != none)
+
+-- The energy maker for a builder: the ladder's pick for it where it can build it, else an advanced solar under its limit,
+-- else a solar. The commander builds the pick or nothing.
+query ge_type(B: own_unit): unit_type =
+    option_of(B, e_pick_b(B))  if option_of(B, e_pick_b(B)) != none
+                                  or class_of(type_of(B)) = commander;
+    option_of(B, e3_kind)      if not e3_full and option_of(B, e3_kind) != none;
+    option_of(B, e5_kind)      otherwise
+
+query ge_on: bool = now() >= bar.ge_from_s
+query ge_open: 1 = count({U in own(energy_maker) : not U.done}) + ordered(energy_maker)
+
+-- How many makers may be begun at once: more with a full metal store.
+query ge_par: 1 = bar.ge_parallel + min(bar.ge_parallel_float, metal_stock(self) / bar.ge_float_metal)
+
+-- A big energy maker (a fusion), and how many of them are being built or ordered.
+query en_big(T: unit_type): bool = T != none and class_of(T) = energy_maker and T.cost >= bar.en_big_metal
+query ge_big_frames: 1 = count({U in own(energy_maker) : not U.done and en_big(type_of(U))})
+query ge_big_open: 1 = ge_big_frames
+    + count({V in own(constructor) : current_command(V) = task_build and command_unit(V) = none and en_big(command_type(V))})
+-- B may begin a maker: under ge_par, and with metal in the store a big one has a slot of its own, one at a time, so that
+-- the solars do not fill them all.
+query ge_slot(B: own_unit): bool = ge_open < ge_par
+    or metal_stock(self) >= bar.ge_big_metal and en_big(ge_type(B)) and ge_big_open = 0
+-- While metal is plenty B begins no small maker (the queue's own energy task aside): it helps a reactor, builds turrets
+-- or helps a plant. Small ones are let through while no big maker is ordered or begun and the store is under
+-- fld_e_share, and always with the store nearly empty (ge_dry): one reactor alone needs what is missing, and none is
+-- begun without it.
+query ge_dry: bool = energy_stock(self) < energy_cap(self) * bar.ge_dry_share
+query ge_small_ok(B: own_unit): bool = not metal_plenty or en_big(ge_type(B))
+    or ge_big_open = 0 and energy_stock(self) < energy_cap(self) * bar.fld_e_share or ge_dry
+-- How far from its aim a maker's free place is searched: farther for a big one.
+query en_search(T: unit_type): elmos = bar.en_search_elmos if en_big(T); bar.task_search_elmos otherwise
+-- An Advanced Fusion Reactor goes to open ground (en_open_at). While metal is plenty another big maker's aim moves away from
+-- the nearest factory, out of the plants' ground.
+query en_aim(T: unit_type, P: point): point =
+    en_open_at                                   if T = kind_type(e1_kind) and en_open_at != none;
+    away_from(P, pos(near), bar.en_aside_elmos) if metal_plenty and en_big(T) and near != none and plc_ok(away_from(P, pos(near), bar.en_aside_elmos));
+    P otherwise
+  with     near: own_unit = argmin over F in nbz_facs of dist(pos(F), P)
+
+query ge_short: bool =
+    not prs_e_hold
+    and (energy_stalling
+    or inc_e < inc_m * (bar.mp_e_per_metal if metal_plenty; bar.ge_e_per_metal otherwise)  -- more for the metal to be spent
+    or energy_stock(self) < energy_cap(self) * bar.ge_store_share
+    or energy_spend(self) > mean_e * bar.ge_spend_share and energy_stock(self) < energy_cap(self) * bar.ge_full_share)
+
+-- Energy is low: the store is under sb_energy_share, or the income is below the demand. An energy storage waits until it is
+-- not: it gives none, and its builder takes a generator.
+query en_store_low: bool = energy_stock(self) < energy_cap(self) * bar.sb_energy_share
+query en_low: bool = en_store_low or mean_e < energy_pull(self)
+
+-- the energy maker we would build next is a big one
+query ep_big: bool = (energy_pick != none) and kind_type(energy_pick).cost >= bar.base_energy_metal
+
+-- ---- factories, their places and nano turrets -----------------------------------------------------------------------
+
+-- A unit in a yard is at work only when its order lies near it; an order far off means it cannot get out.
+query cmf_work_near(U: own_unit): bool =
+    command_at(U) = none or dist(pos(U), command_at(U)) <= bar.cmf_work_elmos
+
+-- The start factory's kind.
+define first_factory_kind: kind = param_kind(bar.first_factory_kind)
+
+query start_type(C: own_unit): unit_type = option_of(C, first_factory_kind)
+
+query start_energy_rate(C: own_unit): energy =
+    start_type(C).energy_cost * type_of(C).build_power / start_type(C).build_time * bar.one_s
+
+query start_metal_ok(C: own_unit): bool = inc_m >= metal_rate or next_spot_far(C)
+  with     metal_rate: metal =
+             start_type(C).cost * type_of(C).build_power / start_type(C).build_time * bar.start_metal_share * bar.one_s
+query start_energy_ok(C: own_unit): bool = (inc_e >= start_energy_rate(C) or f2_store_carries(C)) and not energy_stalling
+
+query switch_frames: 1 =
+    since(switched(my_start(self))) / bar.one_s * bar.frame_rate if ever_switched(my_start(self));
+    now() / bar.one_s * bar.frame_rate                          otherwise
+-- The factory switch: another factory is due when the time since the last one, weighted with the metal income, plus the
+-- metal store passes a limit drawn anew for each number of factories.
+query switch_limit: metal = draw uniform(bar.switch_lo_metal, bar.switch_hi_metal) once per finished_factories
+query switch_value: metal =
+    pow(max(switch_frames, 1), bar.switch_exp) * mean_m * bar.one_s + metal_stock(self) * bar.switch_bank
+
+define switch_due: bool = finished_factories > 0 and switch_value > switch_limit
+
+query fac_count(T: unit_type): 1 = count({F in own(factory) : type_of(F) = T})
+
+-- The outer factory place lies outer_factory_elmos toward the map's centre. Where a constructor would have to walk far
+-- round to it (a plateau), the nearest candidate with a direct walk takes its place; with none, the base's.
+define outer_factory_plain: point = toward(my_start(self), map_centre, bar.outer_factory_elmos)
+
+query outer_factory_place: point =
+    outer_factory_plain if ok(outer_factory_plain);
+    ((argmin over P in cands : ok(P) of dist(P, outer_factory_plain)) else factory_place) otherwise
+  with     ok(P: point) = wd(P) != none and wd(P) <= dist(my_start(self), P) * bar.fp_walk_ratio
+             and move_area(kind_type(armada_construction_bot), P) = move_area(kind_type(armada_construction_bot), my_start(self))
+           cands: set(point) = {outer_factory_plain, toward(my_start(self), map_centre, bar.outer_factory_elmos * bar.half),
+              toward(my_start(self), map_centre, bar.outer_factory_elmos * bar.half * bar.half),
+              aside(toward(my_start(self), map_centre, bar.outer_factory_elmos * bar.half), my_start(self), bar.fp_side_elmos, 1),
+              aside(toward(my_start(self), map_centre, bar.outer_factory_elmos * bar.half), my_start(self), bar.fp_side_elmos, -1),
+              aside(toward(my_start(self), map_centre, bar.outer_factory_elmos * bar.half * bar.half), my_start(self), bar.fp_side_elmos, 1),
+              aside(toward(my_start(self), map_centre, bar.outer_factory_elmos * bar.half * bar.half), my_start(self), bar.fp_side_elmos, -1)}
+           wd(P: point): elmos = walk_dist(kind_type(armada_construction_bot), my_start(self), P)
+
+-- The second T2 land factory beside the first: t2n_gap_elmos to a side as seen from its exit, out of its lane and
+-- within a construction turret's help of the turrets that stand there; behind it if neither side is free, else the
+-- usual place. Ships' and experimental factories are not placed this way.
+query t2n_is_land_t2(T: unit_type): bool = type_is(T, advanced_vehicle_plant) or type_is(T, advanced_bot_lab)
+query t2n_other(T: unit_type): own_unit =
+    argmin over G in {G in own(factory) : (type_is(T, advanced_vehicle_plant) and unit_is(G, advanced_bot_lab))
+                                              or (type_is(T, advanced_bot_lab) and unit_is(G, advanced_vehicle_plant))}
+      of dist(pos(G), my_start(self))
+-- A build at P was refused lately, or left unbegun by a builder that stood there (plc_fail): another place is taken.
+query fac_refused(P: point): bool =
+    (some B in own(constructor) + own(commander) : noted(B, rjb_last) != none and noted_s(B, rjb_last) <= bar.bf_hold_s
+                                                       and dist(noted(B, rjb_last), P) <= bar.plc_same_elmos)
+query t2n_cand_ok(G: own_unit, P: point): bool =
+    P != none and not cs_in_lane(G, P) and not fac_bad(P) and not fac_refused(P)
+    and not (some N in own_kind(construction_turret) : N.done and unit_within(N, pos(G), bar.nano_reach_elmos)
+                                                    and dist(P, pos(N)) > bar.nano_assist_elmos)
+query t2n_at(T: unit_type, P: point): point =
+    build_place(T, P, bar.t2n_search_elmos)
+        if t2n_is_land_t2(T) and t2n_other(T) != none
+           and t2n_cand_ok(t2n_other(T), build_place(T, P, bar.t2n_search_elmos))
+
+-- The beside place, noted once a think by t2n_note (economy_factory_build): the computation searches, so no reader
+-- repeats it; until the first note, or with neither factory standing, there is none.
+query t2n_noted_place(T: unit_type): point =
+    noted(our_com, t2n_avp_at)  if t2n_noted(my_start(self)) and our_com != none and type_is(T, advanced_vehicle_plant);
+    noted(our_com, t2n_alab_at) if t2n_noted(my_start(self)) and our_com != none and type_is(T, advanced_bot_lab)
+
+-- A support factory stands in the base, any other at the outer place. On a large map the advanced land plants and the
+-- Gantry stand at the outer place too, where their construction turrets have room, unless danger is acute there: what was
+-- lost near it minutes ago (fwd_note) does not count for them. The base takes them when the outer place failed.
+query new_factory_place(T: unit_type): point =
+    t2n_noted_place(T)
+    else (factory_place        if fac_inner(T);
+          outer_factory_place otherwise)
+query fac_inner(T: unit_type): bool =
+    fac_support(T) and not cj_fac_on and not fac_room(T) or fac_outer_bad or outer_factory_place = factory_place
+query fac_room(T: unit_type): bool =
+    map_large and (t2n_is_land_t2(T) or type_is(T, experimental_gantry_armshltx))
+    and fl_secure(outer_factory_place) and not fwd_hot(outer_factory_place)
+-- The outer place failed: a builder's factory there was refused, or not begun although he stood there (plc_fail). On a
+-- small map one ordered lately counts as failed.
+query fac_outer_bad: bool =
+    ((some B in own(constructor) : fac_gave_up(B) and dist(noted(B, rjb_last), outer_factory_place) <= bar.outer_search_elmos) if map_large;
+     fac_tried(outer_factory_place) otherwise)
+-- A place ordered lately is not ordered again, but the outer place on a large map is free for the next builder as soon as
+-- nobody walks to a factory any more (the first one was lost or stopped).
+query fac_taken(P: point): bool =
+    fac_tried(P) and not (map_large and P = outer_factory_place and not factory_building and since(fac_tried(P)) >= bar.sy_lost_s)
+
+query fac_place_free(B: own_unit): bool = not fac_taken(new_factory_place(next_factory_type(B)))
+
+-- The switch is due but the income does not carry the advanced factory's energy.
+define switch_energy_short: bool = switch_due and inc_e < bar.switch_energy_energy
+
+query factory_building: bool = ordered(factory) > 0 or count({F in own(factory) : not F.done}) > 0 or fac_walk
+  with     fac_walk = count({B in own(constructor) + own(commander) : fac_walker(B)}) > 0
+
+query later_factory_ok(B: own_unit, T: unit_type): bool =
+    inc_m - new_fac_use_m >= fac_use_m or metal_stock(self) >= T.cost
+  -- The metal carries another factory: the income covers its use and that of the factories we have, or the store its cost.
+  with     new_fac_use_m: metal = repr_cost * T.build_power / repr_work * bar.new_fac_mod_m * bar.one_s
+
+define later_energy_ok: bool = inc_e >= bar.switch_energy_energy and not energy_stalling
+
+-- Construction turrets: a factory wants as many as its caretaker number times our factories; the dearest factory that
+-- lacks one gets it, just behind it, once the income carries one more turret (nano_due).
+query caretaker(F: own_unit): 1 =
+    bar.caretaker_lab  if unit_is(F, bot_lab);
+    bar.caretaker_vp   if unit_is(F, vehicle_plant);
+    bar.caretaker_alab if unit_is(F, advanced_bot_lab);
+    bar.caretaker_avp  if unit_is(F, advanced_vehicle_plant);
+    bar.caretaker_ap   if unit_is(F, air_plants);
+    bar.caretaker_other otherwise
+query nanos_at(F: own_unit): 1 =
+    count({N in own_kind(construction_turret) : unit_within(N, pos(F), bar.nano_reach_elmos)})
+
+define nano_bp: work / s = kind_type(param_kind(bar.nano_kind)).build_power
+
+-- The unit whose cost stands for what a factory or a turret uses a second.
+define repr_cost: metal = kind_type(param_kind(bar.repr_kind)).cost
+
+define repr_work: work = kind_type(param_kind(bar.repr_kind)).build_time
+
+query nanos_done: 1 = count({N in own_kind(any_construction_turret) : N.done})
+
+-- What our finished factories and construction turrets use at full work, in metal and in energy.
+query fac_use_m: metal =
+    (sum over F in {F in own(factory) : F.done and not unit_is(F, construction_turret) and not t1r_rest(F)} of repr_cost * type_of(F).build_power / repr_work
+       + nanos_done * repr_cost * nano_bp / repr_work)
+      * bar.fac_mod_m * bar.one_s
+
+query nanos_ordered: 1 = count({N in own_kind(any_construction_turret) : not N.done})
+
+-- One aircraft plant with its own turrets: ap_tur_n of them in its reach, one at a time, once the T2 set has
+-- its first cjt_min_n, ahead of the set's later ones and without the income test (nano_due), while the plant produces.
+query ap_tur_fac: own_unit =
+    argmax over F in {F in ap_plants : F.done and queue_length(F) > 0 and nanos_at(F) < bar.ap_tur_n and not prs_air_silent
+                                        and not type_of(F).water} of type_of(F).cost  -- no land turret reaches the platform
+query ap_tur_now: bool =
+    ap_tur_fac != none and nanos_ordered = 0 and not energy_stalling
+    and (some G in cjt_t2facs : G.done) and cjt_n >= cjt_now_n and not gty_first
+
+-- The Gantry's own set: as many turrets in its reach as an advanced plant's set, whoever they were
+-- built for, with a full purse up to ag_near_n. The first cjt_min_n are as urgent as that set's and begin with the frame,
+-- after the advanced plants' own first ones (cjt_t2low). gty_full: no place is free at it.
+query gty_fac: own_unit =
+    argmin over G in {G in own(factory) : gantry_fac(G) and nanos_at(G) < gty_n and not gty_full(G)} of nanos_at(G)
+  with     gty_n: 1 = (max(bar.ag_near_n, bar.cjt_max_n + cjt_more) if ag_purse; bar.cjt_max_n + cjt_more otherwise)
+query gty_first: bool =
+    gty_fac != none and nanos_at(gty_fac) < bar.cjt_min_n and not cjt_t2low(my_start(self)) and not energy_stalling
+query gty_tur_now: bool = gty_first or gty_fac != none and (some G in {gty_fac} : G.done) and not cjt_t2low(my_start(self)) and not ap_tur_now and not energy_stalling
+-- The plant whose own turrets the set's machinery builds now, instead of the advanced plants' shared set.
+query cjt_own: own_unit = gty_fac if gty_tur_now; ap_tur_fac if ap_tur_now
+
+-- The shared set of construction turrets behind the T2 land factories: one set within a turret's help
+-- of both factories, unless they stand too far apart for a shared place, when each has its own set.
+query cjt_t2facs: set(own_unit) =
+    {G in own(factory) : unit_is(G, advanced_bot_lab) or unit_is(G, advanced_vehicle_plant)}
+query cjt_far_apart: bool =
+    some G in cjt_t2facs : some H in cjt_t2facs : G != H
+        and dist(pos(G), pos(H)) > bar.nano_assist_elmos + bar.nano_assist_elmos
+define cjt_shared: bool = not cjt_far_apart
+query cjt_set_n(F: own_unit): 1 =
+    count({N in own_kind(construction_turret) : unit_within(N, pos(F), bar.nano_assist_elmos)
+        and (not cjt_shared or (all G in cjt_t2facs : unit_within(N, pos(G), bar.nano_assist_elmos)))})
+query cjt_n: 1 =
+    count({N in own_kind(construction_turret) : all G in cjt_t2facs : unit_within(N, pos(G), bar.nano_assist_elmos)})
+        if cjt_shared and count(cjt_t2facs) > 0;
+    ((min over F in cjt_t2facs of cjt_set_n(F)) else 0) otherwise
+-- The set of F is not full; a factory with cjt_near_n turrets in reach wants none more, wherever they landed.
+query cjt_fac_want(F: own_unit): bool =
+    nanos_at(F) < bar.cjt_near_n + cjt_more
+    and (cjt_n if cjt_shared; cjt_set_n(F) otherwise) < bar.cjt_max_n + cjt_more
+query cjt_set_due: bool =
+    (some F in cjt_t2facs : F.done and cjt_fac_want(F))
+query cjt_t2(F: own_unit): bool =
+    F != none and (unit_is(F, advanced_bot_lab) or unit_is(F, advanced_vehicle_plant))
+enum  cjt_place_key { cjt_at };            -- the turret set's next free place (noted on the commander)
+
+query cjt_fa: own_unit =
+    argmin over G in cjt_t2facs of dist(pos(G), my_start(self))
+query cjt_fb: own_unit =
+    argmax over G in cjt_t2facs of dist(pos(G), my_start(self)) if count(cjt_t2facs) > 1
+query cjt_mid: point =
+    toward(pos(cjt_fa), pos(cjt_fb), dist(pos(cjt_fa), pos(cjt_fb)) * bar.half) if cjt_fb != none;
+    aside(pos(cjt_fa), door_face_pt(cjt_fa), bar.t2n_gap_elmos * bar.half, 1)   if cjt_fa != none;
+    pos(cjt_fa)                                                                 if cjt_fa != none
+-- The places of the shared turret set: four rows of nine behind the T2 factories' midpoint toward our start,
+-- cjt_gap_elmos apart; too far apart, each factory has its own rows. While the Gantry or the aircraft plant is due
+-- turrets of its own (gty_tur_now, ap_tur_now) the rows are its.
+query cjt_places: set(point) =
+    cjt_rows(pos(gty_fac)) + cjt_rows(away_from(pos(gty_fac), my_start(self), bar.gty_ahead_elmos)) if gty_tur_now;  -- behind it and at its sides
+    cjt_rows(pos(ap_tur_fac)) if ap_tur_now;
+    {} if cjt_fa = none;
+    cjt_rows(cjt_mid) if cjt_shared;
+    cjt_rows(pos(cjt_fa)) + cjt_rows(pos(cjt_fb)) otherwise
+query cjt_rows(M: point): set(point) = cjt_row(M, bar.cjt_back_elmos) + cjt_row(M, bar.cjt_back_elmos + bar.cjt_gap_elmos)
+             + cjt_row(M, bar.cjt_back_elmos + bar.cjt_gap_elmos + bar.cjt_gap_elmos) + cjt_row(M, bar.cjt_back_elmos + bar.cjt_gap_elmos + bar.cjt_gap_elmos + bar.cjt_gap_elmos)
+  with     cjt_row(C: point, Back: elmos): set(point) = {toward(C, my_start(self), Back),
+              aside(toward(C, my_start(self), Back), my_start(self), bar.cjt_gap_elmos, 1),
+              aside(toward(C, my_start(self), Back), my_start(self), bar.cjt_gap_elmos, -1),
+              aside(toward(C, my_start(self), Back), my_start(self), bar.cjt_gap_elmos + bar.cjt_gap_elmos, 1),
+              aside(toward(C, my_start(self), Back), my_start(self), bar.cjt_gap_elmos + bar.cjt_gap_elmos, -1),
+              aside(toward(C, my_start(self), Back), my_start(self), bar.cjt_gap_elmos + bar.cjt_gap_elmos + bar.cjt_gap_elmos, 1),
+              aside(toward(C, my_start(self), Back), my_start(self), bar.cjt_gap_elmos + bar.cjt_gap_elmos + bar.cjt_gap_elmos, -1),
+              aside(toward(C, my_start(self), Back), my_start(self), bar.cjt_gap_elmos + bar.cjt_gap_elmos + bar.cjt_gap_elmos + bar.cjt_gap_elmos, 1),
+              aside(toward(C, my_start(self), Back), my_start(self), bar.cjt_gap_elmos + bar.cjt_gap_elmos + bar.cjt_gap_elmos + bar.cjt_gap_elmos, -1)}
+
+-- While the store holds metal the plants cannot use (bank_nano) the set is larger, and as urgent for the constructors
+-- near it as its first turrets.
+define cjt_more: 1 = bar.cjt_bank_more_n if bank_full or metal_plenty; 0 otherwise
+query cjt_bank_now: bool = bar.cjt_bank_more_n > 0 and bank_nano and (cjt_set_due or gty_tur_now)
+-- The set's first cjt_min_n turrets are due without the income test, and under the builders' hold too, while energy
+-- does not stall (nano_due, task_places). Read from t1r_note's mark: the readers stand near the host's step limit
+-- (beats_queue).
+query cjt_min_due: bool = cjt_low(my_start(self))
+
+-- air: none while a metal glut waits for its aircraft plant, or the turrets take the metal first
+query nano_factory: own_unit =
+    argmax over F in {F in own(factory) : wanted(F)
+        and (ap_tur_at(F) or not tur_due and not ag_wait(my_start(self)))} of nano_rank(F)
+  with     wanted(F: own_unit) = F.done and not unit_is(F, construction_turret)
+             and not (prs_air_silent and ap_fac(F))  -- a silent aircraft plant gets no turret
+             and (ap_tur_at(F) or cjt_want_fac(F)
+                  or not cjt_t2(F) and nanos_at(F) + nanos_ordered < finished_factories * caretaker(F))
+           -- An aircraft plant's own turret is due (ap_tur_now), read from t1r_note's mark: the readers stand near the
+           -- host's step limit.
+           tur_due = ap_tur_on(my_start(self))
+           -- The dearest factory that wants a turret, the T2 land factories' shared set before any other factory's.
+           nano_rank(F: own_unit): metal = (type_of(F).cost * bar.cjt_first_k if cjt_want_fac(F); type_of(F).cost otherwise)
+
+-- While a factory wants a turret no later factory is built, whatever the income.
+define nano_wanted_any: bool = nano_factory != none
+
+-- The store carries the part of the start factory's energy that the income does not, start_energy_store times over.
+query f2_store_carries(C: own_unit): bool =
+    energy_stock(self) >= (start_energy_rate(C) - inc_e) * start_type(C).build_time / type_of(C).build_power
+                              / bar.one_s * bar.start_energy_store
+
+query next_factory_type(B: own_unit): unit_type =
+    argmax over T in choices : not t2c_wait(T) of fac_imp1(T) - T.cost / bar.factory_tie_metal
+  -- The factories a builder may choose at the switch: available, under the limit and no seaplane platform; those with an
+  -- importance (fimp1) and a production table, or, on a map closed to land fighters, the pick by map value.
+  with     choices: set(unit_type) =
+             {T in options(B) : class_of(T) = factory and (now() >= bar.fsince_armaap_s or not type_is(T, advanced_aircraft_plant_armaap))
+                                 and fac_count(T) < bar.factory_limit and not type_is(T, armada_seaplane_platform)
+                                and (not mg_closed and fac_imp1(T) > 0 and type_is(T, factories_before_gantry)
+                                     or mg_closed and mg_fac_switch(T) and not T.water)}
+           t2c_wait(T: unit_type) = not t2c_open and type_is(T, advanced_factory) and not T.water
+           t2c_open = t2c_centre = none or t2c_held or metal_stock(self) >= metal_cap(self) * bar.t2c_bank_share
+
+
+query gantry_mean_m: metal / s = metal_income_mean(self, bar.gantry_mean_n)
+
+-- The Gantry waits for gty_mex advanced extractors, unless the metal store is nearly full or the mean income is at
+-- gty_income_metal already. While it waits, the switch stays on it and builds no other factory by this way.
+query gty_short: bool =
+    metal_stock(self) < metal_cap(self) * bar.gty_full_share
+    and count({X in own_kind(advanced_metal_extractor) : X.done}) < bar.gty_mex
+    and gantry_mean_m * bar.one_s < bar.gty_income_metal
+query gty_held(T: unit_type): bool = type_is(T, experimental_gantry_armshltx) and gty_short
+
+-- gantry_by_income (economy_factory_build): an advanced land plant stands, no Gantry stands, is begun or is on order,
+-- the enemy does not press, and energy carries it. On order: a builder's current job is the Gantry, or one ordered to
+-- build it still has a build in its queue (a reclaim of the site or a step aside stands before the build).
+query gbi_due: bool =
+    map_large
+    and gantry_mean_m * bar.one_s >= bar.gty_income_metal
+    and (some G in cjt_t2facs : G.done)
+    and not (some F in own(factory) : gantry_fac(F))
+    and not (some V in own(constructor) + own(commander) :
+                (command_type(V) != none and type_is(command_type(V), experimental_gantry_armshltx))
+                or (gty_by(V) and queued_builds(V) > 0))
+    and not prs_on and not energy_stalling and ef_t2_ok
+
+-- Its builder: the idle advanced constructor nearest our start whose place was not ordered lately; none the airlift holds,
+-- none that cannot walk home or sits on a far rich spot.
+query gbi_b: own_unit =
+    argmin over B in {B in build_builders : option_of(B, experimental_gantry_armshltx) != none and bd_base_ok(B)
+                                            and not fac_taken(new_factory_place(option_of(B, experimental_gantry_armshltx)))
+                                            and not lft_takes(B) and mxu_home(B) and not gbi_far_rich(B)}
+      of dist(pos(B), my_start(self))
+query gbi_far_rich(B: own_unit): bool =
+    dist(pos(B), my_start(self)) > m_base_range and (some S in ric_rich : dist(pos(B), S) <= bar.spot_elmos)
+
+-- alab_by_income (economy_factory_build): the first advanced land plant stands, no advanced bot lab stands, is begun or
+-- on order, and the income carries it; once the Gantry stands whatever the income is and also while the enemy presses.
+query abi_due: bool =
+    map_large and not mg_closed
+    and (gantry_mean_m * bar.one_s >= bar.abi_income_metal and not prs_on or gantry_up)
+    and (some G in cjt_t2facs : G.done)
+    and not (some F in own(factory) : unit_is(F, armada_advanced_bot_lab))
+    and not factory_building and not energy_stalling and ef_t2_ok
+  with     gantry_up = some F in own(factory) : F.done and gantry_fac(F)
+-- Its builder: the idle one nearest our start, not farther than abi_walk_elmos, whose place was not ordered lately.
+query abi_b: own_unit =
+    argmin over B in {B in build_builders : option_of(B, armada_advanced_bot_lab) != none and bd_base_ok(B)
+                                            and dist(pos(B), my_start(self)) <= bar.abi_walk_elmos
+                                            and not fac_taken(new_factory_place(option_of(B, armada_advanced_bot_lab)))}
+      of dist(pos(B), my_start(self))
+
+-- Half the factory's footprint (bar.fx_size_<definition>, else fx_size_default: the host reads the same table).
+query door_half(F: own_unit): elmos = type_param(type_of(F), fx_size) * bar.one_elmos * bar.half
+-- A point in front of the factory's exit: the lane and the yard lie on the line to it.
+query door_face_pt(F: own_unit): point =
+    toward(pos(F), map_centre, bar.door_face_elmos) if dist(pos(F), map_centre) >= bar.door_face_elmos;
+    toward(pos(F), far_side, bar.door_face_elmos) otherwise
+query door_along(F: own_unit, P: point): elmos = m_seg_foot(P, pos(F), door_face_pt(F))
+query door_across(F: own_unit, P: point): elmos = m_seg_dist(P, pos(F), door_face_pt(F))
+
+query door_yard(U: own_unit): own_unit =
+    argmin over F in {F in own(factory) : F.done and not unit_is(F, construction_turret)
+                                          and unit_within(F, pos(U), bar.door_yard_elmos)}
+      of dist(pos(F), pos(U))
+query door_out(U: own_unit): bool =
+    (command_at(U) = none and not U.idle)
+    or (command_at(U) != none and dist(pos(U), command_at(U)) > bar.door_yard_elmos)
+query door_work(U: own_unit): bool =
+    (current_command(U) = task_build or current_command(U) = task_repair or current_command(U) = task_reclaim
+     or current_command(U) = task_guard or current_command(U) = task_fight or current_command(U) = task_attack)
+    and cmf_work_near(U)  -- a far order is no work in the yard
+    -- A build not begun whose place is out of the builder's build range is no work either
+    and not (sx_unbegun(U) and not in_build_range(U, command_at(U)))
+query door_spell_ok(U: own_unit, F: own_unit): bool =
+    not door_work(U) and not bh_helps(U)
+    and noted(U, door_spot) != none and dist(pos(U), noted(U, door_spot)) <= bar.door_move_elmos
+
+-- The factory types our builders can build.
+query mg_fac_types: set(unit_type) = {F in buildable_types() : class_of(F) = factory and count(type_options(F)) > 0}
+
+-- The picks: the first factory has the highest value, the next the highest of those we lack, a later one also needs
+-- fighters that reach. Read their marks (mg_fac_note), not the picks: these are dear.
+query mg_t1_fac(F: unit_type): bool = not type_is(F, advanced_factory) and not type_is(F, experimental_factory)
+
+-- where a factory goes
+define factory_place: point = toward(my_start(self), far_side, bar.factory_elmos)
+define factories: 1 = count(own(factory)) + ordered(factory)
+query finished_factories: 1 = count({F in own(factory) : F.done})
+
+define t2_factories: 1 = count({F in own(factory) : unit_is(F, advanced_factory)})

@@ -1,0 +1,195 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- builder > air_jobs: the towers of the rich spots. An Overwatch on the two islands, a Nettle at every other rich
+-- extractor and geothermal plant. Who has built a rich extractor or a vent's plant builds its tower next; a low spot's
+-- Nettle a Construction Vehicle builds from below.
+
+-- ---- the class of each rich spot, noted once ------------------------------------------------------------------------
+-- rs_isl: only a Beaver comes right up (an island); rs_low: a Construction Vehicle comes near enough to build beside it;
+-- rs_cor: a Beaver finds dry ground for a tower from where it comes (the corners' beaches); else high: only aircraft.
+-- rs_classed: the classes are noted (keyed by our start)
+rule rs_class "each rich spot is noted once as an island, a low middle spot, a corner or one only aircraft reach"
+  when     count(ric_rich) > 0 and not rs_classed(my_start(self)) and ground_height(my_start(self)) != none
+  do       mark rs_isl(S) for bar.forever_s for S in ric_rich if isl(S);
+           mark rs_low(S) for bar.forever_s for S in ric_rich if not isl(S) and low(S);
+           mark rs_cor(S) for bar.forever_s for S in ric_rich if not isl(S) and not low(S) and cor(S);
+           mark rs_classed(my_start(self)) for bar.forever_s
+  priority P0
+  with     isl(S: point) = isl_beaver_reaches(S) and not isl_ground_reaches(S)
+           low(S: point) = reachable_near(kind_type(armada_construction_vehicle), my_start(self), S, bar.ric_cv_near_elmos)
+           cor(S: point) = rs_qb(S) != none and build_place(rs_rl_t, rs_qb(S), bar.ric_reach_bv_elmos) != none
+
+-- The nearest ground a Construction Vehicle and a Beaver come to from our start.
+query rs_qc(S: point): point = area_point(kind_type(armada_construction_vehicle), my_start(self), S, bar.ric_cv_near_elmos)
+query rs_qb(S: point): point = area_point(kind_type(beaver), my_start(self), S, bar.ric_cor_elmos)
+define rs_rl_t: unit_type = kind_type(param_kind(bar.ric_rl_kind))
+define rs_hlt_t: unit_type = kind_type(param_kind(bar.ric_hlt_kind))
+
+-- The tower's place: the island's Overwatch beside the extractor; a low spot's Nettle where the vehicle builds it from
+-- below; a corner's on the beach; else beside the spot or the vent, on our side.
+query rs_place(S: point): point =
+    build_place(rs_hlt_t, toward(S, my_start(self), bar.ric_tower_elmos), bar.ric_place_elmos) if rs_isl(S);
+    build_place(rs_rl_t, toward(rs_qc(S), S, bar.ric_reach_cv_elmos - bar.ric_place_elmos), bar.ric_place_elmos)
+        if rs_low(S) and rs_qc(S) != none;
+    build_place(rs_rl_t, rs_qb(S), bar.ric_reach_bv_elmos) if rs_cor(S) and rs_qb(S) != none;
+    build_place(rs_rl_t, toward(S, my_start(self), bar.ric_vent_elmos), bar.ric_place_elmos) if not (S in ric_rich);
+    build_place(rs_rl_t, toward(S, my_start(self), bar.ric_tower_elmos), bar.ric_place_elmos) otherwise
+
+-- ---- what a spot still needs ------------------------------------------------------------------------------------------
+query rs_towers(S: point): set(own_unit) =
+    {D in own(defence) : dist(pos(D), S) <= bar.ric_has_elmos
+                         and (unit_is(D, param_kind(bar.ric_hlt_kind)) or not rs_isl(S) and unit_is(D, param_kind(bar.ric_rl_kind)))}
+query rs_built(S: point): bool = some D in rs_towers(S) : D.done
+query rs_frame(S: point): own_unit = argmin over D in {D in rs_towers(S) : not D.done} of dist(pos(D), S)
+-- An enemy building stands there: no builder of ours goes.
+query rs_held(S: point): bool tier remembered =
+    some E in enemies_near(S, bar.ric_held_elmos) : enemy_type(E) != none and enemy_type(E).speed = 0
+-- Also none where the game just refused its tower: its worker is free for other work until bf_refused ends.
+query rs_open(S: point): bool tier remembered = not rs_built(S) and not rs_held(S)
+    and (rs_frame(S) != none or bf_ok(rs_place(S)))
+
+-- ---- the workers ------------------------------------------------------------------------------------------------------
+-- rs_job: the builder is on a site's tower (renewed while work is left); its spot is noted on it (rs_at).
+query rs_workers: set(own_unit) = {B in own(constructor) : B.done and rs_job(B)}
+-- The builders' safety stays above (builder_safety): none that retreats, is held back or steps back is taken or ordered.
+-- One that cannot leave where it stands (alo_stuck) takes only a tower it can reach from there.
+query rs_fit(B: own_unit): bool = not retreating(B) and not flc_held(B) and not sf_b_left(B) and not rp_booked(B)
+    and (not alo_stuck(B) or rs_at_of(B) = none or alo_can(B, rs_place(rs_at_of(B))))
+query rs_can(B: own_unit, S: point): bool = not alo_stuck(B) or alo_can(B, rs_place(S))
+query rs_at_of(B: own_unit): point = noted(B, rs_at)
+query rs_crew_n(S: point): 1 = count({B in rs_workers : rs_at_of(B) != none and dist(rs_at_of(B), S) <= bar.spot_elmos})
+query rs_mex_busy(B: own_unit): bool =
+    current_command(B) = task_build and command_type(B) != none and class_of(command_type(B)) = extractor
+-- With a full purse the vehicles near its plant stay for the plant's turrets.
+query rs_cvs: set(own_unit) =
+    {B in own(constructor) : B.done and unit_is(B, armada_construction_vehicle) and not lft_held(B)
+                             and not (ag_rich and ag_tur_near(B))}
+query rs_air_free: set(own_unit) = {B in aca_units : not rs_job(B) and ap_late_t(B) = none and rs_fit(B)}
+
+-- The nearest of the free ones that is not building an extractor, else the nearest.
+query rs_pick(C: set(own_unit), S: point): own_unit =
+    (argmin over B in calm of dist(pos(B), S))
+    else (argmin over B in spare of dist(pos(B), S))
+  with     spare: set(own_unit) = {B in C : not rs_job(B) and rs_fit(B) and rs_can(B, S)}
+           calm: set(own_unit) = {B in spare : not rs_mex_busy(B)}
+
+-- The vehicle for the low middle spots, once one of them is taken.
+query rs_low_open: set(point) tier remembered = {S in ric_rich : rs_low(S) and rs_open(S) and not their_far(S)}
+define their_far(S: point): bool = mg_estart != none and dist(S, mg_estart) <= bar.aj_foe_elmos
+query rs_cv_job: point tier remembered = argmin over S in {S in rs_low_open : own_mex_at(S)} of dist(S, my_start(self))
+query rs_cv_busy: bool = some B in rs_cvs : rs_job(B)
+
+rule rs_cv_take "when a low middle spot is taken, the nearest Construction Vehicle not building an extractor finishes its work and sets a Nettle there"
+  when     rs_classed(my_start(self)) and not rs_cv_busy and rs_cv_job != none and rs_pick(rs_cvs, rs_cv_job) != none
+  claims   unit({rs_pick(rs_cvs, rs_cv_job)}, as: own_rsite, hold: bar.air_hold_s)
+  do       micro_note(unit: B, as: rs_at, at: rs_cv_job) for B in {rs_pick(rs_cvs, rs_cv_job)};
+           mark rs_job(B) for bar.ric_job_s for B in {rs_pick(rs_cvs, rs_cv_job)};
+           mark rs_ord(B) for bar.ric_ord_s for B in {rs_pick(rs_cvs, rs_cv_job)};
+           build(unit: B, type: rs_rl_t, at: rs_place(rs_cv_job)) for B in {rs_pick(rs_cvs, rs_cv_job)} if B.idle;
+           build(unit: B, type: rs_rl_t, at: rs_place(rs_cv_job), queue: 1) for B in {rs_pick(rs_cvs, rs_cv_job)} if not B.idle
+  priority P0
+
+-- An aircraft kp_owed_take takes in this think: aca_go leaves it.
+query rs_takes(B: own_unit): bool tier remembered =
+    rs_classed(my_start(self)) and kp_owed_spot != none and kp_owed_pick = B
+
+-- ---- the work ---------------------------------------------------------------------------------------------------------
+-- The vehicle that has its low spot done goes on to the other.
+rule rs_cv_next "the vehicle with one low spot done goes on to the next"
+  when     count({B in rs_cvs : rs_job(B) and B.idle and next(B)}) > 0 and count(rs_low_open) > 0
+  do       micro_note(unit: B, as: rs_at, at: rs_low_next(B)) for B in rs_cvs if rs_job(B) and B.idle and next(B) and rs_low_next(B) != none
+  priority P0
+  with     next(B: own_unit) = rs_at_of(B) != none and not rs_open(rs_at_of(B))
+query rs_low_next(B: own_unit): point tier remembered = argmin over S in {S in rs_low_open : rs_can(B, S)} of dist(pos(B), S)
+
+-- ---- who built it builds its tower next -------------------------------------------------------------------------
+-- kp_at: the spot or vent noted on a builder while it builds there: a rich extractor, or a vent's plant by an aircraft.
+-- A lifted builder is left out: the lift builds the island's Overwatch and the vents' Nettles itself.
+query kp_builds(B: own_unit): bool =
+    B.done and not lft_held(B) and current_command(B) = task_build and command_type(B) != none and command_at(B) != none
+    and (class_of(command_type(B)) = extractor and (some S in ric_rich : dist(command_at(B), S) <= bar.spot_elmos)
+         or command_type(B).geo and type_of(B).air)
+
+rule kp_note "a builder on a rich extractor or a vent's plant is noted with its spot"
+  when     count({B in own(constructor) : kp_builds(B)}) > 0
+  do       micro_note(unit: B, as: kp_at, at: command_at(B)) for B in own(constructor) if kp_builds(B)
+  priority P0
+
+query kp_spot(B: own_unit): point = noted(B, kp_at)
+query kp_stands(S: point): bool =
+    rbs_mex_done(S) or some G in own(energy_maker) : G.done and type_of(G).geo and dist(pos(G), S) <= bar.spot_elmos
+-- kp_done: the spot's builder was sent to its tower (once a match). A low spot is the vehicle's (rs_cv_take).
+query kp_ready: set(own_unit) =
+    {B in own(constructor) : B.done and kp_spot(B) != none and not kp_done(kp_spot(B)) and not rs_job(B) and rs_fit(B)
+                             and not lft_held(B) and ap_late_t(B) = none and not rs_low(kp_spot(B))
+                             and kp_stands(kp_spot(B)) and rs_open(kp_spot(B)) and rs_place(kp_spot(B)) != none
+                             and not (type_of(B).air and aca_due and kp_rich(kp_spot(B)) != none)  -- the far spot goes first
+                             and (kp_rich(kp_spot(B)) = none or not kp_owed(kp_rich(kp_spot(B))))}
+-- The rich spot a builder's noted build stands on (the order may lie a few elmos off it).
+query kp_rich(P: point): point = argmin over S in {S in ric_rich : dist(S, P) <= bar.spot_elmos} of dist(S, P)
+
+-- The aircraft that leave for the far spot before the tower here is built. A low spot's Nettle is the vehicle's then
+-- (rs_cv_take); one only aircraft reach is noted as owed, and the next free aircraft builds it.
+query kp_leaving: set(own_unit) =
+    {B in own(constructor) : B.done and type_of(B).air and kp_spot(B) != none and kp_rich(kp_spot(B)) != none
+                             and not rs_low(kp_rich(kp_spot(B))) and not kp_done(kp_spot(B)) and kp_stands(kp_spot(B))
+                             and rs_open(kp_spot(B)) and aca_due}
+
+rule kp_owe "the tower an aircraft leaves for the far rear spot is noted as owed"
+  when     count(kp_leaving) > 0
+  do       mark kp_owed(kp_rich(kp_spot(B))) for bar.forever_s for B in kp_leaving
+  priority P0
+
+query kp_owed_spot: point tier remembered =
+    argmin over S in {S in ric_rich : kp_owed(S) and not kp_done(S) and kp_stands(S) and rs_open(S) and rs_crew_n(S) = 0}
+      of dist(S, my_start(self))
+query kp_owed_pick: own_unit tier remembered =
+    argmin over B in {B in rs_air_free : B.idle and not aca_due and not aca_at_rear(pos(B))
+                                         and air_safe(pos(B), kp_owed_spot)}
+      of dist(pos(B), kp_owed_spot)
+
+rule kp_owed_take "an owed tower is built by the next free Construction Aircraft"
+  when     rs_classed(my_start(self)) and kp_owed_spot != none and kp_owed_pick != none
+  claims   unit({kp_owed_pick}, as: own_rsite, hold: bar.air_hold_s)
+  do       micro_note(unit: B, as: rs_at, at: kp_owed_spot) for B in {kp_owed_pick};
+           mark rs_job(B) for bar.ric_job_s for B in {kp_owed_pick};
+           mark kp_done(kp_owed_spot) for bar.forever_s
+  priority P0
+
+rule kp_next "the builder of a rich extractor or of a vent's plant builds its tower next"
+  when     rs_classed(my_start(self)) and count(kp_ready) > 0
+  claims   unit(kp_ready, as: own_rsite, hold: bar.air_hold_s)
+  do       micro_note(unit: B, as: rs_at, at: kp_spot(B)) for B in kp_ready;
+           mark rs_job(B) for bar.ric_job_s for B in kp_ready;
+           mark kp_done(kp_spot(B)) for bar.forever_s for B in kp_ready
+  priority P0
+
+-- A builder on a job orders its next step when it stands idle: the tower (or helps its frame). The island's crew builds
+-- the extractor first.
+rule rs_work "a builder on a site's job builds its next piece: the tower"
+  when     count(rs_workers) > 0
+  claims   unit({B in rs_workers : rs_fit(B)}, as: own_rsite, hold: bar.air_hold_s)
+  do       -- the job lasts while work is left or it still builds at the spot, so a vehicle goes on to the other low spot
+           mark rs_job(B) for bar.ric_job_s for B in rs_workers
+             if rs_at_of(B) != none and (rs_open(rs_at_of(B))
+                or not B.idle and command_at(B) != none and dist(command_at(B), rs_at_of(B)) <= bar.ric_has_elmos);
+           assist(unit: B, target: rs_frame(rs_at_of(B))) for B in rs_workers
+             if tower_due(B) and rs_frame(rs_at_of(B)) != none and command_unit(B) != rs_frame(rs_at_of(B))
+                and (B.idle or command_at(B) = none or dist(command_at(B), pos(rs_frame(rs_at_of(B)))) > bar.spot_elmos);
+           build(unit: B, type: (rs_hlt_t if rs_isl(rs_at_of(B)); rs_rl_t otherwise), at: rs_place(rs_at_of(B)))
+             for B in rs_workers
+             if tower_due(B) and rs_frame(rs_at_of(B)) = none and order_due(B, rs_place(rs_at_of(B)));
+           build(unit: B, type: option_of(B, metal_extractor), at: rs_at_of(B)) for B in rs_workers
+             if mex_due(B) and order_due(B, rs_at_of(B));
+           mark rs_ord(B) for bar.ric_ord_s for B in rs_workers
+             if tower_due(B) and rs_frame(rs_at_of(B)) = none and order_due(B, rs_place(rs_at_of(B)))
+                or mex_due(B) and order_due(B, rs_at_of(B))
+  priority P0
+  with     mex_due(B: own_unit) = rs_at_of(B) != none and rs_isl(rs_at_of(B)) and type_of(B).air and rs_fit(B)
+             and not rbs_mex_done(rs_at_of(B)) and not ad_at(rs_at_of(B))
+           tower_due(B: own_unit) = rs_at_of(B) != none and not mex_due(B) and rs_open(rs_at_of(B)) and rs_fit(B)
+             and (B.idle or type_of(B).air and not rs_ord(B))
+             and (not (type_of(B).air) or not ad_at(rs_at_of(B)))
+
+           -- One order: an idle builder's, or an aircraft's whose order is another; not again while the last is fresh.
+           order_due(B: own_unit, P: point) = not rs_ord(B)
+             and (B.idle or type_of(B).air and (command_at(B) = none or dist(command_at(B), P) > bar.spot_elmos))

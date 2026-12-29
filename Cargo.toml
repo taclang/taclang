@@ -1,0 +1,33 @@
+[package]
+name = "taclang"
+version = "0.1.0"
+edition = "2021"
+# The library's floor: Option::is_none_or (1.82). The tests and examples need 1.85 for the toml dev-dependency.
+rust-version = "1.82"
+description = "Taclang, a language for the strategy and tactics of game-playing agents: parser, static checker and a compiler to deterministic fixed-point closures"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/taclang/taclang"
+readme = "README.md"
+keywords = ["dsl", "game-ai", "language", "tactics", "interpreter"]
+categories = ["compilers", "game-development", "parser-implementations"]
+exclude = [".github/"]
+publish = false
+
+[lib]
+name = "taclang"
+path = "src/lib.rs"
+# The doc comments' code blocks are Taclang or prose, not Rust.
+doctest = false
+
+[dependencies]
+serde_json = "1"
+
+[features]
+# A counting allocator and the compile's marks (src/memprof.rs): memory profiles only, never in a release build.
+memprof = []
+# A time profile by name (src/prof.rs): forms, text queries, binding queries, phases; never in a release build.
+prof = []
+
+[dev-dependencies]
+# The tests' and the examples' parameter files.
+toml = "1.1.6"

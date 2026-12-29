@@ -1,0 +1,42 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > join_fight, one a unit of ours under fire from enemy mobiles with no tower over it: the nearest idle
+-- fighters join its fight until they outweigh the enemy there; the surplus is given back. With members the task
+-- outlives the last hit by a while.
+
+tactic join_fight(V: own_unit) "the joiners of a unit of ours under fire from enemy mobiles: the nearest idle fighters that outweigh the enemy there"
+  grouped
+  priority P1
+  score    bar.jf_task_score
+  yields   never to intruder  -- a joiner stays with the fight it joined; the small answer counts it there
+  wants    main_group: until outweighs(grp_metal(main_group), enemy_force_near(pos(V), bar.jf_guard_elmos, seen), bar.jf_beat, 0) of own_unit as: own_jf
+  give by  dist(pos(U), pos(V)) if jfit(U)
+  trims
+  leaves   when not jf_jfit_kept(U, V)
+  continue while V in join_fight_keys(self)
+                 or V in own(combat) and hit_s(V) < bar.jf_hit_s + bar.jf_hold_s and count(task_units(task_of(join_fight, V))) > 0
+  -- A new member is idle, or on a small intruder's answer, whose own policy says when it gives one up.
+  with     jfit(U: own_unit) = jf_jfit_kept(U, V) and (U.idle or owned_by(U, own_spl) or key_of(task_of_unit(U), join_fight) = V)
+             and (fnt_lets(U, pos(V)) or dist(pos(V), my_start(self)) <= m_base_range or key_of(task_of_unit(U), join_fight) = V)  -- nobody turns round for it, except at home
+
+-- The joiners go fighting to the place of the unit under fire.
+rule jf_join "the joiners go to the fight of the unit under fire"
+  when     count(task_units(my_task())) > 0
+  do       fight_to(unit: U, to: to(U)) for U in task_units(my_task()) if m_due(U, to(U))
+  priority P1
+  -- One in the water is joined from the joiner's own range: a Pawn does not wade out to a ship.
+  with     to(U: own_unit): point = (toward(pos(V), pos(U), type_of(U).ground_range) if wet_at(pos(V)); pos(V) otherwise)
+
+query jf_victim: own_unit = argmin over V in {V in own(combat) : victim_ok(V)} of hit_s(V)
+  with     victim_ok(V: own_unit) = (hit_s(V) < bar.jf_hit_s and V.done and not type_of(V).air) and jf_strong(V)
+           -- Worth joining: enemies in view near the unit, no tower over it, and ours near outweigh them. Costly:
+           -- victim_ok reads it only for a unit hit lately.
+           jf_strong(V: own_unit) tier remembered = enemy_force_near(pos(V), bar.jf_guard_elmos, seen) > 0 and jf_open(pos(V))
+             and force_near(pos(V), bar.jf_reach_elmos) >= bar.jf_beat * enemy_force_near(pos(V), bar.jf_guard_elmos, seen)
+           -- No enemy tower covers the place.
+           jf_open(P: point) tier remembered = count({D in enemies_near(P, bar.jf_tower_look_elmos) :
+                      static_reach(D) and in_reach(P, D, bar.jf_tower_pad_elmos)}) = 0
+query join_fight_keys(Pl: player): set(own_unit) = {V in {jf_victim} : V != none}
+query jf_jfit_kept(U: own_unit, V: own_unit): bool =
+    task_fighter(U) and ground_fighter(U) and not fs_class(U) and hp_share(U) >= bar.op_hunt_min_hp
+    and U != V and unit_within(U, pos(V), bar.jf_reach_elmos)
+    and (not wet_at(pos(V)) or any_fit_at(U, pos(V)))  -- a unit in the water is joined only by those that can get it into their range

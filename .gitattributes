@@ -1,0 +1,4 @@
+# Text files are stored and checked out with LF line endings on every platform.
+* text=auto eol=lf
+# A batch file needs Windows line endings; git leaves it as it is.
+*.cmd -text

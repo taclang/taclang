@@ -1,0 +1,4 @@
+# The language tests' own parameters for user-defined queries (lang.tacl; src/tests_queries.rs).
+[toy]
+bar_credits = 30
+fuel = 25

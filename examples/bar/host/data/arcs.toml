@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Made from the unit definitions of Beyond All Reason (GPL-2.0-or-later)
+# Guns with two arcs, built into the host: a low and a high arc of one gun, which do not fire at the same time. Each
+# value is the damage a second of one arc. A definition's `dps` above it is read as this value; one at or below it
+# stands as sent.
+
+[dps]
+armvang = 162.5
+armguard = 103.45
+armamb = 194.45
+corpun = 110.5
+cortoast = 200

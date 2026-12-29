@@ -1,0 +1,95 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > air_cover, one a mobile anti-air unit: behind its screen, a step toward the aircraft, home when the
+-- screen dwindles. military > air_defence: the task for the other anti-air units.
+
+-- Each mobile anti-air unit is its own task's only member: only aal_task, a higher priority or a rescue moves it. Keyed by
+-- the unit, not by what it covers (a squad, a point or nothing), so a change of cover does not hand it over.
+tactic air_cover(W: own_unit) "one mobile anti-air unit: behind its screen, a step toward aircraft, beside a struck group, home first when the screen dwindles"
+  grouped
+  priority P2
+  wants    watch_post: 1 own_unit as: own_aa
+  give by  0 if U = W
+  continue while W in air_keys(self)
+
+-- Mobile anti-air stands behind the army, steps toward aircraft that come near, escorts a cluster they struck, and goes
+-- home when the units before it fall.
+rule aal_task "mobile anti-air covers the army from behind and escorts places struck from the air"
+  -- To withdraw or to step toward aircraft it moves: it fires in reach and does not chase.
+  do       move_to(unit: U, to: aal_goal(U)) for U in mine
+             if (aal_back(U) or aal_falls(U) or dotted(U)) and due_by(U, aal_goal(U), bar.aal_arrive_elmos, bar.aal_reorder_elmos);
+           fight_to(unit: U, to: aal_goal(U)) for U in mine
+             if not (aal_back(U) or aal_falls(U) or dotted(U)) and due_by(U, aal_goal(U), bar.aal_arrive_elmos, bar.aal_reorder_elmos)
+  tier     remembered
+  priority P2
+  -- Where a mobile anti-air unit goes, the first that applies: home when its screen falls, the struck cluster it escorts,
+  -- toward aircraft near, behind its screen squad, behind the armed units round it, home.
+  with     aal_goal(U: own_unit): point tier remembered = (rpt_home(U) if aal_back(U) or aal_falls(U);
+              aal_side(toward(aal_esc_c, pos(U), bar.aal_esc_ring_elmos), aal_esc_c, U) if aal_escs(U);
+              dot(U) if aal_flyer(U) != none and dot(U) != none;
+              aal_side(toward(aal_scr_c(U), my_start(self), bar.aal_back_elmos), aal_scr_c(U), U) if aal_scr(U) != none;
+              aal_side(toward(cover_c(U), my_start(self), bar.aal_back_elmos), cover_c(U), U) if cover_c(U) != none;
+              rpt_home(U) otherwise)
+           mine: set(own_unit) = {U in aal_units : U = W}
+           dotted(U: own_unit) = not aal_back(U) and not aal_falls(U) and not aal_escs(U) and aal_flyer(U) != none
+           aal_side(P: point, C: point, U: own_unit): point =
+             (aside(P, C, abs(slot(U, P, C)) * bar.aal_gap_elmos, slot(U, P, C)) if P != none and C != none and dist(P, C) > 0;
+              P otherwise)
+           dot(U: own_unit): point tier remembered = (aside(aal_dot0(U), aal_dorg(U), abs(dslot(U)) * bar.aal_gap_elmos, dslot(U))
+                  if aal_dot0(U) != none and dist(aal_dot0(U), aal_dorg(U)) > 0;
+              aal_dot0(U) otherwise)
+           cover_c(U: own_unit): point = (median_of(aal_cover_set(U)) if aal_cover_n(U) >= bar.aal_min_n)
+           -- The place beside P, side by side with its mates. Rank them across the line from C to P, not by distance: that swaps
+           -- places.
+           slot(U: own_unit, P: point, C: point): 1 =
+             count({V in aal_mates(U) : across(pos(V), C, P) < across(pos(U), C, P)}) - (count(aal_mates(U)) - 1) * bar.half
+           -- Ranked by the places last ordered, not by where the units are: each keeps its side while it walks.
+           dslot(U: own_unit): 1 tier remembered =
+             count({V in aal_mates(U) : across(ce_spot(V), aal_dorg(U), aal_dot0(U)) < across(ce_spot(U), aal_dorg(U), aal_dot0(U))})
+             - (count(aal_mates(U)) - 1) * bar.half
+
+-- The anti-air units outside aal_units, which no air_cover holds, follow the AA task (m_aa_task).
+tactic air_defence "the anti-air units the mobile cover does not take"
+  runs     m_aa_task
+
+-- The AA task: an anti-air unit goes at the nearest enemy aircraft in reach, over water as far as the shore; with none it
+-- stays with the army.
+rule m_aa_task "an anti-air unit goes for the nearest aircraft, else stays with the army"
+  do       fight_to(unit: U, to: rch_pt(U, enemy_pos(air_near(U)))) for U in aas
+             if air_near(U) != none and m_due(U, rch_pt(U, enemy_pos(air_near(U))));
+           move_to(unit: U, to: rch_pt(U, m_army_point)) for U in aas
+             if air_near(U) = none and m_merge_due(U, rch_pt(U, m_army_point))
+  tier     remembered
+  priority P3
+  with     air_near(U: own_unit): enemy tier remembered =
+             argmin over E in {E in enemies_near(pos(U), bar.mil_aa_reach_elmos) : m_air(E)}
+               of dist(enemy_pos(E), pos(U))
+           -- The other anti-air units. Keep the types of aal_task out of this set: two rules would order them in turn.
+           aas: set(own_unit) =
+             {U in own(combat) : U.done and m_aa(U) and not mg_ship(type_of(U)) and not aal_mob(type_of(U))}
+
+-- The units it stands side by side with: the other escorts, or those behind the same screen.
+query aal_mates(U: own_unit): set(own_unit) =
+    {V in aal_units : aal_escs(V)} if aal_escs(U);
+    {V in aal_units : not aal_escs(V) and aal_scr(V) = none and unit_within(V, pos(U), bar.aal_cover_elmos)}
+        if aal_scr(U) = none;
+    {V in aal_units : not aal_escs(V) and aal_scr(V) = aal_scr(U)} otherwise
+
+-- With aircraft near, the anti-air steps from its screen toward them, only until they are in range (aal_dot0), and
+-- spreads side by side (dot).
+query aal_flyer(U: own_unit): enemy tier remembered =
+    aal_air(U) else aal_held_air(U)
+query aal_dot0(U: own_unit): point tier remembered =
+    toward(aal_scr_c(U), enemy_pos(aal_flyer(U)),
+           min(max(dist(aal_scr_c(U), enemy_pos(aal_flyer(U))) - (type_of(U).range - bar.aal_margin_elmos), 0), bar.aal_step_elmos))
+        if aal_flyer(U) != none and aal_scr(U) != none;
+    -- no screen squad: its range from the aircraft, on the side toward our start
+    toward(enemy_pos(aal_flyer(U)), my_start(self), type_of(U).range - bar.aal_margin_elmos)
+        if aal_flyer(U) != none
+
+-- The line the spread places lie across starts here: at the units' own middle while they walk, so that they walk side by
+-- side, and at the aircraft once they stand. Rank (dslot) and place (dot) must read the same line, or units cross.
+query aal_dorg(U: own_unit): point tier remembered =
+    median_of(aal_mates(U)) if aal_dot0(U) != none and dist(median_of(aal_mates(U)), aal_dot0(U)) > bar.aal_walk_elmos;
+    enemy_pos(aal_flyer(U)) otherwise
+
+query air_keys(Pl: player): set(own_unit) = aal_units

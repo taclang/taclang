@@ -1,0 +1,802 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- Made from the unit definitions of Beyond All Reason (GPL-2.0-or-later)
+--
+-- The BAR binding's kinds by name: generated together with data/kinds.toml, part of the built-in binding beside
+-- bar.tacl. Do not edit by hand.
+--
+-- A kind named in a text is a value: a unit kind is that unit's type once the bridge has sent its definition
+-- (`type_of(U) = stout`, `stout in options(F)`), any kind is read by the kind queries of bar.tacl (`own_kind(stout)`,
+-- `enemy_is(E, pawn, seen)`, `type_is(T, raider)`, `option_of(F, micro_able)`).
+
+binding bar {
+  -- The counter table's roles (data/counters.toml): a type is of a role when the loaded table gives it that role.
+  kind        aa: asset;
+  kind        air_scout: asset;
+  kind        air_torpedo: asset;
+  kind        anti_heavy: asset;
+  kind        artillery: asset;
+  kind        assault: asset;
+  kind        battle_sub: asset;
+  kind        bomb: asset;
+  kind        bomber: asset;
+  kind        fighter: asset;
+  kind        gunship: asset;
+  kind        heavy_assault: asset;
+  kind        raider: asset;
+  kind        riot: asset;
+  kind        scout_unit: asset;  -- the role scout
+  kind        ship_aa: asset;
+  kind        ship_artillery: asset;
+  kind        ship_cruiser: asset;
+  kind        ship_destroyer: asset;
+  kind        ship_frigate: asset;
+  kind        ship_heavy: asset;
+  kind        ship_patrol: asset;
+  kind        ship_raider: asset;
+  kind        skirmisher: asset;
+  kind        sub_hunter: asset;
+  kind        submarine: asset;
+  kind        support: asset;
+  kind        tower_aa: asset;
+  kind        tower_artillery: asset;
+  kind        tower_heavy: asset;
+  kind        tower_light: asset;
+  kind        tower_naval: asset;
+  kind        tower_naval_aa: asset;
+  kind        tower_torpedo: asset;
+  -- Capabilities, from the unit definitions (data/kinds.toml [capabilities]).
+  kind        armada: asset;  -- an Armada unit
+  kind        cortex: asset;  -- a Cortex unit
+  kind        legion: asset;  -- a Legion unit
+  kind        tier1: asset;  -- of tech level 1 (also 1.5: hovercraft, amphibious and seaplane plants)
+  kind        tier2: asset;  -- of tech level 2 (advanced)
+  kind        tier3: asset;  -- of tech level 3 (experimental)
+  kind        air_unit: asset;  -- it flies
+  kind        fighter_air: asset;  -- it flies, and every weapon of it hits aircraft only
+  kind        bomber_air: asset;  -- it flies and drops bombs or torpedoes
+  kind        anti_air: asset;  -- it has a weapon that hits aircraft only (anti-air units and towers, fighters, the Whistler's and Jaguar's light anti-air)
+  kind        radar_unit: asset;  -- a radar of at least 2000 elmos (radar towers, radar bots and vehicles, radar planes, carriers)
+  kind        jammer_unit: asset;  -- a radar jammer
+  kind        sonar_unit: asset;  -- a sonar
+  kind        repair_unit: asset;  -- it repairs others: commanders, constructors, construction turrets, Lazarus and its kin (factories left out)
+  kind        resurrect_unit: asset;  -- it resurrects wrecks (Lazarus, Graverobber, Grim Reaper, Death Cavalry)
+  kind        cloak_unit: asset;  -- it can cloak
+  kind        transport_unit: asset;  -- it carries units
+  kind        advanced_factory: asset;  -- a factory of tech level 2
+  kind        experimental_factory: asset;  -- a factory of tech level 3
+  kind        micro_able: asset;  -- a land unit that gains much from control (kiting, focus fire, pulling back): a score of at least 55 in the micro ranking
+  -- Derived kinds (data/kinds.toml [derived]).
+  kind        armed_mobile: asset;  -- an armed unit that moves: its dps and its speed above 0, as the bridge reports them (the texts' `type_of(U).dps > 0 and type_of(U).speed > 0`)
+  kind        long_range: asset;  -- a ground range of at least 940 elmos, as the bridge reports it
+  kind        quick_turning: asset;  -- it turns half round in 5 s or less (the unit files' turnRate; buildings never)
+  -- Groups: one name, several definitions (the factions' Vehicle Plant, ...).
+  kind        advanced_aircraft_plant: asset;  -- armaap, armhaapuw, coraap, corhaapuw, legaap
+  kind        advanced_bot_lab: asset;  -- armalab, coralab, legalab
+  kind        advanced_construction_aircraft: asset;  -- armaca, coraca, legaca
+  kind        advanced_construction_bot: asset;  -- armack, corack, legack
+  kind        advanced_construction_sub: asset;  -- armacsub, coracsub
+  kind        advanced_construction_turret: asset;  -- armnanotc2plat, armnanotct2, cornanotc2plat, cornanotct2, legnanotct2, legnanotct2plat
+  kind        advanced_construction_vehicle: asset;  -- armacv, coracv, legacv
+  kind        advanced_energy_converter: asset;  -- armmmkr, cormmkr, legadveconv
+  kind        advanced_fusion_reactor: asset;  -- armafus, corafus, legafus
+  kind        advanced_geothermal_powerplant: asset;  -- armageo, armuwageo, corageo, coruwageo, legageo
+  kind        advanced_metal_extractor: asset;  -- armmoho, cormoho, legmoho
+  kind        advanced_metal_fortifier: asset;  -- legmohocon, legmohoconct, legmohoconin
+  kind        advanced_radar_tower: asset;  -- armarad, corarad, legarad
+  kind        advanced_shipyard: asset;  -- armasy, corasy, legadvshipyard
+  kind        advanced_solar_collector: asset;  -- armadvsol, coradvsol, legadvsol
+  kind        advanced_sonar_station: asset;  -- armason, corason
+  kind        advanced_vehicle_plant: asset;  -- armavp, coravp, legavp
+  kind        aircraft_plant: asset;  -- armap, corap
+  kind        amphibious_complex: asset;  -- armamsub, coramsub, legamphlab
+  kind        attack_drone: asset;  -- armdrone, cordrone
+  kind        beholder: asset;  -- armeyes, coreyes
+  kind        bot_lab: asset;  -- armlab, corlab, leglab
+  kind        butler: asset;  -- armfark, armhack
+  kind        construction_aircraft: asset;  -- armca, corca, legca
+  kind        construction_bot: asset;  -- armck, corck, legck
+  kind        construction_hovercraft: asset;  -- armch, corch, legch
+  kind        construction_seaplane: asset;  -- armcsa, corcsa, legspcon
+  kind        construction_ship: asset;  -- armcs, corcs, legnavyconship
+  kind        construction_turret: asset;  -- armnanotc, cornanotc, legnanotc
+  kind        construction_vehicle: asset;  -- armcv, corcv, legcv
+  kind        consul: asset;  -- armconsul, armhacv
+  kind        depth_charge_drone: asset;  -- armtdrone, cortdrone
+  kind        dragons_teeth: asset;  -- armdrag, cordrag, legdrag
+  kind        energy_converter: asset;  -- armmakr, cormakr, legeconv
+  kind        energy_storage: asset;  -- armestor, corestor, legestor
+  kind        experimental_aircraft_plant: asset;  -- armhaap, corhaap
+  kind        experimental_bot_lab: asset;  -- armhalab, corhalab
+  kind        experimental_construction_aircraft: asset;  -- armhaca, corhaca
+  kind        experimental_gantry: asset;  -- armshltx, armshltxuw, corgant, corgantuw, leggant, leggantuw
+  kind        experimental_shipyard: asset;  -- armhasy, corhasy
+  kind        experimental_vehicle_plant: asset;  -- armhavp, corhavp
+  kind        fortification_wall: asset;  -- armfort, corfort, legforti
+  kind        fortifier: asset;  -- legmohobp, legmohobpct
+  kind        fusion_reactor: asset;  -- armfus, corfus, legfus
+  kind        geothermal_powerplant: asset;  -- armgeo, corgeo, leggeo
+  kind        gun_platform: asset;  -- armgplat, corgplat
+  kind        hardened_energy_storage: asset;  -- armuwadves, coruwadves, legadvestore
+  kind        hardened_metal_storage: asset;  -- armuwadvms, coruwadvms, legamstor
+  kind        haven: asset;  -- armantiship, armcarry
+  kind        heavy_mine: asset;  -- armfmine3, armmine3, corfmine3, cormine3, legmine3
+  kind        hovercraft_platform: asset;  -- armhp, corhp, leghp
+  kind        juno: asset;  -- armjuno, corjuno, legjuno
+  kind        legion_heavy_drone: asset;  -- legheavydrone, legheavydronesmall
+  kind        light_mine: asset;  -- armmine1, cormine1, legmine1
+  kind        medium_mine: asset;  -- armmine2, cormine2, cormine4, legmine2
+  kind        metal_extractor: asset;  -- armmex, cormex, legmex
+  kind        metal_storage: asset;  -- armmstor, cormstor, legmstor
+  kind        naval_advanced_energy_converter: asset;  -- armuwmmm, coruwmmm, leganavaleconv
+  kind        naval_advanced_metal_extractor: asset;  -- armuwmme, coruwmme
+  kind        naval_construction_turret: asset;  -- armnanotcplat, cornanotcplat, legnanotcplat
+  kind        naval_energy_converter: asset;  -- armfmkr, corfmkr, legfeconv
+  kind        naval_energy_storage: asset;  -- armuwes, coruwes, leguwestore
+  kind        naval_fusion_reactor: asset;  -- armuwfus, coruwfus, leganavalfusion
+  kind        naval_hovercraft_platform: asset;  -- armfhp, corfhp
+  kind        naval_metal_storage: asset;  -- armuwms, coruwms, leguwmstore
+  kind        naval_pinpointer: asset;  -- armfatf, corfatf, leganavalpinpointer
+  kind        naval_radar_sonar_tower: asset;  -- armfrad, corfrad, legfrad
+  kind        oasis: asset;  -- corantiship, corcarry
+  kind        offshore_geothermal_powerplant: asset;  -- armuwgeo, coruwgeo, leguwgeo
+  kind        pathfinder: asset;  -- corhacs, cormls
+  kind        pinpointer: asset;  -- armtarg, cortarg, legtarg
+  kind        printer: asset;  -- corhacv, corprinter, corvac
+  kind        radar_tower: asset;  -- armrad, corrad, legrad
+  kind        seaplane_platform: asset;  -- armplat, corplat
+  kind        sharks_teeth: asset;  -- armfdrag, corfdrag, legfdrag
+  kind        shipyard: asset;  -- armsy, corsy, legsy
+  kind        solar_collector: asset;  -- armsolar, corsolar, legsolar
+  kind        sonar_station: asset;  -- armsonar, corsonar
+  kind        tidal_generator: asset;  -- armtide, cortide, legtide
+  kind        twitcher: asset;  -- corfast, corhack
+  kind        vehicle_plant: asset;  -- armvp, corvp, legvp
+  kind        voyager: asset;  -- armhacs, armmls
+  kind        wind_turbine: asset;  -- armwin, corwin, legwin
+  -- Armada's units, by kind: the definition and the game's name.
+  kind        abductor: asset;  -- armdfly, Abductor
+  kind        advanced_aircraft_plant_armaap: asset;  -- armaap, Advanced Aircraft Plant
+  kind        advanced_aircraft_plant_armhaapuw: asset;  -- armhaapuw, Advanced Aircraft Plant
+  kind        advanced_construction_turret_armnanotc2plat: asset;  -- armnanotc2plat, Advanced Construction Turret
+  kind        advanced_construction_turret_armnanotct2: asset;  -- armnanotct2, Advanced Construction Turret
+  kind        advanced_geothermal_powerplant_armageo: asset;  -- armageo, Advanced Geothermal Powerplant
+  kind        advanced_geothermal_powerplant_armuwageo: asset;  -- armuwageo, Advanced Geothermal Powerplant
+  kind        ambassador: asset;  -- armmerl, Ambassador
+  kind        anemone: asset;  -- armdl, Anemone
+  kind        arbalest: asset;  -- armflak, Arbalest
+  kind        archangel: asset;  -- armaak, Archangel
+  kind        armada_advanced_bot_lab: asset;  -- armalab, Advanced Bot Lab
+  kind        armada_advanced_construction_aircraft: asset;  -- armaca, Advanced Construction Aircraft
+  kind        armada_advanced_construction_bot: asset;  -- armack, Advanced Construction Bot
+  kind        armada_advanced_construction_sub: asset;  -- armacsub, Advanced Construction Sub
+  kind        armada_advanced_construction_vehicle: asset;  -- armacv, Advanced Construction Vehicle
+  kind        armada_advanced_energy_converter: asset;  -- armmmkr, Advanced Energy Converter
+  kind        armada_advanced_fusion_reactor: asset;  -- armafus, Advanced Fusion Reactor
+  kind        armada_advanced_metal_extractor: asset;  -- armmoho, Advanced Metal Extractor
+  kind        armada_advanced_radar_tower: asset;  -- armarad, Advanced Radar Tower
+  kind        armada_advanced_shipyard: asset;  -- armasy, Advanced Shipyard
+  kind        armada_advanced_solar_collector: asset;  -- armadvsol, Advanced Solar Collector
+  kind        armada_advanced_sonar_station: asset;  -- armason, Advanced Sonar Station
+  kind        armada_advanced_vehicle_plant: asset;  -- armavp, Advanced Vehicle Plant
+  kind        armada_aircraft_plant: asset;  -- armap, Aircraft Plant
+  kind        armada_amphibious_complex: asset;  -- armamsub, Amphibious Complex
+  kind        armada_attack_drone: asset;  -- armdrone, Attack Drone
+  kind        armada_beholder: asset;  -- armeyes, Beholder
+  kind        armada_bot_lab: asset;  -- armlab, Bot Lab
+  kind        armada_commander: asset;  -- armcom, Armada Commander
+  kind        armada_construction_aircraft: asset;  -- armca, Construction Aircraft
+  kind        armada_construction_bot: asset;  -- armck, Construction Bot
+  kind        armada_construction_hovercraft: asset;  -- armch, Construction Hovercraft
+  kind        armada_construction_seaplane: asset;  -- armcsa, Construction Seaplane
+  kind        armada_construction_ship: asset;  -- armcs, Construction Ship
+  kind        armada_construction_turret: asset;  -- armnanotc, Construction Turret
+  kind        armada_construction_vehicle: asset;  -- armcv, Construction Vehicle
+  kind        armada_decoy_commander: asset;  -- armdecom, Armada Decoy Commander
+  kind        armada_depth_charge_drone: asset;  -- armtdrone, Depth Charge Drone
+  kind        armada_dragons_teeth: asset;  -- armdrag, Dragon's Teeth
+  kind        armada_energy_converter: asset;  -- armmakr, Energy Converter
+  kind        armada_energy_storage: asset;  -- armestor, Energy Storage
+  kind        armada_experimental_aircraft_plant: asset;  -- armhaap, Experimental Aircraft Plant
+  kind        armada_experimental_bot_lab: asset;  -- armhalab, Experimental Bot Lab
+  kind        armada_experimental_construction_aircraft: asset;  -- armhaca, Experimental Construction Aircraft
+  kind        armada_experimental_shipyard: asset;  -- armhasy, Experimental Shipyard
+  kind        armada_experimental_vehicle_plant: asset;  -- armhavp, Experimental Vehicle Plant
+  kind        armada_fortification_wall: asset;  -- armfort, Fortification Wall
+  kind        armada_fusion_reactor: asset;  -- armfus, Fusion Reactor
+  kind        armada_geothermal_powerplant: asset;  -- armgeo, Geothermal Powerplant
+  kind        armada_gun_platform: asset;  -- armgplat, Gun Platform
+  kind        armada_hardened_energy_storage: asset;  -- armuwadves, Hardened Energy Storage
+  kind        armada_hardened_metal_storage: asset;  -- armuwadvms, Hardened Metal Storage
+  kind        armada_hovercraft_platform: asset;  -- armhp, Hovercraft Platform
+  kind        armada_juno: asset;  -- armjuno, Juno
+  kind        armada_light_mine: asset;  -- armmine1, Light Mine
+  kind        armada_medium_mine: asset;  -- armmine2, Medium Mine
+  kind        armada_metal_extractor: asset;  -- armmex, Metal Extractor
+  kind        armada_metal_storage: asset;  -- armmstor, Metal Storage
+  kind        armada_naval_advanced_energy_converter: asset;  -- armuwmmm, Naval Advanced Energy Converter
+  kind        armada_naval_advanced_metal_extractor: asset;  -- armuwmme, Naval Advanced Metal Extractor
+  kind        armada_naval_construction_turret: asset;  -- armnanotcplat, Naval Construction Turret
+  kind        armada_naval_energy_converter: asset;  -- armfmkr, Naval Energy Converter
+  kind        armada_naval_energy_storage: asset;  -- armuwes, Naval Energy Storage
+  kind        armada_naval_fusion_reactor: asset;  -- armuwfus, Naval Fusion Reactor
+  kind        armada_naval_hovercraft_platform: asset;  -- armfhp, Naval Hovercraft Platform
+  kind        armada_naval_metal_storage: asset;  -- armuwms, Naval Metal Storage
+  kind        armada_naval_pinpointer: asset;  -- armfatf, Naval Pinpointer
+  kind        armada_naval_radar_sonar_tower: asset;  -- armfrad, Naval Radar / Sonar Tower
+  kind        armada_offshore_geothermal_powerplant: asset;  -- armuwgeo, Offshore Geothermal Powerplant
+  kind        armada_pinpointer: asset;  -- armtarg, Pinpointer
+  kind        armada_radar_tower: asset;  -- armrad, Radar Tower
+  kind        armada_seaplane_platform: asset;  -- armplat, Seaplane Platform
+  kind        armada_sharks_teeth: asset;  -- armfdrag, Shark's Teeth
+  kind        armada_shipyard: asset;  -- armsy, Shipyard
+  kind        armada_solar_collector: asset;  -- armsolar, Solar Collector
+  kind        armada_sonar_station: asset;  -- armsonar, Sonar Station
+  kind        armada_tidal_generator: asset;  -- armtide, Tidal Generator
+  kind        armada_vehicle_plant: asset;  -- armvp, Vehicle Plant
+  kind        armada_wind_turbine: asset;  -- armwin, Wind Turbine
+  kind        armageddon: asset;  -- armsilo, Armageddon
+  kind        aurora: asset;  -- armfgate, Aurora
+  kind        banshee: asset;  -- armkam, Banshee
+  kind        barracuda: asset;  -- armsubk, Barracuda
+  kind        basilica: asset;  -- armbrtha, Basilica
+  kind        beamer: asset;  -- armbeamer, Beamer
+  kind        beaver: asset;  -- armbeaver, Beaver
+  kind        bermuda: asset;  -- armsjam, Bermuda
+  kind        blink: asset;  -- armpeep, Blink
+  kind        blitz: asset;  -- armflash, Blitz
+  kind        blizzard: asset;  -- armpnix, Blizzard
+  kind        bull: asset;  -- armbull, Bull
+  kind        butler_armfark: asset;  -- armfark, Butler
+  kind        butler_armhack: asset;  -- armhack, Butler
+  kind        cauteriser: asset;  -- armnavaldefturret, Cauteriser
+  kind        centurion: asset;  -- armwar, Centurion
+  kind        chainsaw: asset;  -- armcir, Chainsaw
+  kind        citadel: asset;  -- armamd, Citadel
+  kind        cloakable_fusion_reactor: asset;  -- armckfus, Cloakable Fusion Reactor
+  kind        compass: asset;  -- armmark, Compass
+  kind        consul_armconsul: asset;  -- armconsul, Consul
+  kind        consul_armhacv: asset;  -- armhacv, Consul
+  kind        cormorant: asset;  -- armlance, Cormorant
+  kind        corsair: asset;  -- armroy, Corsair
+  kind        crocodile: asset;  -- armanac, Crocodile
+  kind        crossbow: asset;  -- armjeth, Crossbow
+  kind        cyclone: asset;  -- armsfig, Cyclone
+  kind        decoy_fusion_reactor: asset;  -- armdf, Decoy Fusion Reactor
+  kind        dolphin: asset;  -- armdecade, Dolphin
+  kind        dragons_claw: asset;  -- armclaw, Dragon's Claw
+  kind        dragonslayer: asset;  -- armaas, Dragonslayer
+  kind        dreadnought: asset;  -- armbats, Dreadnought
+  kind        eel: asset;  -- armsub, Eel
+  kind        ellysaw: asset;  -- armpship, Ellysaw
+  kind        epoch: asset;  -- armepoch, Epoch
+  kind        excalibur: asset;  -- armexcalibur, Excalibur
+  kind        experimental_gantry_armshltx: asset;  -- armshltx, Experimental Gantry
+  kind        experimental_gantry_armshltxuw: asset;  -- armshltxuw, Experimental Gantry
+  kind        falcon: asset;  -- armfig, Falcon
+  kind        fatboy: asset;  -- armfboy, Fatboy
+  kind        ferret: asset;  -- armferret, Ferret
+  kind        gauntlet: asset;  -- armguard, Gauntlet
+  kind        ghost: asset;  -- armspy, Ghost
+  kind        gorgon: asset;  -- armkraken, Gorgon
+  kind        gremlin: asset;  -- armgremlin, Gremlin
+  kind        grim_reaper: asset;  -- armrecl, Grim Reaper
+  kind        groundhog: asset;  -- armmlv, Groundhog
+  kind        gunslinger: asset;  -- armmav, Gunslinger
+  kind        harpoon: asset;  -- armtl, Harpoon
+  kind        haven_armantiship: asset;  -- armantiship, Haven
+  kind        haven_armcarry: asset;  -- armcarry, Haven
+  kind        heavy_mine_armfmine3: asset;  -- armfmine3, Heavy Mine
+  kind        heavy_mine_armmine3: asset;  -- armmine3, Heavy Mine
+  kind        highwind: asset;  -- armhawk, Highwind
+  kind        horizon: asset;  -- armsehak, Horizon
+  kind        hornet: asset;  -- armblade, Hornet
+  kind        hound: asset;  -- armfido, Hound
+  kind        jaguar: asset;  -- armlatnk, Jaguar
+  kind        janus: asset;  -- armjanus, Janus
+  kind        keeper: asset;  -- armgate, Keeper
+  kind        lazarus: asset;  -- armrectr, Lazarus
+  kind        liche: asset;  -- armliche, Liche
+  kind        longbow: asset;  -- armmship, Longbow
+  kind        lunkhead: asset;  -- armlun, Lunkhead
+  kind        mace: asset;  -- armham, Mace
+  kind        maelstrom: asset;  -- armlship, Maelstrom
+  kind        manta: asset;  -- armfhlt, Manta
+  kind        marauder: asset;  -- armmar, Marauder
+  kind        mauser: asset;  -- armmart, Mauser
+  kind        mercury: asset;  -- armmercury, Mercury
+  kind        moray: asset;  -- armatl, Moray
+  kind        naval_arbalest: asset;  -- armfflak, Naval Arbalest
+  kind        naval_nettle: asset;  -- armfrt, Naval Nettle
+  kind        nettle: asset;  -- armrl, Nettle
+  kind        nexus: asset;  -- armdronecarry, Nexus
+  kind        oracle: asset;  -- armawac, Oracle
+  kind        osprey: asset;  -- armhvytrans, Osprey
+  kind        overwatch: asset;  -- armhlt, Overwatch
+  kind        paladin: asset;  -- armcrus, Paladin
+  kind        paralyzer: asset;  -- armemp, Paralyzer
+  kind        pawn: asset;  -- armpw, Pawn
+  kind        pincer_unit: asset;  -- armpincer, Pincer
+  kind        pit_bull: asset;  -- armpb, Pit Bull
+  kind        platypus: asset;  -- armamph, Platypus
+  kind        possum: asset;  -- armmh, Possum
+  kind        prophet: asset;  -- armseer, Prophet
+  kind        prude: asset;  -- armgmm, Prude
+  kind        puffin: asset;  -- armseap, Puffin
+  kind        pulsar: asset;  -- armanni, Pulsar
+  kind        ragnarok: asset;  -- armvulc, Ragnarok
+  kind        rattlesnake: asset;  -- armamb, Rattlesnake
+  kind        razorback: asset;  -- armraz, Razorback
+  kind        recluse: asset;  -- armsptk, Recluse
+  kind        rocketeer: asset;  -- armrock, Rocketeer
+  kind        roughneck: asset;  -- armbrawl, Roughneck
+  kind        rover: asset;  -- armfav, Rover
+  kind        sabre: asset;  -- armsaber, Sabre
+  kind        scumbag: asset;  -- armfrock, Scumbag
+  kind        seadragon: asset;  -- armseadragon, Seadragon
+  kind        seeker: asset;  -- armsh, Seeker
+  kind        sentry: asset;  -- armllt, Sentry
+  kind        serpent: asset;  -- armserp, Serpent
+  kind        sharpshooter: asset;  -- armsnipe, Sharpshooter
+  kind        shellshocker: asset;  -- armart, Shellshocker
+  kind        shockwave: asset;  -- armshockwave, Shockwave
+  kind        shredder: asset;  -- armyork, Shredder
+  kind        skater: asset;  -- armpt, Skater
+  kind        smuggler: asset;  -- armaser, Smuggler
+  kind        sneaky_pete: asset;  -- armjamt, Sneaky Pete
+  kind        sprinter: asset;  -- armfast, Sprinter
+  kind        starlight: asset;  -- armmanni, Starlight
+  kind        stiletto: asset;  -- armstil, Stiletto
+  kind        stork: asset;  -- armatlas, Stork
+  kind        stormbringer: asset;  -- armthund, Stormbringer
+  kind        stout: asset;  -- armstump, Stout
+  kind        sweeper: asset;  -- armah, Sweeper
+  kind        thor: asset;  -- armthor, Thor
+  kind        tick: asset;  -- armflea, Tick
+  kind        titan: asset;  -- armbanth, Titan
+  kind        torpedo_ship: asset;  -- armtorps, Torpedo Ship
+  kind        tracer: asset;  -- armsd, Tracer
+  kind        trident: asset;  -- armtrident, Trident
+  kind        tsunami: asset;  -- armsb, Tsunami
+  kind        tumbleweed: asset;  -- armvader, Tumbleweed
+  kind        turtle: asset;  -- armcroc, Turtle
+  kind        twilight: asset;  -- armamex, Twilight
+  kind        umbra: asset;  -- armjam, Umbra
+  kind        umbrella: asset;  -- armscab, Umbrella
+  kind        vanguard: asset;  -- armvang, Vanguard
+  kind        veil: asset;  -- armveil, Veil
+  kind        voyager_armhacs: asset;  -- armhacs, Voyager
+  kind        voyager_armmls: asset;  -- armmls, Voyager
+  kind        webber: asset;  -- armspid, Webber
+  kind        welder: asset;  -- armzeus, Welder
+  kind        whistler: asset;  -- armsam, Whistler
+  -- Cortex's units, by kind: the definition and the game's name.
+  kind        advanced_aircraft_plant_coraap: asset;  -- coraap, Advanced Aircraft Plant
+  kind        advanced_aircraft_plant_corhaapuw: asset;  -- corhaapuw, Advanced Aircraft Plant
+  kind        advanced_construction_turret_cornanotc2plat: asset;  -- cornanotc2plat, Advanced Construction Turret
+  kind        advanced_construction_turret_cornanotct2: asset;  -- cornanotct2, Advanced Construction Turret
+  kind        advanced_exploiter: asset;  -- cormexp, Advanced Exploiter
+  kind        advanced_geothermal_powerplant_corageo: asset;  -- corageo, Advanced Geothermal Powerplant
+  kind        advanced_geothermal_powerplant_coruwageo: asset;  -- coruwageo, Advanced Geothermal Powerplant
+  kind        aggravator: asset;  -- corstorm, Aggravator
+  kind        agitator: asset;  -- corpun, Agitator
+  kind        alligator: asset;  -- corseal, Alligator
+  kind        angler: asset;  -- cortitan, Angler
+  kind        apocalypse: asset;  -- corsilo, Apocalypse
+  kind        arbiter: asset;  -- corhrk, Arbiter
+  kind        arrow_storm: asset;  -- corarch, Arrow Storm
+  kind        atoll: asset;  -- corfgate, Atoll
+  kind        augur: asset;  -- corvoyr, Augur
+  kind        banisher: asset;  -- corban, Banisher
+  kind        basilisk: asset;  -- corint, Basilisk
+  kind        bat: asset;  -- corsfig, Bat
+  kind        bedbug: asset;  -- corroach, Bedbug
+  kind        behemoth: asset;  -- corjugg, Behemoth
+  kind        birdeater: asset;  -- corah, Birdeater
+  kind        birdshot: asset;  -- corflak, Birdshot
+  kind        black_hydra: asset;  -- corblackhy, Black Hydra
+  kind        black_prince: asset;  -- corprince, Black Prince
+  kind        brimstone: asset;  -- corfship, Brimstone
+  kind        brute: asset;  -- corraid, Brute
+  kind        buccaneer: asset;  -- corcrus, Buccaneer
+  kind        bulwark: asset;  -- cordoom, Bulwark
+  kind        calamity: asset;  -- corbuzz, Calamity
+  kind        castro: asset;  -- corjamt, Castro
+  kind        catalyst: asset;  -- cortron, Catalyst
+  kind        cataphract: asset;  -- corsok, Cataphract
+  kind        catapult: asset;  -- corcat, Catapult
+  kind        cayman: asset;  -- corsnap, Cayman
+  kind        cerberus: asset;  -- corbhmth, Cerberus
+  kind        commando: asset;  -- cormando, Commando
+  kind        condor: asset;  -- corawac, Condor
+  kind        coral: asset;  -- corfhlt, Coral
+  kind        cortex_advanced_bot_lab: asset;  -- coralab, Advanced Bot Lab
+  kind        cortex_advanced_construction_aircraft: asset;  -- coraca, Advanced Construction Aircraft
+  kind        cortex_advanced_construction_bot: asset;  -- corack, Advanced Construction Bot
+  kind        cortex_advanced_construction_sub: asset;  -- coracsub, Advanced Construction Sub
+  kind        cortex_advanced_construction_vehicle: asset;  -- coracv, Advanced Construction Vehicle
+  kind        cortex_advanced_energy_converter: asset;  -- cormmkr, Advanced Energy Converter
+  kind        cortex_advanced_fusion_reactor: asset;  -- corafus, Advanced Fusion Reactor
+  kind        cortex_advanced_metal_extractor: asset;  -- cormoho, Advanced Metal Extractor
+  kind        cortex_advanced_radar_tower: asset;  -- corarad, Advanced Radar Tower
+  kind        cortex_advanced_shipyard: asset;  -- corasy, Advanced Shipyard
+  kind        cortex_advanced_solar_collector: asset;  -- coradvsol, Advanced Solar Collector
+  kind        cortex_advanced_sonar_station: asset;  -- corason, Advanced Sonar Station
+  kind        cortex_advanced_vehicle_plant: asset;  -- coravp, Advanced Vehicle Plant
+  kind        cortex_aircraft_plant: asset;  -- corap, Aircraft Plant
+  kind        cortex_amphibious_complex: asset;  -- coramsub, Amphibious Complex
+  kind        cortex_attack_drone: asset;  -- cordrone, Attack Drone
+  kind        cortex_beholder: asset;  -- coreyes, Beholder
+  kind        cortex_bot_lab: asset;  -- corlab, Bot Lab
+  kind        cortex_commander: asset;  -- corcom, Cortex Commander
+  kind        cortex_construction_aircraft: asset;  -- corca, Construction Aircraft
+  kind        cortex_construction_bot: asset;  -- corck, Construction Bot
+  kind        cortex_construction_hovercraft: asset;  -- corch, Construction Hovercraft
+  kind        cortex_construction_seaplane: asset;  -- corcsa, Construction Seaplane
+  kind        cortex_construction_ship: asset;  -- corcs, Construction Ship
+  kind        cortex_construction_turret: asset;  -- cornanotc, Construction Turret
+  kind        cortex_construction_vehicle: asset;  -- corcv, Construction Vehicle
+  kind        cortex_decoy_commander: asset;  -- cordecom, Cortex Decoy Commander
+  kind        cortex_depth_charge_drone: asset;  -- cortdrone, Depth Charge Drone
+  kind        cortex_dragons_teeth: asset;  -- cordrag, Dragon's Teeth
+  kind        cortex_energy_converter: asset;  -- cormakr, Energy Converter
+  kind        cortex_energy_storage: asset;  -- corestor, Energy Storage
+  kind        cortex_experimental_aircraft_plant: asset;  -- corhaap, Experimental Aircraft Plant
+  kind        cortex_experimental_bot_lab: asset;  -- corhalab, Experimental Bot Lab
+  kind        cortex_experimental_construction_aircraft: asset;  -- corhaca, Experimental Construction Aircraft
+  kind        cortex_experimental_shipyard: asset;  -- corhasy, Experimental Shipyard
+  kind        cortex_experimental_vehicle_plant: asset;  -- corhavp, Experimental Vehicle Plant
+  kind        cortex_fortification_wall: asset;  -- corfort, Fortification Wall
+  kind        cortex_fusion_reactor: asset;  -- corfus, Fusion Reactor
+  kind        cortex_geothermal_powerplant: asset;  -- corgeo, Geothermal Powerplant
+  kind        cortex_gun_platform: asset;  -- corgplat, Gun Platform
+  kind        cortex_hardened_energy_storage: asset;  -- coruwadves, Hardened Energy Storage
+  kind        cortex_hardened_metal_storage: asset;  -- coruwadvms, Hardened Metal Storage
+  kind        cortex_hovercraft_platform: asset;  -- corhp, Hovercraft Platform
+  kind        cortex_juno: asset;  -- corjuno, Juno
+  kind        cortex_light_mine: asset;  -- cormine1, Light Mine
+  kind        cortex_metal_extractor: asset;  -- cormex, Metal Extractor
+  kind        cortex_metal_storage: asset;  -- cormstor, Metal Storage
+  kind        cortex_naval_advanced_energy_converter: asset;  -- coruwmmm, Naval Advanced Energy Converter
+  kind        cortex_naval_advanced_metal_extractor: asset;  -- coruwmme, Naval Advanced Metal Extractor
+  kind        cortex_naval_construction_turret: asset;  -- cornanotcplat, Naval Construction Turret
+  kind        cortex_naval_energy_converter: asset;  -- corfmkr, Naval Energy Converter
+  kind        cortex_naval_energy_storage: asset;  -- coruwes, Naval Energy Storage
+  kind        cortex_naval_fusion_reactor: asset;  -- coruwfus, Naval Fusion Reactor
+  kind        cortex_naval_hovercraft_platform: asset;  -- corfhp, Naval Hovercraft Platform
+  kind        cortex_naval_metal_storage: asset;  -- coruwms, Naval Metal Storage
+  kind        cortex_naval_pinpointer: asset;  -- corfatf, Naval Pinpointer
+  kind        cortex_naval_radar_sonar_tower: asset;  -- corfrad, Naval Radar / Sonar Tower
+  kind        cortex_offshore_geothermal_powerplant: asset;  -- coruwgeo, Offshore Geothermal Powerplant
+  kind        cortex_pinpointer: asset;  -- cortarg, Pinpointer
+  kind        cortex_radar_tower: asset;  -- corrad, Radar Tower
+  kind        cortex_seaplane_platform: asset;  -- corplat, Seaplane Platform
+  kind        cortex_sharks_teeth: asset;  -- corfdrag, Shark's Teeth
+  kind        cortex_shipyard: asset;  -- corsy, Shipyard
+  kind        cortex_solar_collector: asset;  -- corsolar, Solar Collector
+  kind        cortex_sonar_station: asset;  -- corsonar, Sonar Station
+  kind        cortex_tidal_generator: asset;  -- cortide, Tidal Generator
+  kind        cortex_vehicle_plant: asset;  -- corvp, Vehicle Plant
+  kind        cortex_wind_turbine: asset;  -- corwin, Wind Turbine
+  kind        cutlass: asset;  -- corcut, Cutlass
+  kind        cyclops: asset;  -- cornavaldefturret, Cyclops
+  kind        dam_buster: asset;  -- corsb, Dam Buster
+  kind        death_cavalry: asset;  -- correcl, Death Cavalry
+  kind        deceiver: asset;  -- corspec, Deceiver
+  kind        demon: asset;  -- cordemon, Demon
+  kind        desolator: asset;  -- cordesolator, Desolator
+  kind        despot: asset;  -- corbats, Despot
+  kind        devastator: asset;  -- corfdoom, Devastator
+  kind        disperser: asset;  -- cordronecarry, Disperser
+  kind        dragon: asset;  -- corcrwh, Dragon
+  kind        dragons_maw: asset;  -- cormaw, Dragon's Maw
+  kind        duck: asset;  -- coramph, Duck
+  kind        eradicator: asset;  -- corerad, Eradicator
+  kind        experimental_gantry_corgant: asset;  -- corgant, Experimental Gantry
+  kind        experimental_gantry_corgantuw: asset;  -- corgantuw, Experimental Gantry
+  kind        exploiter: asset;  -- corexp, Exploiter
+  kind        fiend: asset;  -- corpyro, Fiend
+  kind        finch: asset;  -- corfink, Finch
+  kind        fury: asset;  -- corsent, Fury
+  kind        garpike: asset;  -- corgarp, Garpike
+  kind        goon: asset;  -- corsh, Goon
+  kind        graverobber: asset;  -- cornecro, Graverobber
+  kind        grunt: asset;  -- corak, Grunt
+  kind        guard: asset;  -- corllt, Guard
+  kind        hailstorm: asset;  -- corhurc, Hailstorm
+  kind        halberd: asset;  -- corhal, Halberd
+  kind        heavy_mine_corfmine3: asset;  -- corfmine3, Heavy Mine
+  kind        heavy_mine_cormine3: asset;  -- cormine3, Heavy Mine
+  kind        hephaestus: asset;  -- corhvytrans, Hephaestus
+  kind        hercules: asset;  -- corvalk, Hercules
+  kind        herring: asset;  -- corpt, Herring
+  kind        incisor: asset;  -- corgator, Incisor
+  kind        janitor: asset;  -- corfrock, Janitor
+  kind        jellyfish: asset;  -- cordl, Jellyfish
+  kind        juggernaut: asset;  -- corkorg, Juggernaut
+  kind        karganeth: asset;  -- corkarg, Karganeth
+  kind        kraken: asset;  -- corssub, Kraken
+  kind        lamprey: asset;  -- coratl, Lamprey
+  kind        lasher: asset;  -- cormist, Lasher
+  kind        liquifier: asset;  -- armanavaldefturret, Liquifier
+  kind        mammoth: asset;  -- corsumo, Mammoth
+  kind        mangonel: asset;  -- cormh, Mangonel
+  kind        manticore: asset;  -- coraak, Manticore
+  kind        medium_mine_cormine2: asset;  -- cormine2, Medium Mine
+  kind        medium_mine_cormine4: asset;  -- cormine4, Medium Mine
+  kind        messenger: asset;  -- cormship, Messenger
+  kind        monsoon: asset;  -- corseap, Monsoon
+  kind        muskrat: asset;  -- cormuskrat, Muskrat
+  kind        naval_birdshot: asset;  -- corenaa, Naval Birdshot
+  kind        negotiator: asset;  -- corvroc, Negotiator
+  kind        nemesis: asset;  -- corsd, Nemesis
+  kind        nighthawk: asset;  -- corvamp, Nighthawk
+  kind        oasis_corantiship: asset;  -- corantiship, Oasis
+  kind        oasis_corcarry: asset;  -- corcarry, Oasis
+  kind        obscurer: asset;  -- coreter, Obscurer
+  kind        omen: asset;  -- corvrad, Omen
+  kind        onager: asset;  -- coronager, Onager
+  kind        oppressor: asset;  -- corroy, Oppressor
+  kind        orca: asset;  -- corsub, Orca
+  kind        orthrus: asset;  -- coranavaldefturret, Orthrus
+  kind        overseer: asset;  -- corgate, Overseer
+  kind        pathfinder_corhacs: asset;  -- corhacs, Pathfinder
+  kind        pathfinder_cormls: asset;  -- cormls, Pathfinder
+  kind        persecutor: asset;  -- cortoast, Persecutor
+  kind        phantasm: asset;  -- corsjam, Phantasm
+  kind        phantom: asset;  -- corphantom, Phantom
+  kind        poison_arrow: asset;  -- corparrow, Poison Arrow
+  kind        pounder: asset;  -- corlevlr, Pounder
+  kind        predator: asset;  -- corshark, Predator
+  kind        prevailer: asset;  -- corfmd, Prevailer
+  kind        printer_corhacv: asset;  -- corhacv, Printer
+  kind        printer_corprinter: asset;  -- corprinter, Printer
+  kind        printer_corvac: asset;  -- corvac, Printer
+  kind        quaker: asset;  -- cormart, Quaker
+  kind        rascal: asset;  -- corfav, Rascal
+  kind        riptide: asset;  -- corpship, Riptide
+  kind        salamander: asset;  -- corsala, Salamander
+  kind        sam: asset;  -- cormadsam, SAM
+  kind        saviour: asset;  -- cormabm, Saviour
+  kind        scorpion: asset;  -- corvipe, Scorpion
+  kind        screamer: asset;  -- corscreamer, Screamer
+  kind        sentinel: asset;  -- corsentinel, Sentinel
+  kind        sheldon: asset;  -- cormort, Sheldon
+  kind        shiva: asset;  -- corshiva, Shiva
+  kind        shroud: asset;  -- corshroud, Shroud
+  kind        shuriken: asset;  -- corbw, Shuriken
+  kind        siegebreaker: asset;  -- corsiegebreaker, Siegebreaker
+  kind        skuttle: asset;  -- corsktl, Skuttle
+  kind        skyhook: asset;  -- corseah, Skyhook
+  kind        slingshot: asset;  -- corfrt, Slingshot
+  kind        spectre: asset;  -- corspy, Spectre
+  kind        sumo: asset;  -- corcan, Sumo
+  kind        supporter: asset;  -- coresupp, Supporter
+  kind        termite: asset;  -- cortermite, Termite
+  kind        thistle: asset;  -- corrl, Thistle
+  kind        thug: asset;  -- corthud, Thug
+  kind        tiger: asset;  -- correap, Tiger
+  kind        trapper: asset;  -- cormlv, Trapper
+  kind        trasher: asset;  -- corcrash, Trasher
+  kind        tremor: asset;  -- cortrem, Tremor
+  kind        twin_guard: asset;  -- corhllt, Twin Guard
+  kind        twitcher_corfast: asset;  -- corfast, Twitcher
+  kind        twitcher_corhack: asset;  -- corhack, Twitcher
+  kind        tzar: asset;  -- corgol, Tzar
+  kind        urchin: asset;  -- cortl, Urchin
+  kind        valiant: asset;  -- corveng, Valiant
+  kind        warden: asset;  -- corhlt, Warden
+  kind        wasp: asset;  -- corape, Wasp
+  kind        watcher: asset;  -- corhunt, Watcher
+  kind        whirlwind: asset;  -- corshad, Whirlwind
+  kind        wolverine: asset;  -- corwolv, Wolverine
+  -- Legion's units, by kind: the definition and the game's name.
+  kind        aceso: asset;  -- legafcv, Aceso
+  kind        advanced_construction_submarine: asset;  -- leganavyconsub, Advanced Construction Submarine
+  kind        advanced_construction_turret_legnanotct2: asset;  -- legnanotct2, Advanced Construction Turret
+  kind        advanced_construction_turret_legnanotct2plat: asset;  -- legnanotct2plat, Advanced Construction Turret
+  kind        advanced_metal_fortifier_legmohocon: asset;  -- legmohocon, Advanced Metal Fortifier
+  kind        advanced_metal_fortifier_legmohoconct: asset;  -- legmohoconct, Advanced Metal Fortifier
+  kind        advanced_metal_fortifier_legmohoconin: asset;  -- legmohoconin, Advanced Metal Fortifier
+  kind        advanced_underwater_geothermal_powerplant: asset;  -- leganavaladvgeo, Advanced Underwater Geothermal Powerplant
+  kind        advanced_underwater_metal_extractor: asset;  -- leganavalmex, Advanced Underwater Metal Extractor
+  kind        aegis: asset;  -- legabm, Aegis
+  kind        aeolus: asset;  -- leglts, Aeolus
+  kind        aesacus: asset;  -- legatorpbomber, Aesacus
+  kind        ajax: asset;  -- legafigdef, Ajax
+  kind        alaris: asset;  -- leghades, Alaris
+  kind        alpheus: asset;  -- legah, Alpheus
+  kind        amputator: asset;  -- legcluster, Amputator
+  kind        aquilon: asset;  -- legadvaabot, Aquilon
+  kind        architeuthis: asset;  -- leganavybattlesub, Architeuthis
+  kind        argonaut: asset;  -- legnavyfrigate, Argonaut
+  kind        argus: asset;  -- legeyes, Argus
+  kind        arquebus: asset;  -- legsrail, Arquebus
+  kind        artifex: asset;  -- leganavyengineer, Artifex
+  kind        astraeus: asset;  -- legelrpcmech, Astraeus
+  kind        astrapios: asset;  -- legspfighter, Astrapios
+  kind        auscultor: asset;  -- leganavalsonarstation, Auscultor
+  kind        ballista: asset;  -- legbal, Ballista
+  kind        barrage: asset;  -- legbar, Barrage
+  kind        bastion: asset;  -- legbastion, Bastion
+  kind        belcher: asset;  -- legbart, Belcher
+  kind        blindfold: asset;  -- legcib, Blindfold
+  kind        bombardier: asset;  -- legbombard, Bombardier
+  kind        boreas: asset;  -- legavroc, Boreas
+  kind        bramble: asset;  -- legrl, Bramble
+  kind        cacophony: asset;  -- legmg, Cacophony
+  kind        cardea: asset;  -- legcar, Cardea
+  kind        cetus: asset;  -- legamphtank, Cetus
+  kind        charon: asset;  -- legvflak, Charon
+  kind        charybdis: asset;  -- legehovertank, Charybdis
+  kind        chimera: asset;  -- legapopupdef, Chimera
+  kind        cicero: asset;  -- legavjam, Cicero
+  kind        cleaver: asset;  -- legamcluster, Cleaver
+  kind        corinth: asset;  -- leganavyartyship, Corinth
+  kind        daedalus: asset;  -- legerailtank, Daedalus
+  kind        decurion: asset;  -- leggat, Decurion
+  kind        delphinus: asset;  -- leganavaltorpturret, Delphinus
+  kind        dionysus: asset;  -- legnavyrezsub, Dionysus
+  kind        dolus: asset;  -- leganavyradjamship, Dolus
+  kind        dragons_jaw: asset;  -- legdtr, Dragon's Jaw
+  kind        eidolon: asset;  -- legaspy, Eidolon
+  kind        elysium: asset;  -- leggatet3, Elysium
+  kind        enyo: asset;  -- legspsurfacegunship, Enyo
+  kind        erebus: asset;  -- legajam, Erebus
+  kind        euclid: asset;  -- legaradk, Euclid
+  kind        euryale: asset;  -- legctl, Euryale
+  kind        eviscerator: asset;  -- legacluster, Eviscerator
+  kind        experimental_gantry_leggant: asset;  -- leggant, Experimental Gantry
+  kind        experimental_gantry_leggantuw: asset;  -- leggantuw, Experimental Gantry
+  kind        fortifier_legmohobp: asset;  -- legmohobp, Fortifier
+  kind        fortifier_legmohobpct: asset;  -- legmohobpct, Fortifier
+  kind        fulmen: asset;  -- leganavalaaturret, Fulmen
+  kind        gelasma: asset;  -- legfmg, Gelasma
+  kind        gladiator: asset;  -- legaskirmtank, Gladiator
+  kind        glaucus: asset;  -- legsh, Glaucus
+  kind        goblin: asset;  -- leggob, Goblin
+  kind        harbinger: asset;  -- legmineb, Harbinger
+  kind        hecate: asset;  -- leganavyantinukecarrier, Hecate
+  kind        hecatoncheir: asset;  -- legspcarrier, Hecatoncheir
+  kind        helios: asset;  -- leghelios, Helios
+  kind        hera: asset;  -- legavantinuke, Hera
+  kind        hippocampus: asset;  -- legnavyscout, Hippocampus
+  kind        hippotes: asset;  -- legatrans, Hippotes
+  kind        hive: asset;  -- leghive, Hive
+  kind        hoplite: asset;  -- legstr, Hoplite
+  kind        iapetus: asset;  -- legnavyaaship, Iapetus
+  kind        ichnaea: asset;  -- legsd, Ichnaea
+  kind        incinerator: asset;  -- leginc, Incinerator
+  kind        inferno: asset;  -- leginf, Inferno
+  kind        infestor: asset;  -- leginfestor, Infestor
+  kind        ionia: asset;  -- leganavaldefturret, Ionia
+  kind        javelin: asset;  -- legjav, Javelin
+  kind        karkinos: asset;  -- legkark, Karkinos
+  kind        keres: asset;  -- legkeres, Keres
+  kind        ketea: asset;  -- legnavysub, Ketea
+  kind        ladon: asset;  -- legsptorpgunship, Ladon
+  kind        lance: asset;  -- legrail, Lance
+  kind        legion_advanced_aircraft_plant: asset;  -- legaap, Legion Advanced Aircraft Plant
+  kind        legion_advanced_bot_lab: asset;  -- legalab, Legion Advanced Bot Lab
+  kind        legion_advanced_construction_aircraft: asset;  -- legaca, Advanced Construction Aircraft
+  kind        legion_advanced_construction_bot: asset;  -- legack, Advanced Construction Bot
+  kind        legion_advanced_construction_vehicle: asset;  -- legacv, Advanced Construction Vehicle
+  kind        legion_advanced_energy_converter: asset;  -- legadveconv, Advanced Energy Converter
+  kind        legion_advanced_fusion_reactor: asset;  -- legafus, Advanced Fusion Reactor
+  kind        legion_advanced_geothermal_powerplant: asset;  -- legageo, Advanced Geothermal Powerplant
+  kind        legion_advanced_metal_extractor: asset;  -- legmoho, Advanced Metal Extractor
+  kind        legion_advanced_radar_tower: asset;  -- legarad, Advanced Radar Tower
+  kind        legion_advanced_shipyard: asset;  -- legadvshipyard, Advanced Shipyard
+  kind        legion_advanced_solar_collector: asset;  -- legadvsol, Advanced Solar Collector
+  kind        legion_advanced_vehicle_plant: asset;  -- legavp, Advanced Vehicle Plant
+  kind        legion_amphibious_complex: asset;  -- legamphlab, Amphibious Complex
+  kind        legion_bot_lab: asset;  -- leglab, Legion Bot Lab
+  kind        legion_commander: asset;  -- legcom, Legion Commander
+  kind        legion_construction_aircraft: asset;  -- legca, Legion Construction Aircraft
+  kind        legion_construction_bot: asset;  -- legck, Legion Construction Bot
+  kind        legion_construction_hovercraft: asset;  -- legch, Construction Hovercraft
+  kind        legion_construction_seaplane: asset;  -- legspcon, Construction Seaplane
+  kind        legion_construction_ship: asset;  -- legnavyconship, Construction Ship
+  kind        legion_construction_turret: asset;  -- legnanotc, Construction Turret
+  kind        legion_construction_vehicle: asset;  -- legcv, Legion Construction Vehicle
+  kind        legion_decoy_commander: asset;  -- legdecom, Legion Decoy Commander
+  kind        legion_dragons_teeth: asset;  -- legdrag, Dragon's Teeth
+  kind        legion_drone: asset;  -- legdrone, Legion Drone
+  kind        legion_drone_plant: asset;  -- legap, Legion Drone Plant
+  kind        legion_energy_converter: asset;  -- legeconv, Energy Converter
+  kind        legion_energy_storage: asset;  -- legestor, Energy Storage
+  kind        legion_fortification_wall: asset;  -- legforti, Fortification Wall
+  kind        legion_fusion_reactor: asset;  -- legfus, Fusion Reactor
+  kind        legion_geothermal_powerplant: asset;  -- leggeo, Geothermal Powerplant
+  kind        legion_hardened_energy_storage: asset;  -- legadvestore, Hardened Energy Storage
+  kind        legion_hardened_metal_storage: asset;  -- legamstor, Hardened Metal Storage
+  kind        legion_heavy_drone_legheavydrone: asset;  -- legheavydrone, Legion Heavy Drone
+  kind        legion_heavy_drone_legheavydronesmall: asset;  -- legheavydronesmall, Legion Heavy Drone
+  kind        legion_heavy_mine: asset;  -- legmine3, Heavy Mine
+  kind        legion_hovercraft_platform: asset;  -- leghp, Hovercraft Platform
+  kind        legion_juno: asset;  -- legjuno, Juno
+  kind        legion_light_mine: asset;  -- legmine1, Light Mine
+  kind        legion_medium_mine: asset;  -- legmine2, Medium Mine
+  kind        legion_metal_extractor: asset;  -- legmex, Metal Extractor
+  kind        legion_metal_storage: asset;  -- legmstor, Metal Storage
+  kind        legion_naval_advanced_energy_converter: asset;  -- leganavaleconv, Naval Advanced Energy Converter
+  kind        legion_naval_construction_turret: asset;  -- legnanotcplat, Naval Construction Turret
+  kind        legion_naval_energy_converter: asset;  -- legfeconv, Naval Energy Converter
+  kind        legion_naval_energy_storage: asset;  -- leguwestore, Naval Energy Storage
+  kind        legion_naval_fusion_reactor: asset;  -- leganavalfusion, Naval Fusion Reactor
+  kind        legion_naval_metal_storage: asset;  -- leguwmstore, Naval Metal Storage
+  kind        legion_naval_pinpointer: asset;  -- leganavalpinpointer, Naval Pinpointer
+  kind        legion_naval_radar_sonar_tower: asset;  -- legfrad, Naval Radar / Sonar Tower
+  kind        legion_offshore_geothermal_powerplant: asset;  -- leguwgeo, Offshore Geothermal Powerplant
+  kind        legion_pinpointer: asset;  -- legtarg, Pinpointer
+  kind        legion_radar_tower: asset;  -- legrad, Radar Tower
+  kind        legion_sharks_teeth: asset;  -- legfdrag, Shark's Teeth
+  kind        legion_shipyard: asset;  -- legsy, Shipyard
+  kind        legion_solar_collector: asset;  -- legsolar, Solar Collector
+  kind        legion_tidal_generator: asset;  -- legtide, Tidal Generator
+  kind        legion_vehicle_plant: asset;  -- legvp, Legion Vehicle Plant
+  kind        legion_wind_turbine: asset;  -- legwin, Wind Turbine
+  kind        legionnaire: asset;  -- legionnaire, Legionnaire
+  kind        leocampus: asset;  -- leganavyantiswarm, Leocampus
+  kind        lupara: asset;  -- leglupara, Lupara
+  kind        mantis: asset;  -- legvcarry, Mantis
+  kind        martyr: asset;  -- legkam, Martyr
+  kind        medusa: asset;  -- legmed, Medusa
+  kind        mosquito: asset;  -- legmos, Mosquito
+  kind        myrmidon: asset;  -- legeallterrainmech, Myrmidon
+  kind        naval_hive: asset;  -- legfhive, Naval Hive
+  kind        neptune: asset;  -- leganavyflagship, Neptune
+  kind        nereus: asset;  -- legner, Nereus
+  kind        noctua: asset;  -- legfig, Noctua
+  kind        notus: asset;  -- leganavyaaship, Notus
+  kind        nyx: asset;  -- legjam, Nyx
+  kind        octeres: asset;  -- legnavyartyship, Octeres
+  kind        offshore_hovercraft_platform: asset;  -- legfhp, Offshore Hovercraft Platform
+  kind        offshore_seaplane_platform: asset;  -- legsplab, Offshore Seaplane Platform
+  kind        okeanos: asset;  -- legspradarsonarplane, Okeanos
+  kind        olympus: asset;  -- leglrpc, Olympus
+  kind        otter: asset;  -- legotter, Otter
+  kind        perdition: asset;  -- legperdition, Perdition
+  kind        phalanx: asset;  -- legshot, Phalanx
+  kind        pharos: asset;  -- leglht, Pharos
+  kind        pheme: asset;  -- legavrad, Pheme
+  kind        phobos: asset;  -- legcen, Phobos
+  kind        phoenix: asset;  -- legphoenix, Phoenix
+  kind        phorcys: asset;  -- legnavaldefturret, Phorcys
+  kind        pilum: asset;  -- legbunk, Pilum
+  kind        pluto: asset;  -- legflak, Pluto
+  kind        polybolos: asset;  -- legfrl, Polybolos
+  kind        praetorian: asset;  -- legeshotgunmech, Praetorian
+  kind        prometheus: asset;  -- legaheattank, Prometheus
+  kind        proteus: asset;  -- legaceb, Proteus
+  kind        pyrphoros: asset;  -- legspbomber, Pyrphoros
+  kind        quickshot: asset;  -- legmrv, Quickshot
+  kind        rampart: asset;  -- legrampart, Rampart
+  kind        rhapsis: asset;  -- legrhapsis, Rhapsis
+  kind        salacia: asset;  -- legmh, Salacia
+  kind        sapper: asset;  -- legmlv, Sapper
+  kind        satyr: asset;  -- leglob, Satyr
+  kind        scylla: asset;  -- leganavybattleship, Scylla
+  kind        snapper: asset;  -- legsnapper, Snapper
+  kind        sol_invictus: asset;  -- legeheatraymech, Sol Invictus
+  kind        soteria: asset;  -- legdeflector, Soteria
+  kind        sphyrna: asset;  -- leganavyheavysub, Sphyrna
+  kind        starfall: asset;  -- legstarfall, Starfall
+  kind        stheno: asset;  -- legtl, Stheno
+  kind        stronghold: asset;  -- legstronghold, Stronghold
+  kind        supernova: asset;  -- legsilo, Supernova
+  kind        syracusia: asset;  -- legnavydestro, Syracusia
+  kind        telchine: asset;  -- legamph, Telchine
+  kind        thalassa: asset;  -- leganavycruiser, Thalassa
+  kind        thanatos: asset;  -- leghrk, Thanatos
+  kind        tiresias: asset;  -- legajamk, Tiresias
+  kind        toxotai: asset;  -- legaabot, Toxotai
+  kind        triton: asset;  -- legfloat, Triton
+  kind        tyrannus: asset;  -- legfort, Tyrannus
+  kind        ultor: asset;  -- leganavymissileship, Ultor
+  kind        venator: asset;  -- legvenator, Venator
+  kind        wheelie: asset;  -- legscout, Wheelie
+  kind        whisper: asset;  -- legwhisper, Whisper
+  kind        wildfire: asset;  -- legnap, Wildfire
+  kind        xyston: asset;  -- leglraa, Xyston
+  kind        zagreus: asset;  -- legrezbot, Zagreus
+}

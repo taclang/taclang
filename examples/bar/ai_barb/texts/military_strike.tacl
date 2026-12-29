@@ -1,0 +1,62 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > strike, started for a spot of ours under fire: units worth the threat's need gather short of it and go
+-- in; beaten they fall back.
+
+-- Something shoots at our spot P: units worth the shooter's force gather short of it and go in, at once against a raid;
+-- beaten, they fall back. It ends when the threat is gone or quiet. It picks its units before the pushes do.
+tactic strike(P: point) "a group drives off what shoots at a spot of ours"
+  priority P1
+  score    bar.cq_dj_score + dj_turn
+  for      bar.cq_task_s
+  wants   main_group: until (grp_metal(main_group) >= cq_tneed(P) or not cq_live(P) or dj_ends or atk_shut(P)) of own_unit
+  give by  dj_rank(U) if cq_dj_fit(U, P) and rch_fit(U, P) and ary_lets(U, cq_task_pt(P)) and gwy_lets(U, cq_task_pt(P))
+  pace     bar.cq_dj_pace  -- new members a think, not all at once
+  -- a member that stops fitting (hurt) must leave: it does not count toward the `until`, and the job would take a unit
+  -- beyond its need; rch_miss: the engine stopped it short of its move lately
+  leaves   when not cq_dj_fit(U, P) or rch_miss(U)
+  together bar.cq_gat_elmos at cq_stage_k(P) until cq_goes_in(P)
+  continue while cq_live(P) or count(cq_oback_at(P)) > 0
+  -- The turn among several defend jobs, a part of the score: a job without members picks first, then the one that got its
+  -- last member longest ago. With equal scores the host would give every freed unit to the job that has members.
+  with     dj_turn: 1 = (1 + 1 if count(task_units(task_of(strike, P))) = 0;
+              min(min over U in task_units(task_of(strike, P)) of task_joined_s(U), bar.cq_task_s) / bar.cq_task_s otherwise)
+           -- The job ends this think: it takes nobody more. (cq_live shows the end only after the allocation, as cq_state marks it.)
+           dj_ends = (cq_def_cleared(P) or cq_beaten(P) or dj_dear(P))
+           dj_rank(U: own_unit): elmos = (dist(pos(U), cq_task_pt(P)) + bar.cq_pu_tier_elmos * cqg_tier(U)
+                if unit_within(U, cq_task_pt(P), bar.cq_def_reach_elmos);
+              dist(pos(U), cq_task_pt(P)) + bar.cq_pu_far_elmos otherwise)
+
+-- A defend job's members gather at their stage, then fight to the threat; outmatched before the group has gone in, or
+-- beaten, they walk back to the stage.
+rule cq_tasks "the defend job gathers, goes in, and falls back when beaten"
+  when     count(task_units(my_task())) > 0
+  do       micro_note(unit: U, as: cq_at, at: P) for U in task_units(my_task()) if noted(U, cq_at) != P;
+           mark cq_back(U) for bar.cq_back_s for U in dmem_at if cq_out(U) and not cq_went(U);
+           move_to(unit: U, to: cq_stage_of(U)) for U in fall_back;
+           micro_note(unit: U, as: cq_ord, at: cq_stage_of(U)) for U in fall_back;
+           move_to(unit: U, to: cq_stage_of(U)) for U in bk_idle;
+           micro_note(unit: U, as: cq_ord, at: cq_stage_of(U)) for U in bk_idle;
+           fight_to(unit: U, to: cq_upt(U)) for U in dmem_at if go_in_u(U);
+           micro_note(unit: U, as: cq_ord, at: cq_upt(U)) for U in dmem_at if go_in_u(U)
+  tier     remembered
+  priority P1
+  with     dmem_at: set(own_unit) = {U in cq_members : cq_mine_dj(U) and cq_pt(U) = P}
+           fall_back: set(own_unit) = {U in dmem_at : cq_out(U) and not cq_went(U)}
+           bk_idle: set(own_unit) = {U in cq_oback_at(P) : U.idle}
+           go_in_u(U: own_unit) = not cq_out(U) and cq_upt(U) != none and m_due(U, cq_upt(U))
+
+-- Those of the job at P that fall back.
+query cq_oback_at(P: point): set(own_unit) = {U in cq_backs : cq_sk_mine(U) and cq_pt(U) = P}
+
+query cq_dj_fit(U: own_unit, P: point): bool =
+    cq_dsuit(U) and class_of(type_of(U)) != commander and task_fighter(U)
+    and dj_hits and dj_air_ok
+  -- At a threat in water: U can hit the shooter, and it moves in water or reaches the place from where it stands.
+  with     dj_hits = not wet_at(cq_task_pt(P))
+             or (cq_shooter(P) = none or sea_can_hit(U, cq_shooter(P)))
+                and (move_domain(type_of(U)) >= bar.mg_dom_floor
+                     or unit_within(U, cq_task_pt(P), max(type_of(U).ground_range, type_of(U).water_range) + bar.mg_reach_pad_elmos))
+           -- Against an aircraft only units that can shoot at aircraft, but not the mobile anti-air: that escorts the groups.
+           dj_air_ok tier remembered =
+             cq_shooter(P) = none or enemy_type(cq_shooter(P)) = none or not enemy_type(cq_shooter(P)).air
+             or type_of(U).air_range > 0 and not aal_mob(type_of(U))

@@ -1,0 +1,205 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- root > economy_manager: the economy campaign, what the income pays for. It keeps the economy's picture (marks two or
+-- more loops read) and spawns the tasks that order builders for it: the factories, the energy, the bank's report and
+-- the retaken metal spots. It orders no unit itself.
+
+campaign economy_manager "the economy campaign: the picture of factories, tide and sea the builders read, and the tasks for the next factory, energy, the unspent metal and the retaken spots"
+  rules    P3
+  runs     note_factory_done, mg_fac_note, tide_note, mw_sea_note, fwd_note,
+             eb_fac_note, rtk_watch, prs_note
+  spawn    tactic factory_build for self
+  -- the report of unspent metal to the root
+  spawn    tactic bud_bank_ask for bud_bank_keys(self)
+  -- one per contested metal spot
+  spawn    tactic retake_guard for rtk_keys(self)
+  spawn    tactic energy_build for self
+  -- air: the aircraft plant and the metal glut's choice
+  spawn    tactic air_plant for self
+
+-- A factory first seen finished restarts the switch clock, but only our first one and the advanced ones (tc_skip).
+rule note_factory_done "the first factory and each advanced one restart the switch clock when they stand"
+  do       mark switched(my_start(self)) for bar.think_s  -- the switch clock was restarted (keyed by our start)
+             for F in own(factory) if F.done and not fac_noted(F) and not tc_skip(F);
+           mark ever_switched(my_start(self)) for bar.forever_s  -- a factory of ours was finished, ever (the guard of since)
+             for F in own(factory) if F.done and not fac_noted(F);
+           mark fac_noted(F) for bar.forever_s for F in own(factory) if F.done and not fac_noted(F)
+  priority P1
+  with     tc_skip(F: own_unit) = ever_switched(my_start(self)) and not unit_is(F, advanced_factory)
+
+-- The builders' queue counts the factory task as due only for the granted builder. It reads this mark: the two argmins
+-- themselves, read at every queue place, would exceed the step budget.
+rule eb_fac_note "the builders the economy grants a factory are noted once a think for the builders' queue"
+  do       mark eb_fac_b(eb_switch_b) for bar.sc_mark_s if eb_switch_b != none;  -- the builder granted a factory this think
+           mark eb_fac_b(eb_later_b) for bar.sc_mark_s if eb_later_b != none
+
+-- The seconds the enemy has pressed are kept on the commander (lib_economy.tacl, prs_on): noted when a press begins,
+-- added up when it ends. A note holds only a place, so the sum is kept as one: prs_step_elmos a second from our start
+-- toward the far side.
+rule prs_note "the seconds the enemy has pressed are kept, so the holding of plants and energy ends for good"
+  do       micro_note(unit: our_com, as: prs_since_at, at: my_start(self))
+             if our_com != none and prs_press and not prs_open;
+           micro_note(unit: our_com, as: prs_done_at,
+                      at: toward(my_start(self), far_side,
+                                 min(prs_used, bar.prs_max_s + bar.one_s) / bar.one_s * bar.prs_step_elmos))
+             if our_com != none and prs_open and not prs_press;
+           -- While plants wait, the clock's T2 plant counts as ordered lately, so it waits too (builder > nuke_guard).
+           mark cit_p_sent(my_start(self)) for bar.think_s + bar.think_s if prs_on
+
+-- The watch over every metal spot: where our extractor is gone the spot counts as lost for rtk_lost_s, where an armed
+-- enemy was seen near it as threatened for rtk_seen_s.
+rule rtk_watch "a spot whose extractor of ours is gone is marked lost; a spot with an armed enemy freshly seen near it is marked foe"
+  do       mark rtk_lost(S) for bar.rtk_lost_s for S in metal_spots()  -- our extractor at this spot was destroyed
+             if rtk_held_mex(S) and not own_mex_at(S);
+           mark rtk_held_mex(S) for bar.rtk_held_s for S in metal_spots()  -- our extractor stands at this spot lately
+             if own_mex_at(S);
+           mark rtk_foe(S) for bar.rtk_seen_s for S in metal_spots()  -- armed enemy seen near this spot lately
+             if some E in enemies_near(S, bar.rtk_foe_elmos) :
+                  armed_mover(E) and last_seen_s(E) <= bar.rtk_seen_s
+  tier     remembered
+
+-- The outer factory place is worth its risk when what it gains is more than what we expect to lose there, and no danger is
+-- acute. Marked once a think, so that the tests per builder stay cheap.
+-- fwd_chosen: the forward place won the trade-off this think (marked at it)
+-- fwd_hot: the danger at the forward place is acute (marked at it)
+rule fwd_note "the outer factory place's trade-off between a shorter way to the front and its risk, decided and marked"
+  do       mark fwd_chosen(outer_factory_place) for bar.fwd_mark_s if forward;
+           mark fwd_hot(outer_factory_place) for bar.fwd_mark_s if fwd_acute
+  priority P0
+  with     forward = not fwd_acute and benefit > risk
+           benefit: metal = saved_s * bar.fwd_output_metal + comm
+           risk: metal = bar.fwd_value_metal * max(p(outer_factory_place) - p(factory_place), 0)
+           -- What the outer place gains, in metal: the walking time each unit saves to the front times the factory's output, and the
+           -- commander's help where the place lies in its station's zone.
+           saved_s: 1 = max(dist(factory_place, fwd_front) - dist(outer_factory_place, fwd_front), 0) / bar.fwd_speed_elmos
+           comm: metal =
+             (bar.fwd_comm_metal if bd_comm_zone_now and dist(outer_factory_place, bd_station) <= bar.bd_comm_zone_elmos;
+              0 otherwise)
+           -- The chance to lose a factory at P, at most 1: from our losses near it lately and the armed enemies seen
+           -- near it lately beyond our defence there.
+           p(P: point): 1 = min(bar.fwd_w_lost * lost_near(P, bar.fwd_region_elmos, bar.fwd_hist_s) / bar.fwd_lost_unit_metal
+                 + bar.fwd_w_foe * max(foe(P) - def(P), 0) / bar.fwd_foe_unit_metal, 1)
+           -- Where our army fights: the median of our armed mobile units (at least fwd_army_n), else the squads' front.
+           fwd_front: point = (median_of(fwd_army) if count(fwd_army) >= bar.fwd_army_n; m_front otherwise)
+           foe(P: point): metal tier remembered = sum over E in {E in enemies_near(P, bar.fwd_region_elmos) :
+                              enemy_type(E) != none and enemy_type(E).dps > 0
+                              and enemy_type(E).speed > 0 and not enemy_type(E).air
+                              and last_seen_s(E) <= bar.fwd_foe_s}
+               of enemy_cost(E)
+           def(P: point): metal =
+             sum over D in {D in own(defence) : D.done and dist(pos(D), P) <= bar.cs_def_elmos} of type_of(D).cost
+           fwd_army: set(own_unit) = {U in own(combat) : U.done and unit_is(U, armed_mobile) and not type_of(U).air}
+
+-- On a closed map the factories are chosen by what the map lets their units reach.
+-- mg_fac_noted: the picks were noted (keyed by our start): the first think has none
+-- mg_fac_first: the first factory by map value
+-- mg_fac_next: the next tier-1 factory we lack
+-- mg_fac_switch: the later or switch factory whose fighters reach
+rule mg_fac_note "on a closed map the factory picks by value are noted once a think"
+  do       mark mg_fac_noted(my_start(self)) for bar.sc_mark_s if mg_closed;
+           mark mg_fac_first(F) for bar.sc_mark_s for F in {pick_first} if mg_closed and pick_first != none;
+           mark mg_fac_next(F) for bar.sc_mark_s for F in {pick_next} if mg_closed and pick_next != none;
+           mark mg_fac_switch(F) for bar.sc_mark_s for F in {pick_switch} if mg_closed and pick_switch != none;
+           mark mg_fac_reach(F) for bar.sc_mark_s  -- a factory type whose fighters mostly reach (stays active)
+             for F in mg_fac_types if mg_closed and fv_army(F) >= bar.fv_active_min
+  with     pick_first: unit_type = argmax over F in {F in mg_fac_types : mg_fac_ok(F) and mg_t1_fac(F)} of mg_fac_score(F)
+           pick_next: unit_type =
+             argmax over F in {F in mg_fac_types : mg_fac_ok(F) and mg_t1_fac(F) and fac_count(F) = 0} of mg_fac_score(F)
+           pick_switch: unit_type =
+             argmax over F in {F in mg_fac_types : mg_fac_ok(F) and fv_army(F) > 0 and fac_count(F) < bar.factory_limit
+                                                   and not land_cap(F)}
+               of mg_fac_score(F)
+           -- Where only the sea joins the bases, the land gets no experimental and no advanced factory.
+           land_cap(F: unit_type) = mg_sea_joins and not F.water
+             and (type_is(F, experimental_factory) or type_is(F, advanced_factory))
+
+-- Whether a tidal generator is due: a site near our start, more energy for its cost than the solar kinds, its limit not
+-- reached. Marked here because the search for a site is too dear per builder; the site is noted on the commander.
+rule tide_note "the tidal generator's site and conditions are noted once a think"
+  do       micro_note(unit: our_com, as: tide_spot, at: build_place(kind_type(e6_kind), my_start(self), bar.tide_site_elmos))
+           if our_com != none;
+           mark mg_tide_due(my_start(self)) for bar.sc_mark_s  -- the tidal maker's conditions held this think (at our start)
+           if e_under(e6_kind, e6_lim) and e_cond(e6_kind, bar.e6_mi_metal, bar.e6_ei_energy)
+              and build_place(kind_type(e6_kind), my_start(self), bar.tide_site_elmos) != none and yield_wins;
+           mark mg_tide_full(my_start(self)) for bar.sc_mark_s  -- the tidal maker is at its drawn limit (at our start)
+           if not e_under(e6_kind, e6_lim);
+           mark mg_tide_open(my_start(self)) for bar.sc_mark_s  -- a non-commander constructor can build it (finished)
+           if
+              (some U in own(constructor) : U.done and type_of(U).speed > 0 and not unit_is(U, construction_turret)
+                                                and option_of(U, e6_kind) != none)
+  with     yield_wins = energy_yield(kind_type(e6_kind)) / kind_type(e6_kind).cost
+               > energy_yield(kind_type(e4_kind)) / kind_type(e4_kind).cost
+
+-- Terrain does not change: whether a shipyard site lies near our start, and whether its sea reaches the enemy's shore,
+-- is read a single time. All three marks are keyed by our start.
+-- mw_sea_at: the site's sea comes within sy_shore_elmos of the enemy's start
+-- mw_sea_noted: the sea's facts were read
+rule mw_sea_note "the sea's facts, read once when our first factory stands"
+  do       mark mw_site_at(my_start(self)) for bar.forever_s  -- a shipyard site lies within sea_site_elmos of our start
+             if sea_due and mg_shipyard_type != none and mg_ship_site != none;
+           mark mw_sea_at(my_start(self)) for bar.forever_s if sea_due and mw_sea_path;
+           mark mw_sea_noted(my_start(self)) for bar.forever_s if sea_due
+  with     sea_due = finished_factories > 0 and not mw_sea_noted(my_start(self)) and mg_land_open
+
+query e6_lim: 1 = draw uniform(bar.e6_limit_lo, bar.e6_limit_hi) once per match
+
+-- The first advanced land plant is the vehicle plant: the T1 bot constructors (they build the advanced bot lab) wait
+-- while none stands or is in work and a T1 vehicle constructor of ours lives. The advanced constructors (they build the
+-- gantry) wait for a mean metal income that feeds it beside the T2 plants, or for a full store.
+define avp_wait: bool =
+    count({F in own(factory) : unit_is(F, armada_advanced_vehicle_plant)}) = 0
+    and (some V in own_kind(armada_construction_vehicle) : V.done)
+define gantry_paid: bool = bank_full or metal_income_mean(self, bar.gantry_mean_n) * bar.one_s >= bar.gantry_from_metal
+query fac_wait_b: set(own_unit) =
+    {B in own(constructor) : unit_is(B, armada_construction_bot) and avp_wait
+                             or (unit_is(B, armada_advanced_construction_bot) or unit_is(B, armada_advanced_construction_vehicle))
+                                and not gantry_paid}
+-- The one builder a think that switch_factory (eb_switch_b) and later_factory (eb_later_b) may each use: the nearest
+-- fit one. The other builders keep their own work. A plant that waits while the enemy presses (prs_fac_hold) is granted
+-- to nobody, so the builders' queue does not hold for it.
+query eb_switch_b: own_unit =
+    argmin over B in {B in build_builders : next_factory_type(B) != none and fac_place_free(B) and bd_base_ok(B)
+                                            and not (B in fac_wait_b) and not prs_fac_hold(next_factory_type(B))}
+      of dist(pos(B), my_start(self))
+query eb_later_b: own_unit =
+    argmin over B in {B in build_builders : next_factory_type(B) != none and later_factory_ok(B, next_factory_type(B))
+                                            and fac_place_free(B) and bd_base_ok(B) and not (B in fac_wait_b)
+                                            and not prs_fac_hold(next_factory_type(B))}
+      of dist(pos(B), my_start(self))
+
+-- Acute danger at the outer place: an armed enemy seen just now whose fire reaches it, an army near it, or a known
+-- tower's reach over it.
+query fwd_acute: bool tier remembered =
+    (some E in enemies_near(outer_factory_place, bar.cs_tower_scan_elmos) : fwd_reaches(E))
+    or army_near >= bar.fwd_army_metal or tower_near
+  with     fwd_reaches(E: enemy) tier remembered = armed_foe(E) and last_seen_s(E) <= bar.fwd_acute_s
+             and in_reach(outer_factory_place, E, bar.fwd_acute_pad_elmos)
+           army_near: metal tier remembered = sum over E in {E in enemies_near(outer_factory_place, bar.fwd_army_elmos) :
+                              enemy_type(E) != none and enemy_type(E).dps > 0
+                              and enemy_type(E).speed > 0 and last_seen_s(E) <= bar.fwd_acute_s}
+               of enemy_cost(E)
+           tower_near tier remembered = some E in enemies_near(outer_factory_place, bar.cs_tower_scan_elmos) :
+               enemy_class(E) = defence and enemy_type(E) != none and enemy_type(E).dps > 0
+               and in_reach(outer_factory_place, E, bar.cs_tower_margin_elmos)
+
+-- A factory's value on a closed map (fv): the share of its fighters that reach the enemy (fv_army) and of the island spots
+-- its builder reaches (fv_eco).
+query mg_fighter_opts(F: unit_type): set(unit_type) =
+    {T in type_options(F) : class_of(T) = combat and not type_is(T, anti_air) and T.ground_range > 0}
+query fv_army(F: unit_type): 1 =
+    count({T in mg_fighter_opts(F) : mg_reach_e(T)}) / count(mg_fighter_opts(F)) if count(mg_fighter_opts(F)) > 0;
+    0 otherwise
+query fv_eco(F: unit_type): 1 =
+    count({S in mg_island_spots : mg_reach_s(fac_isl_opt, S)}) / mg_island_n
+        if fac_isl_opt != none and mg_island_n > 0;
+    0 otherwise
+  with     fac_isl_opt: unit_type = argmin over T in {T in type_options(F) : T in mg_isl_types} of T.cost
+query fv(F: unit_type): 1 = bar.fv_army_w * fv_army(F) + bar.fv_eco_w * fv_eco(F)
+query mg_fac_ok(F: unit_type): bool =
+    class_of(F) = factory and not type_is(F, construction_turret) and (not F.water or mg_sea_ok) and count(type_options(F)) > 0
+    and not type_is(F, armada_seaplane_platform)  -- the seaplane platform is ap_late_build's, never a pick
+    and fv(F) > 0
+query mg_fac_score(F: unit_type): 1 = fv(F) - F.cost / bar.factory_tie_metal
+
+query mw_sea_path: bool =
+    mg_shipyard_type != none and mg_ship_type != none and mg_ship_site != none
+    and area_point(mg_ship_type, mg_ship_site, mg_estart, bar.sy_shore_elmos) != none

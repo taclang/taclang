@@ -1,0 +1,76 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The economy (campaign economy): constructors from the factory, extractors on every open spot, energy when it runs
+-- short, more factories when the bank is full, and help for the factory when nothing else is to do.
+
+-- After the opener, when energy runs short and fewer than energy_parallel energy makers are on order, the idle builder
+-- nearest to the start builds the energy maker that pays best per metal.
+goal energy_when_short "when energy runs short, the nearest idle builder builds the best energy maker near the start"
+  each     B in idle_builders
+  where    T = energy_for(B)
+  when     opener_done and energy_short and ordered(energy_maker) < bar.energy_parallel
+  score    -dist(pos(B), my_start(self))
+  do       build(unit: B, type: T, at: my_start(self), search: bar.base_search_elmos)
+  claims   command(B)
+  owns     class worker
+  priority P2
+
+-- A finished factory with a short queue makes a constructor while there are fewer than constructors_max of them; with
+-- a full bank, while there are fewer than constructors_bank_max.
+goal factory_constructors "a factory makes constructors while there are fewer than the set count (more with a full bank)"
+  each     F in own(factory) : F.done and queue_length(F) < bar.factory_queue
+  where    T = constructor_for(F)
+  when     constructors < bar.constructors_max
+           or bank_full and constructors < bar.constructors_bank_max
+  score    0
+  do       build(unit: F, type: T, at: pos(F))
+  claims   command(F)
+  owns     infra_class production
+  priority P2
+
+-- Idle constructors take open metal spots, the nearest first: each builds an extractor there, and the spot is marked
+-- taken so that no second builder goes to it.
+goal expand_to_spots "an idle constructor builds an extractor on an open metal spot, the nearest first"
+  each     B in idle_builders : class_of(type_of(B)) = constructor
+           for S in open_spots
+  where    T = extractor_for(B)
+  score    -dist(pos(B), S)
+  do       build(unit: B, type: T, at: S); mark spot_taken(S) for bar.spot_hold_s
+  claims   command(B)
+  owns     class worker
+  owns     infra_class economy
+  priority P3
+
+-- After the opener, a full bank means metal is not being used: an idle builder adds a factory, until there are
+-- factories_max.
+goal spend_bank_on_factories "with the bank full, an idle builder adds a factory, up to the set count"
+  each     B in idle_builders
+  where    T = factory_for(B)
+  when     opener_done and bank_full and factories < bar.factories_max
+  score    -dist(pos(B), factory_point)
+  do       build(unit: B, type: T, at: factory_point, search: bar.base_search_elmos)
+  claims   command(B)
+  owns     class worker
+  priority P3
+
+-- An idle constructor with nothing else to do speeds up the nearest finished factory while there is metal to spend
+-- (help_metal in store) or energy left unused.
+goal help_the_factory "an idle constructor with nothing else to do helps the nearest factory while metal is in store or energy is unspent"
+  each     B in idle_builders : class_of(type_of(B)) = constructor
+           for F in own(factory) : F.done
+  when     metal_stock(self) >= bar.help_metal or unspent(energy)
+  score    -dist(pos(B), pos(F))
+  do       assist(unit: B, target: F)
+  claims   command(B)
+  owns     class worker
+  priority P4
+
+-- After the opener an idle commander speeds up the nearest finished factory.
+goal commander_helps "after the opener, an idle commander helps the nearest factory"
+  each     C in idle_builders : class_of(type_of(C)) = commander
+           for F in own(factory) : F.done
+  when     opener_done
+  score    -dist(pos(C), pos(F))
+  do       assist(unit: C, target: F)
+  claims   command(C)
+  owns     class key_piece
+  priority P4

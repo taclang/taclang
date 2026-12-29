@@ -1,0 +1,78 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > aircraft: weak buildings near the flight are taken next, and four or more waiting aircraft take them on
+-- their own. Weak: the attack costs at most aws_most of the flight and at most half of what it brings (rat_trade), one
+-- pass carries its health, and the way touches neither the enemy's mobile anti-air nor a shut place. There is no list:
+-- the queue is what we know; a building leaves it when it is gone, found empty, or no longer weak.
+
+-- pck: the next weak building of the flight under way; pcs: the one of the small flight; both chosen one think ahead
+-- pck_no, pcs_no: looked at and not weak for the flight, for the small one: not again for a while (two marks: what a
+--   small flight cannot take the large one may)
+-- pck_in: an aircraft of the small flight; pck_ov: one of them is over the target; apu_w: aircraft wait above an army
+query pck_open(E: enemy, A: point, D: health, R: elmos): bool tier remembered =
+    enemy_type(E) != none and enemy_cost(E) >= bar.pck_min_metal and aws_tw_hp(E) <= D and dist(A, enemy_pos(E)) <= R
+    and not rat_big(E) and not aws_void(E) and not aws_fail(E) and not maa_shut(E) and not ast_shut(E) and not aws_deep(E)
+query pck_rate(E: enemy, A: point): 1 tier remembered =
+    aws_gain(E) / bar.aws_ref_metal * (bar.one_s / (dist(A, enemy_pos(E)) / bar.aws_fly_elmos * bar.one_s + bar.aws_pass_s))
+query pck_weak(E: enemy, A: point, M: metal): bool tier remembered =
+    aws_loss(E, A, M) <= bar.aws_most * M and aws_loss(E, A, M) * bar.rat_trade <= aws_gain(E)
+    and not maa_on_way(E, A, M)
+-- The best one near A, chosen without its loss; the loss is worked out for this one only, and if it is too high the
+-- "not weak" mark takes it out.
+query pck_first(A: point, D: health, R: elmos): enemy tier remembered =
+    argmax over E in {E in m_statics : pck_open(E, A, D, R) and not pck_no(E) and not aws_kept(E)} of pck_rate(E, A)
+query pcs_first(A: point, D: health, R: elmos): enemy tier remembered =
+    argmax over E in {E in m_statics : pck_open(E, A, D, R) and not pcs_no(E)} of pck_rate(E, A)
+
+-- The small flight: whole aircraft that wait, not those of the flight. One the repair trail holds (hurt_wait) does not
+-- wait: the flight would leave without it.
+query pck_wait: set(own_unit) = {U in aws_well : not aws_in(U) and not hurt_patient(U)}
+query pck_own: set(own_unit) = {U in air_units : pck_in(U) and not aws_hurt(U)}
+query pck_grp: set(own_unit) =
+    pck_own if count(pck_own) > 0;
+    rat_wt otherwise
+query pck_m: metal = sum over U in pck_grp of type_of(U).cost
+query pck_dmg: health = sum over U in pck_grp of type_of(U).dps * bar.aws_pass_s
+-- Raids, the wave and the rear attack come first (by their marks: the choices themselves are too dear to ask here), but
+-- only before it leaves: once off it finishes its short way, else it turns to and fro in mid-air.
+query pck_free: bool tier remembered =
+    (count(pck_own) >= bar.aws_keep_n
+         or count(pck_own) = 0 and count(pck_grp) >= bar.aws_min_n and not (some E in enemies() : rda_on(E)) and not apu_w(my_start(self))
+            and not rat_held(my_start(self)) and not rat_going and not aws_fig_near and (count(aws_fly) > 0 or brk_aim = none))
+-- The attack of M metal from A on E leads into the enemy's mobile anti-air: asked of the target held too, for that
+-- moves.
+query pck_shut(E: enemy, A: point, M: metal): bool tier remembered = maa_heavy(M) and leg_into(maa_p, maa_r, A, enemy_pos(E))
+
+rule pck_note "the next weak building near the flight, and the one for the aircraft that wait, are chosen one think ahead"
+  when     count(air_units) > 0
+  do       mark pck(E) for bar.think_s + bar.think_s for E in {held} if held != none;
+           mark pck(E) for bar.think_s + bar.think_s for E in {a} if a != none and pck_weak(a, aws_from, aws_ready_m);
+           mark pck_no(E) for bar.pck_no_s for E in {a} if a != none and not pck_weak(a, aws_from, aws_ready_m);
+           mark pcs(E) for bar.think_s + bar.think_s for E in {b} if b != none and pck_weak(b, bm, pck_m);
+           mark pcs_no(E) for bar.pck_no_s for E in {b} if b != none and not pck_weak(b, bm, pck_m)
+  tier     remembered
+  priority P3
+           -- while the flight attacks, the one after is already chosen, so that it is there when the target falls
+  with     a: enemy tier remembered =
+             (pck_first(aws_from, aws_dmg, bar.pck_hop_elmos) if count(aws_fly) >= bar.aws_keep_n; none otherwise)
+           held: enemy tier remembered =
+             argmin over E in {E in m_statics : pck(E) and aws_kept(E) and not aws_void(E) and not aws_fail(E) and not pck_shut(E, aws_from, aws_ready_m)} of last_seen_s(E)
+           bm: point = median_of(pck_grp)
+           b: enemy tier remembered =
+             kept else (pcs_first(bm, pck_dmg, bar.pck_far_elmos) if pck_free)
+           kept: enemy tier remembered = argmin over E in {E in m_statics : pcs(E) and pck_free and not aws_void(E) and not aws_fail(E) and not pck_shut(E, bm, pck_m)} of last_seen_s(E)
+
+-- P0 and before the strike: at the strike's priority its claim on all its aircraft would go first
+rule pck_fly "four or more waiting aircraft attack a weak enemy building on their own"
+  when     pck_free and tgt != none
+  claims   unit(pck_grp, as: own_air, hold: bar.air_hold_s)
+  do       mark pck_in(U) for bar.think_s + bar.think_s for U in pck_grp if not brk_feel(pck_grp, bar.aws_most, bar.maa_in_s);
+           mark aws_fail(E) for bar.aws_gone_s for E in {tgt} if brk_feel(pck_grp, bar.aws_most, bar.maa_in_s) or pck_ov(tgt) and since(pck_ov(tgt)) >= bar.aws_stay_s;
+           mark pck_ov(E) for bar.think_s + bar.think_s for E in {tgt} if some U in pck_grp : unit_within(U, enemy_pos(tgt), bar.aws_over_elmos);
+           mark aws_gone(E) for bar.aws_gone_s for E in {tgt} if not aws_seen(tgt) and (some U in pck_grp : unit_within(U, enemy_pos(tgt), bar.aws_gone_elmos));
+           attack(unit: U, target: tgt) for U in pck_grp if aws_seen(tgt) and due(U);
+           attack_at(unit: U, at: enemy_pos(tgt)) for U in pck_grp if not aws_seen(tgt) and due(U)
+  tier     remembered
+  priority P0
+  with     tgt: enemy tier remembered = argmin over E in {E in m_statics : pcs(E)} of last_seen_s(E)
+           due(U: own_unit) tier remembered =
+             task_elsewhere(U, enemy_pos(tgt), bar.aws_reorder_elmos)

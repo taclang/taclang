@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The commander's opener (campaign opening): a few extractors on the nearest spots, then energy, then the first
+-- factory. The campaign ends once the factory is on its way; the economy campaign carries on from there.
+
+-- First the commander builds extractors on the nearest open metal spots, until opener_extractors stand or are on
+-- order.
+goal opener_extractors "the commander builds extractors on the nearest open metal spots, up to the opener's count"
+  each     C in idle_builders : class_of(type_of(C)) = commander
+           for S in open_spots
+  where    T = extractor_for(C)
+  when     extractors + ordered(extractor) < bar.opener_extractors
+  score    -dist(pos(C), S)
+  do       build(unit: C, type: T, at: S); mark spot_taken(S) for bar.spot_hold_s
+  claims   command(C)
+  owns     class key_piece
+  priority P2
+
+-- Then it builds energy near the start, until opener_energy_makers stand or are on order.
+goal opener_energy "with the opener's extractors placed, the commander builds energy near the start"
+  each     C in idle_builders : class_of(type_of(C)) = commander
+  where    T = energy_for(C)
+  when     extractors + ordered(extractor) >= bar.opener_extractors
+           and energy_makers + ordered(energy_maker) < bar.opener_energy_makers
+  score    0
+  do       build(unit: C, type: T, at: my_start(self), search: bar.base_search_elmos)
+  claims   command(C)
+  owns     class key_piece
+  priority P2
+
+-- With both in place and no factory yet, it builds the cheapest land factory, a little toward the enemy, so that its
+-- units start nearer to the front.
+goal first_factory "with extractors and energy standing, the commander builds the cheapest land factory"
+  each     C in idle_builders : class_of(type_of(C)) = commander
+  where    T = factory_for(C)
+  when     extractors >= bar.opener_extractors and energy_makers + ordered(energy_maker) >= bar.opener_energy_makers
+           and factories = 0
+  score    0
+  do       build(unit: C, type: T, at: factory_point, search: bar.base_search_elmos)
+  claims   command(C)
+  owns     class key_piece
+  priority P2

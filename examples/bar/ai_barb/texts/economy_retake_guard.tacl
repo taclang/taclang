@@ -1,0 +1,62 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- economy > retake_guard, one a contested metal spot, the nearest to our start first: free fighters gather at the spot
+-- until they hold its need, and only then the nearest ready builder builds the extractor.
+
+tactic retake_guard(P: point) "a contested spot's retake task: the free fighters nearest the spot, until they hold its need, stand there, and only then the extractor goes to the nearest ready builder"
+  grouped
+  priority P1
+  takes    free
+  score    0 - bar.rtk_task_score_k * dist(P, my_start(self))
+  wants    garrison: until rtk_held_ok(garrison, P) of own_unit as: own_rtk
+  give by  dist(pos(U), P) if rtk_jfit(U, P)
+  leaves   when not rtk_jfit_kept(U, P)
+  continue while P in rtk_keys(self)
+
+-- The members walk to the spot and stand there; a ship goes to the nearest place its water reaches (sea_snap).
+rule rtk_guard_go "the retake task's members go to its spot"
+  when     count(task_units(my_task())) > 0
+  do       move_to(unit: U, to: sea_snap(U, P)) for U in task_units(my_task())
+             if due_by(U, sea_snap(U, P), bar.aal_arrive_elmos, bar.aal_reorder_elmos)
+  tier     seen
+  priority P1
+
+-- Once the spot is held the nearest ready builder takes it, before the builders' queue (P0). One within rtk_build_elmos
+-- steps in under the guard; one from farther away also needs a safe spot and way, and no builder nearer.
+goal rtk_build "the guard stands at a contested spot: the nearest ready builder builds its extractor"
+  each     B in {RX in ready_builders : not com_is(RX)} :
+             option_of(B, metal_extractor) != none and mex_ok_for(B) and reach_ok(B, P) and flc_spot_ok(P)
+             and not sj_wait(B, P) and sj_bare(B) = none
+             and (dist(pos(B), P) <= bar.rtk_build_elmos
+                  or stk_esc_ok(B, P) and fl_secure(P) and fl_secure_way(pos(B), P)
+                     and m_line_threat(pos(B), P) <= guard_pow
+                     and bmo_ok(B, P) and soon_ok(B, P))
+  when     rtk_ready(P)
+  score    -dist(pos(B), P)
+  do       build(unit: B, type: option_of(B, metal_extractor), at: P) if not sj_tf(B, P);
+           build(unit: B, type: xt_type_at(B, P), at: sj_tp(B, P), search: bar.task_search_elmos) if sj_tf(B, P);  -- a constructor without an escort builds the turret first
+           build(unit: B, type: option_of(B, metal_extractor), at: P, queue: 1) if sj_tf(B, P);
+           mark xt_sent(P) for bar.xt_hold_s if sj_tf(B, P)
+  priority P0
+  -- The same units as power, in m_line_threat's unit: a far builder walks in only past less remembered threat than this.
+  with     guard_pow: 1 tier remembered =
+             sum over U in {U in own(combat) : U.done and not type_of(U).air and dist(pos(U), P) <= bar.rtk_guard_elmos}
+               of power_of(type_of(U))
+
+query rtk_keys(Pl: player): set(point) tier remembered = rtk_spots
+
+-- Enough members: they hold the spot's need in metal and are at least rtk_min_fighters.
+define rtk_held_ok(G: group, P: point): bool tier remembered =
+    grp_metal(G) >= rtk_need(P) and count(G) >= bar.rtk_min_fighters
+define rtk_jfit_kept(U: own_unit, P: point): bool tier remembered =
+    task_fighter(U) and any_fighter(U) and texts_fit(U)
+    and m_kind_of(type_of(U)) != mk_scout and not aal_mob(type_of(U)) and not fs_class(U)
+    and dist(pos(U), P) <= bar.rtk_guard_reach_elmos and rtk_fit(U, P)
+
+-- A new member is idle and did not just leave a fire, since the spot may lie in that fire; a member stays one
+-- while it walks (the allocation reads a member's `give by` too).
+define rtk_jfit(U: own_unit, P: point): bool tier remembered =
+    rtk_jfit_kept(U, P) and (U.idle and not uf_away(U) or owned_by(U, own_rtk))
+
+-- U can fight for P: a land unit for a dry spot, any other unit where its own ground or water comes within its reach of P.
+query rtk_fit(U: own_unit, P: point): bool tier remembered =
+    not wet_at(P) and not sea_type(type_of(U)) or any_fit_at(U, P)

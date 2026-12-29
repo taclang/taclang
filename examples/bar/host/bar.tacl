@@ -1,0 +1,682 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The Beyond All Reason binding: the vocabulary a Taclang text may use to play one team of BAR through the bridge
+-- (PROTOCOL.md). The host (main.rs and its modules) implements every query, field, command and event declared here; the
+-- facts are the texts' own (any `fact` a text declares, the host keeps as marks).
+--
+-- What the host sees is what the bridge reports: this team's units, the enemy units this player can see (in sight or on
+-- radar), the map's metal spots and start positions, and the resources. Unit types and their classes come from the unit
+-- definitions the bridge sends (cost, health, speed, weapons, builder, factory, extractor, energy production); only the
+-- counter queries read a table of BAR's units (data/counters.toml), and the kinds by name a table of their
+-- names, roles and capabilities (kinds.tacl and data/kinds.toml).
+
+binding bar {
+  time        steps 1 s;                       -- one think per state message (every 30 game frames: one game second)
+  information hidden;                          -- enemies are known only as seen (now) or remembered (seen lately)
+  unit        elmos: distance, metal: value, energy, health, work;   -- metal is the game's value
+                                                                    -- work: a build's work, the game's build time
+
+  -- The clauses a text may leave out (a written clause always wins): a form's scope, a loop's cycle and empty steps, a
+  -- goal's wants, and the loop of a rule or goal (the one whose heading stands above it in its file). A fact's first
+  -- `mark` declares it.
+  default scope any;
+  default cycle bar.think_s;
+  default wants none;
+  default orient {};
+  default decide {};
+  default act {};
+  default assess {};
+  default weights {};
+  default in heading;
+  default fact by mark;
+
+  -- A unit type's class, derived from its definition by the host, in this order: a commander; a factory; a metal
+  -- extractor; a spy bot (spy: the Ghost and its kin; the game's definition calls it a builder); a mobile builder
+  -- (constructor); a mobile armed unit that builds nothing (combat); an immobile armed unit (defence); a type that
+  -- makes energy (energy_maker); anything else (other).
+  enum        unit_class { commander, constructor, factory, combat, extractor, energy_maker, defence, other, spy };
+  -- What a unit is doing now, its current command (`current_command`): building, repairing or helping build, guarding,
+  -- reclaiming, moving, attack-moving, patrolling, attacking, something else, or nothing.
+  enum        unit_task { task_build, task_repair, task_guard, task_reclaim, task_move, task_fight, task_patrol,
+                          task_attack, task_other, task_none };
+  -- A unit's fire state (`fire_state`, `fire_state_of`): hold fire, return fire, fire at will (the game's three). An
+  -- enum value's code comes from its own name, so no value added or removed anywhere moves it. `weapons_unrestricted`:
+  -- the engine's fourth, BAR's "fire at all" (anything of the enemy's in range, walls and features too).
+  enum        fire_mode { weapons_hold, weapons_return, weapons_free, weapons_unrestricted };
+
+  -- `idle`: its queue is empty (a factory's: its production queue); `done`: finished building.
+  kind        own_unit: asset { idle: bool; done: bool; };
+  kind        unit_type: asset { cost: metal; energy_cost: energy; hp: health; speed: elmos / s; range: elmos;
+                                 ground: bool; air: bool; water: bool; geo: bool; dps: health / s;
+                                 ground_range: elmos; air_range: elmos; water_range: elmos; water_dps: health / s;
+                                 build_time: work; build_power: work / s;
+                                 build_range: elmos; reload_time: s; radius: elmos; half_turn: s;
+                                 min_water_depth: elmos; max_water_depth: elmos; sonar_range: elmos; shot_speed: elmos / s;
+                                 sight: elmos; height: elmos; air_dps: health / s; radar_range: elmos;
+                                 jammer_range: elmos; stealth: bool; energy_per_shot: energy;
+                                 converter_capacity: energy / s; intercept_range: elmos; nuke_radius: elmos; };
+  -- `half_turn`: the seconds it needs to turn half round, from the unit files' turnRate (data/kinds.toml half_turn_s;
+  -- none for a unit that does not move or that the table does not name). `range`: its longest weapon range (anti-air
+  -- weapons too); `ground`: it has a weapon that hits ground targets; `air`: it flies; `water`: it needs water; `geo`:
+  -- it must stand on a geothermal vent; `dps`: the damage a second of its ground weapons against the default armour;
+  -- `ground_range`, `air_range`: the longest range of its weapons that hit ground targets, and of those that hit
+  -- aircraft (0: none). The Whistler's `range` is 700 (its anti-air missile), its `ground_range` 550. `water_range`,
+  -- `water_dps`: the longest range of its weapons that hit only targets in the water, and their damage a second;
+  -- weapons that hit only water (torpedoes, depth charges) stand in these, not in `ground_range` or `dps` (0: none).
+  -- `build_time`: the work a build of the type takes (the game's build time; the Advanced Bot Lab 25,000);
+  -- `build_power`: the work a second the type puts into a build (the game's build power: the commander 300, a
+  -- construction bot 80, a factory 150; 0: it builds nothing), so `T.build_time / B.build_power` is the seconds builder
+  -- type B alone needs for T. `build_range`: how far from the builder its builds, repairs and assists reach (the game's
+  -- build distance; 0: it builds nothing). `reload_time`: the reload time of its first weapon that hits ground targets
+  -- (0: none). `sonar_range`: how far its sonar sees units under water (the game's sonarDistance; where the bridge sent
+  -- none, the built-in table data/water.toml; 0: none). `shot_speed`: the speed of its first ground weapon's shot
+  -- (beams 100,000: instant; 0: no ground weapon). `sight`, `height`: how far it sees (the game's sight distance) and
+  -- its model's height. `air_dps`: the damage a second of its weapons that hit only aircraft, against the aircraft's
+  -- armour, summed over them; `radar_range`, `jammer_range`: its radar's and its jammer's distance; `stealth`: no radar
+  -- shows it; `energy_per_shot`: the energy one shot of its costliest weapon takes (the commander's D-gun 500);
+  -- `converter_capacity`: the energy a second a metal maker converts at most. `intercept_range` (where the bridge sent
+  -- none, the built-in table data/nukes.toml): how far its anti-nuke weapon covers (the missile's target within it is
+  -- shot down; 0: none); `nuke_radius`: the radius of its nuclear missile (0: none). A type with a `nuke_radius` above
+  -- 0 reads `ground_range` and `air_range` 0 (its weapon reaches the whole map); `range` stays.
+  kind        enemy: asset;
+  kind        point: position;
+
+  -- `queue: 1` (any number but 0, or a condition that holds) appends the order to the unit's queue instead of replacing
+  -- it (a builder's build list; ignored for a factory's production, which always appends); one form may give a unit
+  -- several orders in one think where all but the first are queued. `batch` on a factory's build: that many units in
+  -- one order (the engine's 100, 20, 5 and 1 steps).
+  command     build(unit: own_unit, type: unit_type, at: point, search: elmos, queue: 1, batch: 1),
+              move_to(unit: own_unit, to: point, queue: 1),
+              fight_to(unit: own_unit, to: point, queue: 1),
+              attack(unit: own_unit, target: enemy, queue: 1),
+              assist(unit: own_unit, target: own_unit, queue: 1),
+              stop(unit: own_unit),
+              attack_at(unit: own_unit, at: point, queue: 1),    -- fire at the ground there: a bomber's
+                                                       -- run on a building remembered out of sight (the bridge's attack by place)
+              patrol_to(unit: own_unit, to: point, queue: 1);    -- patrol between where it
+                                                       -- stands and the point, engaging what comes in reach (fighters over a base)
+
+  event       finished(own_unit, at: point),   -- one of our units was finished, where it stands
+              lost(own_unit, at: point),       -- one of our units was destroyed, where it was last seen
+              refused(own_unit, at: point),    -- the bridge refused an order of this unit (a build: at its place)
+              unreached(own_unit, at: point);  -- one of our ground units went idle farther than bar.rch_miss_far_elmos from the goal of the move or fight the host last sent it (at: that goal; 0, the default: never)
+
+  -- Our units and unit types.
+  query       own(unit_class): set(own_unit) "our units of a class, finished or not, in id order",
+              own_within(unit_class, point, elmos): set(own_unit) "our units of the class within the distance of a point, in the order of own",
+              type_of(own_unit): unit_type "a unit's type",
+              queue_length(own_unit): 1 "the orders in a unit's queue (a factory's: the units it is to make)",
+              hp_share(own_unit): 1 "a unit's health as a share of its full health, 0 to 1",
+              class_of(unit_type): unit_class "a unit type's class",
+              options(own_unit): set(unit_type) "the types a unit can build or produce",
+              buildable_types(): set(unit_type) "every type our side can come to build: the types our units had in the first full state and, in turn, everything their build options reach",
+              ordered(unit_class): 1 "build orders of a class given and not started yet",
+              energy_yield(unit_type): energy / s "the energy a type makes per second (wind at the map's mean, tidal at the map's tidal strength)",
+              type_options(unit_type): set(unit_type) "the types a unit type can build or produce";
+
+  -- Places.
+  query       pos(own_unit): point "where a unit stands",
+              dist(point, point): elmos "the straight distance between two points",
+              toward(point, point, elmos): point "the point that far from the first point toward the second",
+              my_start(player): point "our start position",
+              map_size(): point "the map's size in elmos (x the width, z the height; none before the hello)",
+              map_width(): elmos "the map's width in elmos (none before the hello)",
+              map_height(): elmos "the map's height in elmos (none before the hello)",
+              start_points(): set(point) "the map's start positions",
+              enemy_start(): point "an opposing team's start, the farthest from ours among the opposing teams' starts; none before the hello",
+              metal_spots(): set(point) "the map's metal spots",
+              spot_free(point): bool "an extractor could be placed on the spot now, as far as we can see",
+              spot_worth(point): 1 "a spot's metal value as the game's spot finder rates it";
+
+  -- Resources.
+  query       metal_stock(player): metal "metal in store",
+              metal_cap(player): metal "metal storage",
+              metal_income(player): metal / s "metal coming in per second",
+              metal_spend(player): metal / s "metal going out per second",
+              energy_stock(player): energy "energy in store",
+              energy_cap(player): energy "energy storage",
+              energy_income(player): energy / s "energy coming in per second",
+              energy_spend(player): energy / s "energy going out per second",
+              metal_pull(player): metal / s "the metal per second our consumers asked for, granted or refused",
+              energy_pull(player): energy / s "the energy per second our consumers asked for, granted or refused",
+              metal_income_mean(player, 1): metal / s "the mean of metal_income over the last N full states (one a game second at the bridge's default; fewer so far: the mean of those; N rounded, 1 to 60)",
+              energy_income_mean(player, 1): energy / s "the same for energy_income";
+  -- The spendable resources, metal and energy: spend.tacl, part of the built-in binding beside this file.
+
+  -- Enemies, by tier: `seen` in sight or on radar now, `remembered` seen within the host's memory (`believed` reads as
+  -- remembered).
+  query       enemies(tier): set(enemy) "the enemy units known at a tier, in id order",
+              enemies_near(point, elmos, tier): set(enemy) "the enemy units known within a distance of a point",
+              enemy_pos(enemy, tier): point "where an enemy unit was last known",
+              enemy_armed(enemy, tier): bool "an enemy unit has weapons (a radar blip of unknown type counts as armed)",
+              enemy_class(enemy, tier): unit_class "an enemy unit's class (a radar blip of unknown type: other)",
+              enemy_cost(enemy, tier): metal "an enemy unit's metal cost (a radar blip of unknown type: 0)",
+              last_seen_s(enemy): s "the seconds since a remembered enemy unit was last seen or on radar (0: now)",
+              in_sonar(enemy): bool "the enemy is listed in the newest full state as a contact our sonar covers: on radar or sonar, and our sonar covers its place";
+
+  -- Counters, from the counter table the host loads (data/counters.toml built in, or `--counters FILE`): each unit type
+  -- has a role, and a strength from 0 (no answer) to 3 (a hard counter, cost for cost) says how well a type of ours
+  -- answers an enemy type. Commanders are left out of the enemy army; a radar blip of unknown type counts for nothing.
+  query       counter(unit_type, enemy, tier): 1 "how strongly a type of ours answers a known enemy unit, 0 to 3",
+              counter_value(unit_type, tier): metal "the enemy army known at a tier that a type of ours answers: each armed enemy's metal cost times the type's strength against it, over 3",
+              counter_for(own_unit, tier): unit_type "the combat type a factory makes that best answers the enemy army known at a tier: the highest counter_value less our own units' value of that type (times host.counter_cover, default 1); none when no option answers anything";
+
+  -- The micro layer. A loop whose cycle is shorter than the step (one second) is a micro loop: the host runs it at
+  -- every micro tick (every host.micro_frames game frames, by default its cycle) on the bridge's micro state, which
+  -- carries only our fighters in or near combat and the enemies near them. A fighter is a mobile armed unit of ours
+  -- (the commander counts); it is engaged while an enemy in sight is within its weapon range plus
+  -- host.micro_reach_elmos; engaged fighters within host.fight_link_elmos of each other (by chains) are one fight,
+  -- keyed by its first member. Velocities, an enemy's health and the reload state come with the micro states (without
+  -- them: 0, the type's full health, loaded). "Weapon range" in these queries is the range against the
+  -- other unit: the air range against an aircraft, else the ground range (a radar blip counts as on the ground); an
+  -- enemy a fighter cannot hit at all does not engage it.
+  command     step_to(unit: own_unit, to: point),      -- move there first, then go on with its orders (the queue's front)
+              -- with `at` in place of `target`: the ground there, or with `radius` every enemy in the circle.
+              target(unit: own_unit, target: enemy, at: point, radius: elmos);   -- fire at that enemy first, also while moving (the game's set target)
+  event       damaged(own_unit, enemy, at: point);     -- a seen enemy hit one of our units, standing at the point
+  query       enemy_type(enemy, tier): unit_type "an enemy unit's type (a radar blip: none): its range, speed, dps",
+              enemy_hp(enemy, tier): health "an enemy unit's health as last read (unread: its type's full health; a blip: 0)",
+              engaged(): set(own_unit) "our fighters with an enemy in sight within their weapon range plus host.micro_reach_elmos",
+              fights(player): set(own_unit) "the fights (groups of engaged fighters near each other), each by its first member",
+              fight_members(own_unit): set(own_unit) "the engaged fighters of a unit's fight (none engaged: empty)",
+              fight_of(own_unit): own_unit "the fight a unit is in, by its first member (not engaged: none)",
+              kill_time(enemy, tier): s "an enemy's health over the damage a second of our engaged fighters whose range reaches it (none: 1,000,000 s)",
+              closing_speed(own_unit, enemy, tier): elmos / s "how fast the enemy and our unit close in, from their velocities (negative: they part)",
+              in_range(own_unit, enemy, tier): bool "the enemy is within our unit's weapon range against it (air range against an aircraft, else ground range)",
+              reaches(enemy, own_unit, tier): bool "our unit is within the enemy's weapon range against it (as in_range; a blip reaches nothing)",
+              away_from(point, point, elmos): point "the point that far from the first point, straight away from the second (within the map)",
+              reloaded(own_unit): bool "its first weapon is loaded (its first weapon that hits ground targets; not reported: true)",
+              nearest_armed(own_unit, elmos, tier): enemy "the armed enemy known at the tier nearest to our unit within the distance (a radar blip counts as armed; a known type only with a weapon that can hit our unit; none: none)",
+              fighters_value(player): metal "our finished fighters' metal value, the commander left out",
+              enemy_fighters_value(player): metal "the armed mobile enemies in sight, their metal value, commanders left out",
+              fight_value(own_unit): metal "the metal value of a unit's fight",
+              fight_enemy_value(own_unit, tier): metal "the armed enemies in sight within reach of a unit's fight, their metal value",
+              outranged_share(player): 1 "the share of our fighters in combat (engaged, or hit within host.hit_memory_s) that are outranged: hit within host.hit_memory_s by an attacker beyond their weapon range, or unseen",
+              fight_outranged_share(own_unit): 1 "the same share within a unit's fight";
+
+  -- The micro features: a group steps as one body, the local force by health, the weapon state, the builders under
+  -- threat, a sideways step, each unit's last step, the D-gun and the fire state. `step_group`'s `unit` is a set of our
+  -- units (a fight's members) or one unit; every member that is ours gets a step (a move at its queue's front) by the
+  -- vector from the group's centre to `to`, so the group keeps its shape, or with `spread` (above 0) a place on a line
+  -- through `to` across the step, `spread` apart; each member's step is an order of its own (claims, holds, repeats as
+  -- `step_to`).
+  command     step_group(unit: own_unit, to: point, spread: elmos),
+              manual_fire(unit: own_unit, target: enemy, at: point),   -- the D-gun at an enemy, or at the ground (`at`), first in its queue
+              fire_state(unit: own_unit, mode: fire_mode);             -- hold fire, return fire or fire at will
+  query       centre(own_unit): point "the mean place of a unit of ours or of a set of them (none of ours: none)",
+              force_near(point, elmos): metal "our finished armed units within the distance of the point (the commander and towers too), each its metal times its health share",
+              enemy_force_near(point, elmos, tier): metal "the armed enemies of known type at the tier within the distance, each its metal times its health share as last read",
+              fire_near(point, elmos): health / s "as force_near, each its damage a second (dps) times its health share",
+              enemy_fire_near(point, elmos, tier): health / s "as enemy_force_near, each its dps times its health share",
+              fire_on(point, elmos): health / s "our armed units whose ground range plus the distance reaches the point, each its dps times its health share",
+              enemy_fire_on(point, elmos, tier): health / s "the armed enemies whose ground range plus the distance reaches the point, each its dps times its health share",
+              reload_left_s(own_unit): s "the seconds until its first ground weapon is loaded",
+              firing_at(own_unit): enemy "the enemy its first weapon aims at (none: none)",
+              target_set(own_unit): bool "that aim was set by a player or a set-target",
+              engaged_builders(): set(own_unit) "our finished mobile builders an armed enemy in sight reaches: its range against them plus host.micro_reach_elmos",
+              aside(point, point, elmos, 1): point "the point that far from the first point across the line from the second through it: to its right as seen from the second for a side of 0 or more, to its left below 0 (within the map)",
+              side_from(point, point, point): 1 "the side of the line from the second point through the first that the third lies on: 1 right, -1 left, 0 on it (as aside)",
+              last_step_s(own_unit): s "the seconds since the host last gave the unit a step (a move at its queue's front; none: 1,000,000 s)",
+              last_step(own_unit): point "where that step went (none: none)",
+              dgun_ready(own_unit): bool "its manual-fire weapon (the D-gun) is loaded",
+              fire_state_of(own_unit): fire_mode "its fire state (not reported: weapons_free, the game's default)";
+
+  -- Reclaim, resurrect, repair, a factory's production and the unit states. The features (wrecks, heaps, rocks, trees)
+  -- are those the player sees, in the last list the bridge sent: it sends one every host.features_every states, of the
+  -- features with at least host.features_min_metal metal, only where the parameters set host.features_every. `reclaim`:
+  -- a feature (`target`), an enemy unit (`enemy`), one of ours (`ours`), or every feature in a circle (`at`, `radius`);
+  -- `resurrect` likewise (a feature or a circle). `repair` repairs one of ours whatever its state (`assist` guards a
+  -- finished unit). The states are orders that change no queue (as `fire_state`): `move_state` holds position
+  -- (`hold_position: 1`), roams (`roam: 1`) or manoeuvres (neither); `on_off`, `repeat` on (`active: 1`, or no
+  -- `active`) or off (`active: 0`); `build_priority` high (`high: 1`, or no `high`) or low (`high: 0`).
+  kind        feature: asset;
+  command     reclaim(unit: own_unit, target: feature, enemy: enemy, ours: own_unit, at: point, radius: elmos, queue: 1),
+              resurrect(unit: own_unit, target: feature, at: point, radius: elmos, queue: 1),
+              -- or every damaged unit of ours in a circle (`at`, `radius`)
+              repair(unit: own_unit, target: own_unit, queue: 1, at: point, radius: elmos),
+              move_state(unit: own_unit, hold_position: 1, roam: 1),
+              on_off(unit: own_unit, active: 1),
+              stockpile(unit: own_unit, count: 1),  -- the missiles this launcher holds,
+                                                    -- ready and queued together; the game builds up to that number
+                                                    -- and refills after a launch; ready ones stay
+              repeat(unit: own_unit, active: 1),
+              build_priority(unit: own_unit, high: 1);
+  query       features_near(point, elmos): set(feature) "the features seen within the distance of the point, in id order",
+              feature_pos(feature): point "where a feature lies",
+              feature_metal(feature): metal "the metal a reclaim of the feature gives now",
+              feature_energy(feature): energy "the energy a reclaim of the feature gives now",
+              feature_type(feature): unit_type "the unit type a resurrection makes of the feature (none: none)",
+              feature_metal_near(point, elmos): metal "the metal of the features seen within the distance of the point",
+              enemy_centre(point, elmos, tier): point "the centre of the armed enemies of known type within the distance, each weighed by its metal times its health share as enemy_force_near weighs it (none: none)",
+              enemy_spread(point, elmos, tier): elmos "how far those enemies stand from their centre: the root of their weighed mean squared distance (none: 0)",
+              queue_of(own_unit): set(unit_type) "the unit types in a factory's production queue as the engine holds it (not known: empty)",
+              queued(kind, own_unit): 1 "the units of the kind in a factory's production queue as the engine holds it (not known: 0)",
+              holds_position(own_unit): bool "its move state is hold position (not reported: false)",
+              roams(own_unit): bool "its move state is roam (not reported: false)",
+              is_on(own_unit): bool "it is switched on (not reported: true)",
+              repeats(own_unit): bool "its repeat is on (a factory makes its queue over and over; not reported: false)",
+              high_priority(own_unit): bool "its builder priority is high (not reported or no such state: true)";
+  -- The production queue: a factory's production as entries the forms add (`queue add K n at F`), merged by priority,
+  -- then oldest first, at most `len` units; the first `feed` units are what the factory is told to make
+  -- (host.production_len and host.production_feed override both).
+  queue       production of own_unit: kind len 100 feed 5;
+
+  -- Kinds by name. kinds.tacl, generated with data/kinds.toml and part of this binding, declares a kind per unit the
+  -- host knows by name (`stout` is armstump, `whistler` armsam), per name several definitions share (`vehicle_plant`,
+  -- `construction_bot`: both factions'), per role of the counter table (`raider`, `skirmisher`, `aa`, ...) and per
+  -- capability of the definitions (`repair_unit`, `radar_unit`, `jammer_unit`, `air_unit`, `fighter_air`, `bomber_air`,
+  -- `anti_air`, `advanced_factory`, `tier1`, `tier2`, `micro_able`, `armada`, `cortex`, ...). A unit has one unit kind
+  -- and may have several others. Named in a text, a unit kind is that unit's type (`type_of(U) = stout`, `stout in
+  -- options(F)`, `build(unit: F, type: stout, at: P)`); these queries read any kind: `own_kind(stout)` our Stouts,
+  -- `enemy_is(E, pawn, seen)`, `type_is(T, raider)`, `option_of(F, raider)` the cheapest raider a factory makes.
+  query       type_is(unit_type, kind): bool "the type is of the kind: that unit, one of a group's, of that role (as the loaded counter table gives it, fallbacks too) or with that capability; no type (none) is of no kind",
+              unit_is(own_unit, kind): bool "one of our units is of the kind",
+              enemy_is(enemy, kind, tier): bool "an enemy unit known at the tier is of the kind (a radar blip of unknown type: false)",
+              own_kind(kind): set(own_unit) "our units of the kind, finished or not, in id order",
+              enemies_of(kind, tier): set(enemy) "the enemy units known at the tier that are of the kind, in id order",
+              kind_types(kind): set(unit_type) "the unit types of the kind whose definitions the bridge has sent",
+              kind_type(kind): unit_type "the type of a unit kind (a group, a role, a capability, or a unit whose definition has not come: none)",
+              option_of(own_unit, kind): unit_type "the cheapest type of the kind the unit can build or produce, ties to the earlier type (none: none)",
+              param_kind(1): kind "the kind a parameter names: a parameter given as a kind's name in the parameters file holds the kind's code; 0 is none";
+
+  -- Units made: a production schedule by counts. A unit counts as made once its build has started (the bridge's created
+  -- event, or the first state that shows it), finished or not, alive or dead; the commander the game starts with never
+  -- counts.
+  query       made(kind): 1 "our units of the kind made since the game began: started, finished or not, alive or dead",
+              made_done(kind): 1 "of those, the ones finished";
+
+  -- Queues and current commands. A unit's queue as the host knows it: the engine's (the bridge sends a builder's)
+  -- where no order of ours is on its way, else the host's own orders (an order with `queue: true` appends). A factory's
+  -- queue is its production (`queue_length`).
+  query       queued_builds(own_unit): 1 "the builds in a unit's queue, the one it is on included (a factory: its production queue)",
+              queue_end(own_unit): point "where a unit's queue ends: the place of its last job that has one (a build's, a move's, a target's), else where it stands",
+              queued_at(point, elmos): 1 "the builds in our builders' queues whose place is within the distance of the point",
+              current_command(own_unit): unit_task "what a unit is doing now: its first job, else building (a factory: producing), else task_none",
+              command_at(own_unit): point "the place of a unit's current job, or of the unit it builds (none: none)",
+              command_unit(own_unit): own_unit "the unit of ours a unit's current job works on: the one it builds, repairs, guards or assists (none: none)",
+              in_build_range(own_unit, point): bool "the point is within the unit's build range (unit_type.build_range; 0: never)";
+
+  -- Draws, mark times, the enemy per kind, metal clusters, threat and influence. The language's draws (`draw uniform(a,
+  -- b)`, `draw chance(p)`, `draw K in S [: C] [by w]`, each `[once per K | match | player]`) take the host's seed
+  -- (`--seed N`, `host.seed`, default 0, mixed with our team); `since(F(args))` is the time since the newest mark of a
+  -- fact started; `sqrt`, `pow`, `exp`, `log` are the language's. Every enemy unit whose type the player saw counts per
+  -- kind until it is seen destroyed (never by age). The metal spots form clusters: spots within host.cluster_elmos
+  -- (default 360) of each other, by chains; a cluster's neighbours are the Delaunay graph of the clusters' centres. A
+  -- type's strength (`power_of`) is sqrt(dps x hp); the threat at a point sums the strength (times health share) of
+  -- the known armed enemies whose ground range (air range: `air_threat_at`) plus the distance reaches it.
+  kind        cluster: position;
+  query       enemy_value_seen(kind): metal "the metal of every enemy unit of the kind whose type the player saw, until it was seen destroyed (never forgotten by age)",
+              enemy_count_seen(kind): 1 "how many such enemy units of the kind",
+              clusters(): set(cluster) "the metal clusters: spots within host.cluster_elmos of each other (by chains), in the order of their first spot",
+              cluster_of(point): cluster "the cluster of the metal spot nearest the point (no spots: none)",
+              cluster_spots(cluster): set(point) "a cluster's metal spots",
+              cluster_centre(cluster): point "the mean place of a cluster's spots",
+              cluster_neighbours(cluster): set(cluster) "the clusters next to it: its edges in the Delaunay graph of the clusters' centres",
+              power_of(unit_type): 1 "a type's strength: sqrt(dps x hp) at full health; 0 without weapons",
+              power(own_unit): 1 "the strength of a unit of ours or of a set of them, each times its health share",
+              enemy_power(enemy, tier): 1 "an enemy unit's strength times its health share as last read (a radar blip: 0)",
+              threat_at(point, elmos, tier): 1 "the strength (times health share) of the armed enemies of known type whose ground range plus the distance reaches the point",
+              air_threat_at(point, elmos, tier): 1 "the same for their air range: the threat to an aircraft there",
+              threat_on_line(point, point, elmos, tier): 1 "the ground threat to the straight line between two points: each enemy whose ground range plus the distance reaches any point of it, once",
+              power_near(point, elmos): 1 "the strength of our finished armed units within the distance (the commander and towers too), each times its health share",
+              enemy_power_near(point, elmos, tier): 1 "the strength of the armed enemies of known type within the distance, each times its health share",
+              influence_at(point, elmos, tier): 1 "power_near less enemy_power_near: above 0 where we are stronger";
+
+  -- Squads: groups of our units the texts keep themselves. A squad is a set of our units with a mission, a value of an
+  -- enum the text declares in its own binding block (`enum m_mission { m_gather, m_attack };`); a unit is in at most
+  -- one squad. The commands claim the squads they name and the units they move (two forms do not change one squad in
+  -- one think) and are taken in at the end of the think, in the arbiter's order: the queries read the squads as they
+  -- stood at its start. A unit no longer ours leaves its squad; a squad left with no unit ends. A goal that hands out
+  -- units never hands out a squad's unit, and a unit that joins a squad leaves the goal that held it.
+  kind        squad: asset;
+  command     squad_form(units: own_unit, mission: enum),     -- a new squad of the units (a set or one), each leaving its old one
+              squad_join(squad: squad, unit: own_unit),     -- the unit (or a set) joins, leaving its old squad
+              squad_release(squad: squad, unit: own_unit),  -- the unit (or a set) leaves the squad
+              squad_merge(from: squad, into: squad),        -- the first squad's units join the second; the first ends
+              squad_mission(squad: squad, mission: enum),         -- the squad's new mission (its time starts anew; the same mission: unchanged)
+              squad_end(squad: squad);                      -- the squad ends, its units are free
+  query       squads(): set(squad) "every squad, by number (from 1, in the order they were formed)",
+              squads_with(enum): set(squad) "the squads with the mission",
+              squad_units(squad): set(own_unit) "a squad's units, finished or not",
+              squad_of(own_unit): squad "the squad of a unit of ours (none: none)",
+              squad_mission_of(squad): enum "a squad's mission",
+              squad_mission_s(squad): s "the seconds since a squad's mission was set: formed or changed",
+              squad_power(squad): 1 "the strength of a squad's units, as power reads a set",
+              squad_centre(squad): point "the mean place of a squad's units";
+
+  -- Further orders. `pause` is the engine's WAIT (`wait` is a word of the language's plan acts): on (`on: 1`, or no
+  -- `on`) the unit stops at its queue's front and a factory's production stops (its frame does not decay, it spends
+  -- nothing), off (`on: 0`) it goes on; a state order like `move_state` (claims only its state, not set again while the
+  -- bridge reports it). `auto_repair` sets an aircraft's auto-repair level (0 never, 1 below 30 % health, 2 below 50 %,
+  -- 3 below 80 %). `hurt` comes for every hit on one of ours, in the full thinks too: the health lost and the attacker
+  -- where the player sees it (else none), at our unit's place. An enemy's velocity is the last one read in sight (a
+  -- full state or a micro state). The second cluster set groups the spots by complete linkage at host.cluster2_elmos
+  -- (default 1,500); the cluster queries read its clusters too. `cloak` tells a unit to cloak (`active: 1`, or no
+  -- `active`) or uncloak (`active: 0`): the game's cloak wish, a state order like `move_state`. It is refused for a
+  -- type that cannot cloak. A unit told to cloak is seen again while an enemy stands within its decloak distance, after
+  -- its shots and without the energy, and cloaks again by itself. `idle_mode` sets what an aircraft does when it is
+  -- idle, a state order like `move_state`: `level: 0` it flies (stays in the air), `level: 1` it lands. It is refused
+  -- for a unit without the command. Any other level is an error of the text. A hovering gunship already on the ground
+  -- takes off at once; a fighter, bomber or scout already on the ground stays there until its next move order.
+  command     pause(unit: own_unit, on: 1),
+              cloak(unit: own_unit, active: 1),
+              auto_repair(unit: own_unit, level: 1),
+              idle_mode(unit: own_unit, level: 1);
+  -- A transport of ours (`can_carry` says what it takes: every Armada air transport takes one unit) picks one up
+  -- (`load`), or those it finds in a circle (`load_area`), a unit goes to its transport (`board`), and `unload` sets
+  -- the cargo down at a point, or with `radius` somewhere in the circle. All take `queue: 1`, so that load, fly, unload
+  -- and fly home can be given at once. An impossible order is refused with its reason. A unit aboard is not idle and
+  -- takes only states: its queue is dropped when it is set down.
+  command     load(unit: own_unit, target: own_unit, queue: 1),
+              load_area(unit: own_unit, at: point, radius: elmos, queue: 1),
+              board(unit: own_unit, onto: own_unit, queue: 1),
+              unload(unit: own_unit, at: point, radius: elmos, queue: 1);
+  -- `grab`: a transport of ours takes an enemy unit that is in sight, of a type it can carry and no commander. The
+  -- enemy hanging there stays a known enemy; `prey(T)` names it, `capture` takes it on the hook (it is then ours, in
+  -- `cargo(T)`), `unload` sets it down, captured or not.
+  command     grab(unit: own_unit, target: enemy, queue: 1);
+  query       prey(own_unit): enemy "the enemy unit a transport of ours holds (none: none)",
+              enemy_carrier(enemy): own_unit "the transport of ours that holds the enemy unit (none: none)",
+              grabbed_s(enemy): s "how long we have held it (not aboard: 0)";
+  event       loaded(own_unit, own_unit, at: point),    -- the unit is aboard the transport (the second), taken at the point
+              unloaded(own_unit, own_unit, at: point);  -- the unit is down again, set there by the transport
+  query       cargo(own_unit): set(own_unit) "the units aboard a transport of ours, in id order",
+              carrier(own_unit): own_unit "the transport the unit is aboard (none: none)",
+              cargo_room(own_unit): 1 "what still fits into it, in the engine's measure of capacity (the Armada air transports: 1 empty, 0 loaded; no transport: 0)",
+              can_carry(unit_type, unit_type): bool "a transport of the first type can take a unit of the second: the engine's test on footprint, mass and the unit's ban on transport";
+  event       hurt(own_unit, health, enemy, at: point);
+  -- `self_destruct` starts the countdown (`on: 1` or none) or cancels it (`on: 0`). `capture` takes an enemy (`enemy`)
+  -- or everything in a circle. `restore` levels the ground back in a circle. `cancel_target` drops the set target.
+  -- `attack_area` keeps firing into a circle (artillery and bombers that can). `trajectory` sets an artillery piece's
+  -- arc (`level`: 0 low, 1 high, 2 its own choice). `stop_production` empties a factory's queue. `set_conversion` sets
+  -- the share of the energy store above which the metal makers work, for the whole team (`unit` only names who says
+  -- it).
+  command     self_destruct(unit: own_unit, on: 1),
+              capture(unit: own_unit, enemy: enemy, at: point, radius: elmos, queue: 1),
+              restore(unit: own_unit, at: point, radius: elmos, queue: 1),
+              cancel_target(unit: own_unit),
+              attack_area(unit: own_unit, at: point, radius: elmos, queue: 1),
+              trajectory(unit: own_unit, level: 1),
+              stop_production(unit: own_unit),
+              set_conversion(unit: own_unit, share: 1);
+  query       stun_share(own_unit): 1 "a unit's paralysis damage as a share of its full health (0: none)",
+              stunned(own_unit): bool "it is stunned now",
+              capture_share(own_unit): 1 "how far an enemy has captured it, 0 to 1",
+              selfd_left_s(own_unit): s "the seconds left of its self-destruct countdown (none runs: 0)",
+              shield_power(own_unit): 1 "its shield's charge (no shield: 0)",
+              enemy_stun_share(enemy): 1 "as stun_share, of an enemy unit in sight (not in sight: 0)",
+              enemy_stunned(enemy): bool "as stunned, of an enemy unit in sight",
+              enemy_capture_share(enemy): 1 "as capture_share, of an enemy unit in sight: how far we have captured it",
+              enemy_shield_power(enemy): 1 "as shield_power, of an enemy unit in sight",
+              radar_covered(point): bool "a finished radar of ours, switched on, reaches the point (its circle, the terrain not counted)",
+              jam_covered(point): bool "a finished jammer of ours, switched on, reaches the point",
+              enemy_radar_covered(point, tier): bool "a known enemy radar reaches the point, at the tier",
+              enemy_jam_covered(point, tier): bool "a known enemy jammer reaches the point, at the tier",
+              trajectory_level(own_unit): 1 "its trajectory setting: 0 low, 1 high, 2 its own choice (not reported: 0)",
+              conversion_level(player): 1 "our metal makers' level, the share of the energy store above which they work";
+  query       enemy_speed(enemy, tier): elmos / s "an enemy unit's speed as last read in sight (never read: 0)",
+              enemy_heading(enemy, point, tier): 1 "the cosine of the angle between an enemy unit's velocity and the direction from it to the point: 1 straight at it, -1 straight away (standing: 0)",
+              enemy_ahead(enemy, s, tier): point "where an enemy unit will be after the time at its last velocity read in sight, from its last known place (within the map)",
+              hit_s(own_unit): s "the seconds since one of our units was last hit, by any attacker (never: 1,000,000 s)",
+              hit_damage(own_unit): health "the health one of our units lost to hits within host.hit_memory_s",
+              clusters2(): set(cluster) "the second cluster set: spots grouped by complete linkage (every two within host.cluster2_elmos of each other), in the order of their first spot",
+              cluster2_of(point): cluster "the second set's cluster of the metal spot nearest the point (no spots: none)",
+              command_type(own_unit): unit_type "the type a unit's current job builds: its first job's build (also before the frame exists), else the unit it builds; a factory: the unit in production (none: none)",
+              paused(own_unit): bool "the unit waits: the engine's WAIT is first in its queue (not reported: false)",
+              auto_repair_level(own_unit): 1 "an aircraft's auto-repair level, 0 to 3 (not reported or no such state: 0)",
+              idle_mode_level(own_unit): 1 "what an aircraft does when it is idle: 0 flies, 1 lands (not reported or no such state: 1)",
+              wants_cloak(own_unit): bool "it is told to cloak (not reported: false)",
+              cloaked(own_unit): bool "it is cloaked now: no enemy sees it, enemy radar still does unless its type is stealthy (not reported: false)",
+              stock_ready(own_unit): 1 "missiles ready to fire (none reported: 0)",
+              stock_wanted(own_unit): 1 "missiles ready and queued together (none reported: 0)",
+              nuke_launch_s(player): s "the seconds since the game last told us that an enemy launched a nuclear missile (never, or another player than ourselves: 1,000,000 s)";
+
+  -- The micro layer's holds: a text takes a unit of ours out of a fight, or out of the army between fights, to a point,
+  -- with a repairer of ours or none, and gives it back. The host keeps each hold (when it began, its point, its
+  -- repairer, whether the repairer was told to repair it); the bridge's hold widget (taclang_micro_hold.lua) gives the
+  -- unit a move there that replaces its queue, gives the move again when another order replaced it (keeping that order
+  -- to give back), and gives the unit its queue back at the release. The hold commands are overlays: each claims only
+  -- its own kind of the unit, so another form may order the unit in the same think, and none holds a unit against the
+  -- other layer. `micro_hold`: a hold begins (a held unit: its point and repairer change); `repairer` none: a hold
+  -- without one; `per`: refused when the repairer has that many patients already (the holds granted in the same think
+  -- count). `micro_repair`: the hold's repairer repairs its patient (`target`) first, behind the repairs it has.
+  -- `micro_drop`: the hold goes on without its repairer (the repair is taken out of the repairer's queue). `cause` and
+  -- `why` are values of an enum of the text's; the record names them without the prefix up to the first underscore
+  -- (`mc_low` is `low`). `micro_stamp` notes the frame for a unit and a value of an enum of the text's: a unit's own
+  -- clocks, read at frame precision by `micro_stamp_s`. With host.micro_units (a kind's name) the bridge puts our units
+  -- of that kind and our repairers into every micro state, with the repairers' queues and every enemy this player sees,
+  -- and sends one while one of those units is hurt or held.
+  command     micro_hold(unit: own_unit, to: point, repairer: own_unit, cause: enum, per: 1),
+              micro_release(unit: own_unit, why: enum),
+              micro_repair(unit: own_unit, target: own_unit),
+              micro_drop(unit: own_unit, why: enum),
+              micro_stamp(unit: own_unit, as: enum);
+  query       micro_held(own_unit): bool "the unit is held by a micro hold",
+              micro_point(own_unit): point "where its hold sends it (not held: none)",
+              micro_held_s(own_unit): s "the seconds since its hold began, at frame precision (not held: 0)",
+              micro_repairer(own_unit): own_unit "its hold's repairer (none: none, or not held)",
+              micro_repair_ordered(own_unit): bool "its hold's repairer was told to repair it",
+              micro_patients(own_unit): 1 "the holds whose repairer the unit is",
+              repairs_unit(own_unit, own_unit): bool "the first unit's first four jobs hold a repair of the second, as the last state or micro state carried its queue",
+              micro_stamp_s(own_unit, enum): s "the seconds since the unit was last stamped with the value, at frame precision (never: 1,000,000 s)",
+              hit_damage_in(own_unit, 1): health "the health it lost to hits within the last N seconds (a plain number: 1.5 is a second and a half; at most host.hit_memory_s)",
+              health_of(own_unit): health "its health as the last state or micro state gave it (experience may raise a unit's maximum over its type's)",
+              max_health_of(own_unit): health "its own maximum health as the last state or micro state gave it (experience may raise it over its type's; with health_of a share compared at the health's precision, where hp_share keeps thousandths)",
+              in_view(enemy): bool "the last state or micro state listed the enemy with its type: in sight, or a radar contact whose type the engine shows (frame precision; a remembered type does not count)",
+              enemy_mean(point, elmos, tier): point "the plain mean place of the armed enemies of known type within the distance (a weapon that hits ground targets; at the tier seen only those in view, as in_view; none: none)",
+              micro_units(): set(own_unit) "our finished units of the kind host.micro_units names with health above 0 (a dying unit is listed a while), in id order (none named: empty)",
+              repairers(): set(own_unit) "our finished builders that are no factory (the commander, constructors, a Lazarus, construction turrets) with health above 0, the micro units left out, in id order";
+  -- The dodge: with host.micro_projectiles_elmos the bridge reports the enemy projectiles this player sees within that
+  -- distance of our micro units, in every micro state and state (each list replaces the last). `micro_step` is a move
+  -- in front of the unit's queue as an overlay (it claims only its step and holds nothing; the hold widget gives it).
+  -- `unit_type.radius`: the definition's radius; 0 where not sent.
+  kind        projectile: asset;
+  command     micro_step(unit: own_unit, to: point);
+  query       projectiles_near(point, elmos): set(projectile) "the enemy projectiles of the last message within the distance of the point",
+              projectile_speed(projectile): 1 "its weapon's projectile speed, elmos per second as a plain number",
+              passes_within(projectile, own_unit, 1): bool "it passes our unit closest within the next N seconds at its velocity (N a plain number: 1.5 is a second and a half)",
+              projectile_tracks(projectile): bool "its weapon tracks its target (a homing missile)",
+              projectile_beam(projectile): bool "its weapon is a beam (a laser, lightning)",
+              projectile_aoe(projectile): elmos "the radius of its weapon's blast",
+              pass_s(projectile, own_unit): s "the seconds until it passes our unit closest at its velocity (negative: passed; standing: none)",
+              pass_miss(projectile, own_unit): elmos "how near it passes our unit at its velocity (standing: none)",
+              dodge_to(own_unit, projectile, elmos): point "the point that far from our unit across the projectile's line, on the side the unit stands on (within the map; standing: none)";
+
+  -- Notes and the arc's geometry: a squad tactic that keeps points from think to think (a rally, each member's slot)
+  -- and lays slots on an arc. `micro_note` keeps a point for one of our units under a value of an enum of the text's,
+  -- as `micro_stamp` keeps a frame: an overlay (it claims only that note of the unit, holds nothing, joins any other
+  -- order to the unit in the same think), kept by the host and never sent to the bridge; a unit no longer ours loses
+  -- its notes.
+  command     micro_note(unit: own_unit, as: enum, at: point);
+  -- `micro_trade` puts one of our units in the trade posture for focus fire for bar.ff_trade_s seconds: an overlay like
+  -- `micro_note`, kept by the host and never sent to the bridge.
+  command     micro_trade(unit: own_unit);
+  query       noted(own_unit, enum): point "the point last noted for the unit under the value (never: none)",
+              noted_s(own_unit, enum): s "the seconds since it was noted (never: 1,000,000 s)",
+              median_of(own_unit): point "the per-axis median place of a unit of ours or of a set of them: the lower middle of their sorted x and of their sorted z (none of ours: none)",
+              across(point, point, point): elmos "the first point's signed distance from the line from the second point through the third: positive on the side aside calls its right as seen from the second (0 where the two coincide)",
+              arc_point(point, point, elmos, 1): point "the point that far from the first point at that many degrees (a plain number) from the direction to the second, turned toward the side across counts positive (within the map; the first point where the two coincide)",
+              enemy_mid(enemy, tier): point "the plain mean place of an enemy unit or a set of them as known at the tier (none known: none)";
+
+  -- Threat-costed paths: the cheapest way between two points over a grid of host.path_cell_elmos (default 64) cells of
+  -- the map, a step into a cell costing (1 + the weight x the ground threat at its centre, as threat_at with the
+  -- distance and tier, an enemy commander times host.path_comm_share, default 1) times its length in cells (a diagonal
+  -- 1.414); a cell whose threat is above the ban is closed (the start's and the goal's never; a ban below 0 closes
+  -- none). The way minds no terrain: the engine's own path finder takes a unit from point to point.
+  query       threat_path_step(point, point, elmos, 1, 1, elmos, tier): point "the point the distance along the cheapest way from the first point to the second, with the ban, the weight, the threat's distance and tier (the second point where the way is shorter; every way closed: none)";
+
+  -- The micro layer: the micro units may be several kinds (host.micro_units and every host.micro_units_* parameter name
+  -- one each; the micro units are their union), and an enemy's last hit on one of ours dates its last volley (a
+  -- slow-reloading weapon reloads for its type's reload_time after it fired).
+  query       enemy_hit_s(enemy): s "the seconds since the enemy last hit one of our units, at frame precision (any message's hits that name it as the attacker; never: 1,000,000 s)",
+              type_param(unit_type, enum): 1 "a per-type parameter, a plain number: bar.<the enum value's name>_<the type's definition name> (bar.mt_low_armpw for mt_low and the Pawn), else bar.<name>_default, else 0; a table of numbers per unit type the texts read without an arm a type";
+
+  -- Focus fire: with bar.ff_cover above 0 the host assigns every micro unit of ours not held a target among the enemies
+  -- in view in its weapon's reach (no unit is sent anywhere), so that the damage on its way to each enemy (each
+  -- shooter's damage a second x its hit share x the longer of its reload and bar.ff_horizon_tenths) is about the
+  -- enemy's health (bar.ff_cover x it), the enemies in the order of Smith's rule ((their damage a second +
+  -- bar.ff_value_dps x their metal) x the fire of ours that reaches them / their health), an assignment kept while its
+  -- target is in reach and still needs the fire.
+  query       focus_pick(own_unit): enemy "the enemy focus fire assigns the unit at the last state (not a micro unit, held, or nothing in its reach: none)",
+              focus_options(own_unit): 1 "how many enemies in view the unit's weapon reaches (as focus fire counts them)",
+              focus_mates(own_unit): 1 "the most other units of ours that reach one of the enemies the unit reaches",
+              focus_damage(enemy): health "the damage on its way to the enemy from the units focus fire assigned it (expected, over their horizons)";
+
+  -- The posture: a model's group order carries one, "trade" (a destroy goal: shooting and the target come before
+  -- survival) or "survive" (survival first); by default attack and fight trade, move, hold, scout and retreat survive.
+  query       model_posture(own_unit): 1 "the posture of the model's group order holding the unit: 0 none, 1 survive, 2 trade",
+              model_goal(own_unit): point "the goal of the model's group order holding the unit: its last point, an attack's target where last known (no order or the target gone: none)";
+
+  -- Fire we cannot answer: the enemy shots the micro states show near our micro units are kept bar.sf_keep_tenths
+  -- tenths of a second (default 20; beams carry no direction), and the full states' hits on our units from an attacker
+  -- not seen or beyond the unit's own reach bar.bf_keep_s seconds (default 60).
+  query       shot_from(point, elmos, elmos): point "where the latest enemy shot seen within the first distance of the point came from: its place followed back along its velocity by the second distance (within the map; none seen: none)",
+              blind_fire_near(point, elmos, s): health "the health our units within the distance of the point lost in the last seconds to fire they could not answer: the attacker not seen, or beyond the unit's reach";
+
+  -- Frames and losses: the bridge sends an enemy's build progress while it is in sight and being built; our finished
+  -- units destroyed are kept bar.lost_keep_s seconds (default 600).
+  query       enemy_built(enemy, tier): 1 "its build progress when last seen in sight being built, 0 to 1; 1 for a finished one or a radar blip",
+              lost_near(point, elmos, s): metal "the metal of our finished units destroyed within the distance of the point in the last seconds";
+
+  -- Metal destroyed by domain: the domain is the unit's own, not the ground's: 1 land, 2 water, 3 air. A unit that
+  -- flies is air; one that moves only in water (a ship, a submarine) is water; every other unit that moves (hovering
+  -- and amphibious ones too) is land; a building counts by whether it stands in the water. Both are kept
+  -- bar.lost_keep_s seconds (default 600).
+  query       lost_in(1, s): metal "the metal of our finished units of a domain (1 land, 2 water, 3 air) destroyed in the last seconds; another domain or no seconds: 0",
+              killed_in(1, s): metal "the metal of the enemies of a domain (1 land, 2 water, 3 air) seen destroyed in the last seconds, each once, the type's whole metal times its build share; while bar.gl is 0, another domain or no seconds: 0";
+
+  -- The value trade: while bar.gl is above 0 the host keeps, for bar.gl_keep_s seconds (default 120), the damage our
+  -- side dealt (each enemy's health drop where a message carries its health, as metal: its cost times its build share
+  -- times the share lost; an enemy seen destroyed, once, the share it had left) at the enemy's place, and every hit on
+  -- our units at the unit's place. With bar.gl at 0 both are 0.
+  query       dealt_near(point, elmos, s): metal "the metal of the damage our side dealt to enemies within the distance of the point in the last seconds",
+              taken_near(point, elmos, s): health "the health our units within the distance of the point lost in the last seconds to every hit, answerable or not";
+
+  -- Where the host will put a building, and how long ago a place was seen. factory_slot: the place a build order of the
+  -- type at the point gets from the host (a building other than an extractor moves out of our factories' keep-clear
+  -- zones, a new factory to a slot of its own; any other: the point itself); the host's own factory
+  -- search (a build order's `search`) is not part of it. seen_age_s: the seconds since one of our finished units (a
+  -- building too) last had the point's cell in its sight, over a grid of host.seen_cell_elmos cells (0, the default:
+  -- none); none for a place never seen; radar and sonar do not count.
+  query       factory_slot(unit_type, point): point "the place the host gives a build order of the type at the point",
+              exit_point(own_unit, elmos): point "for a factory of ours, the point that far from its middle along the facing the host builds it in (its exit's side; bar.fx_first_side turns the match's first factory), within the map; any other unit, or a distance that is none: none",
+              extractor_radius(): elmos "the map's extractor radius (an extractor takes the metal of the squares whose middle lies within it); none where the bridge did not send it",
+              needs_plane(point): bool "no constructor can be brought to the place but by plane: none of our first-tier constructors comes within 150 of it from our start by land or water (a floating one: from no water of a million square elmos), and no ground of 60 connected cells that the Construction Vehicle may stand on lies within 160; false before the terrain",
+              plane_spots(): 1 "the map's metal spots where needs_plane holds (0: no Construction Aircraft is needed; 0 before the terrain)",
+              spot_edge(point): elmos"for the metal spot with its middle at the point: how far from the middle an extractor may be ordered and still take 99.9 % of its metal where the build grid puts it (where the metal map cannot be read: the extractor radius less 32, never below 0); none where the point is no spot",
+              seen_age_s(point): s "the seconds since our units last saw the point's cell (host.seen_cell_elmos; none: never, or off)",
+              sonar_age_s(point): s "the seconds since one of our finished units last had the point's cell in its sonar range, for a cell under water (host.seen_cell_elmos; none: never, dry, or off)";
+
+  -- The front line: while bar.fl is above 0 the host keeps a grid of bar.fl_cell_elmos cells over the map and every
+  -- bar.fl_every_s seconds says per cell whether it is secure: no known tower's ground range plus bar.fl_pad_elmos
+  -- reaches it, our finished armed ground units' metal there (falling off linearly to 0 at bar.fl_radius_elmos) is at
+  -- least bar.fl_k times the opponent's armed ground mobiles' seen within bar.fl_mem_s at their last places, and it is
+  -- not unknown ground (beyond bar.fl_unknown_axis of the way from our start to the opponent's, unseen by any unit of
+  -- ours for bar.fl_unknown_s, with less than bar.fl_own_min of ours). Before its first computation, off the map or
+  -- with bar.fl at 0 every place is secure.
+  query       fl_secure(point): bool "the place's cell is secure",
+              fl_secure_way(point, point): bool "the straight way from the first point to the second, sampled every bar.fl_way_step_elmos, enters no insecure ground: from its first secure point on (the first point itself when secure) every sample is secure, and the second point is (a way out of insecure ground is secure)",
+              fl_last_secure(point, point): point "the last secure sample of that way before it enters insecure ground: the first point when it is secure and the first sample is not; the second when it never does; the first when it never reaches secure ground",
+              fl_haven(point): point "the centre of the nearest secure cell whose neighbours are secure too, else of the nearest secure cell (none secure, or not computed yet: none)",
+              fl_tower(point): bool "a known armed building's ground range plus bar.fl_pad_elmos reaches the place, by the memory now",
+              fl_why(point): 1 "why the place's cell is not secure: 0 it is, 1 a known tower's reach, 2 the opponent outweighs us there, 3 unknown ground",
+              fl_lost_job(point, point): bool "a mobile builder of ours lost within bar.fl_lost_s on a job beyond bar.fl_lost_axis (default bar.fl_unknown_axis) of the way to the opponent's start counts against a job at the second point reached from the first: its own job's place was within bar.fl_lost_place_elmos of it, or it was lost within bar.fl_lost_way_elmos of the straight way";
+
+  -- The dead zone: while bar.dz is above 0 the host keeps a grid of bar.dz_cell_elmos cells and every bar.dz_every_s
+  -- seconds says per cell whether it lies under the opponent's long-range fire as far as we know: a cell is hot when
+  -- the larger of its reach weight (a remembered long-range unit or tower, ground range at least bar.dz_lr_elmos, whose
+  -- ground range plus bar.dz_pad_elmos covers the cell's centre: a building 1, a mobile fading over bar.dz_mem_s from
+  -- its last sighting) and its fire weight (a long-range attacker that hit one of ours, at the place it fired from,
+  -- fading over bar.dz_mem_s), plus bar.dz_hit_w for every hit within bar.dz_hit_elmos whose attacker was not seen or
+  -- was long-range (fading the same), is at least bar.dz_hot. Before its first computation, off the map or with bar.dz
+  -- at 0 every place is clear, with no edge and no detour.
+  query       dz_hot(point): bool "the place's cell is hot",
+              dz_way_clear(point, point): bool "the straight way from the first point to the second, sampled every bar.dz_way_step_elmos, enters no hot ground: from its first clear point on (the first point itself when clear) every sample is clear, and the second point is",
+              dz_last_clear(point, point): point "the last clear sample of that way before it enters hot ground: the first point when it is clear and the first sample is not; the second when it never does; the first when it never reaches clear ground",
+              dz_edge(point, point): point "a prober's place: of the clear cells reached from the first point without crossing hot ground (8-connected; from the clear cell nearest it where it is hot), those beside a hot cell, the one nearest the second point; its centre (none beside hot ground, or not computed yet: none)",
+              dz_detour(point, point): point "a way point around hot ground from the first point to the second: on the shortest way over clear cells (8-connected), the farthest cell whose straight way from the first point's cell is clear; its centre, or the second point where that is its cell (the second point hot, no such way, or not computed yet: none)",
+              dz_why(point): 1 "why the place's cell is hot: 0 it is not, 1 a known long-range unit's or tower's reach, 2 a long-range attacker's reach where it fired at us, 3 hits whose attacker was not seen";
+
+  -- Terrain, reach and line of fire: the bridge sends the map's terrain once where the host asks (host.terrain_cell,
+  -- default 16 elmos; 0: never): per cell its height, its heightmap squares' depths and its slope, and every movement
+  -- class of the game. A cell passes for a class as the engine's speed test passes it (slope, water depth, terrain
+  -- types, the class's footprint); two cells are connected where they share a side. A point is taken at the nearest
+  -- passable cell within bar.reach_snap_elmos (64). A type that flies reaches every place; one that does not move none.
+  -- Before the terrain comes (or with host.terrain_cell 0) every place is reachable and every line of fire
+  -- clear. A point that is none gives none.
+  query       ground_height(point): elmos "the ground's height at the place, between the cells' centres (below 0: under water, whose surface is 0; off the map or no terrain: none)",
+              reachable(unit_type, point, point): bool "a unit of the type can go from the first place to the second over the terrain: both in one connected area of its movement class",
+              reachable_near(unit_type, point, point, elmos): bool "a unit of the type can go from the first place to some place within the distance of the second (a builder: its build range)",
+              move_area(unit_type, point): 1 "the place's connected area for the type's movement class, by size: 1 the largest; 0 none within bar.reach_snap_elmos (a type that flies, or no terrain: 1; one that does not move: 0)",
+              move_domain(unit_type): 1 "the type's movement domain: 0 does not move, 1 moves over ground, 2 moves over the sea floor, 3 moves over land and water, 4 floats on the surface, 5 moves under water, 6 flies; from the type's movement class (family and water depth, and whether it moves under water) where the terrain names it, else from the definition's flags as far as known, else 1 (with bar.nu_sub_dom above 0 a submarine's class reads 5 from the bridge's `submerged` or, where it sent none, the built-in submarine classes; 0 or absent: no class reads 5)",
+              reach_vs(unit_type, unit_type): elmos "the first type's weapon reach against a unit of the second type by its layer: flying, its air range; under water (move_domain 5), its water range; floating, on the sea floor or a building standing in water, the longer of its ground and water ranges; else its ground range",
+              walk_dist(unit_type, point, point): elmos "the length of the shortest way for the type from the first place to the second over the cells that pass for its movement class (the same ground, depth, slope, terrain types and footprint as the areas), 8-connected with a diagonal step of sqrt(2) cells and no corner cut where either side cell is closed, each end taken at the nearest passable cell within bar.reach_snap_elmos; none where there is no way; a type that flies or a class the terrain does not name and no terrain: the straight dist; one that does not move: none",
+              walk_toward(unit_type, point, point, elmos): point "the place that far along that shortest way from the first place (the second point where the way is shorter; none where there is no way; no terrain or a type that flies: toward; one that does not move: none)",
+              shadow_step(unit_type, point, point, elmos, elmos, elmos, tier): point "shadow_step(T, A, W, N, K, S): the next place for a unit of type T that stands at A, wants to be near W and must not be met: it keeps N from every enemy unit known at the tier that does not fly, and at least bar.gho_floor_elmos (75) plus the enemy's radius plus bar.gho_margin_elmos (50); nearer to W than K is no better; the place lies at most S along its way there, on ground of its movement area; A itself where staying is as good; none for a point or distance that is none; a type that flies: toward(A, W, S); one that does not move: A. The parameters bar.gho_* weigh the way (bar.gho_ahead_s 4: the enemies' velocities run that long)",
+              walk_clear(unit_type, point, point, elmos, elmos, elmos): point"the next place on a way from the first place to the second that keeps the first distance (the clearance) from ground the type cannot stand on, moved the second distance to the side (the lane: positive to the right of travel) out of a half-width of the third; the second place where the straight line there is clear, where there is no way, no terrain or a type that flies, and where the way needs a new map of ways and this think has made one; one that does not move: none",
+              wall_dist(unit_type, point): elmos "the point's distance to the nearest ground the type cannot stand on, the map's edge counted (0 on such ground); none without terrain, off the map and for a type that flies or does not move",
+              walk_enter(unit_type, point, point, unit_type): point "where a unit of the first type coming from the first place first reaches the ground of the second type containing the third place: the first cell of its shortest way that lies in that area (the shore it lands on, as that cell's centre; the first point where it starts in that area; none where there is no way or the third place has no area for the second type; a type that flies or no terrain: the third point; one that does not move: none)",
+              fire_share(unit_type, point): 1 "the share of the ground points around the place's cell (16 bearings at a quarter, a half, three quarters and the whole of the type's ground range) that a weapon of the type standing there reaches with a straight line clear of the ground: from bar.fire_muzzle_share (0.8) of its height above the ground to bar.fire_aim_elmos (16) above the target's (0: no ground weapon; no terrain: 1)",
+              fire_clear(unit_type, point, point): bool "a weapon of the type standing at the first place has a straight line clear of the ground to the second (its reach not counted)",
+              fire_place(unit_type, point, elmos): point "the place within the distance of the point, on a lattice of bar.fire_place_step_elmos (32), whose fire_share is the highest: of those within bar.fire_place_tol (0.05) of the best, the nearest; cells steeper than bar.fire_place_slope (0.3) and water (land for a type that floats) left out (no terrain, no ground weapon or no place left: the point)",
+              arc_clear(unit_type, point, point): bool "a shell of the type fired from the first place in the low arc passes over the ground to the second (its range not counted): from bar.arc_muzzle_share (0.88) of its height above the ground, never within bar.arc_margin_elmos (0) of it; true without terrain, without the map's gravity, for a type whose first ground weapon is no cannon and for places less than 16 apart",
+              arc_site(unit_type, unit_type, point, point, elmos, point): point "arc_site(T, BT, W, P, R, A): the place nearest to P within R, on a lattice of bar.arc_site_step_elmos (64) with P first, where a T hits A over the ground (arc_clear) and a BT standing at W can walk to: a dry cell of BT's movement area at W no steeper than bar.arc_site_slope (0.1), within T's ground range of A; none where there is none, without terrain or the map's gravity, for a T that fires no cannon and a BT that does not move",
+              build_place(unit_type, point, elmos): point "the nearest lattice place of bar.fire_place_step_elmos (32) within the distance of the point where a building of the type may stand: cells steeper than bar.fire_place_slope (0.3) left out, and cells, over the type's radius where the bridge sent it, outside the type's water depths (min_water_depth to max_water_depth; where the bridge sent none, no limit) left out (none where no place within the distance may stand; no terrain: the point)",
+              area_point(unit_type, point, point, elmos): point "the cell of the first place's movement area for the type nearest the second place, its centre, within the distance of it (none where the first place has no area, or no cell of it lies within the distance; a type that flies, or no terrain: the second point; one that does not move: none)",
+              shore_dist(point): elmos "the length of the shortest way from the place's cell to the nearest dry cell (its centre at or above the water's surface), over the cells (8-connected, a diagonal sqrt(2) cells): 0 on dry ground; none without terrain, off the map, or no dry cell",
+              area_cells(unit_type, point, elmos): set(point) "the places on a lattice of that step (at least 128) the type can reach from the point: each lattice point with a cell of the point's movement area within half the step, moved to that cell's centre; a type that flies or no terrain: every lattice point; one that does not move, or no area at the point: none of them";
+
+  -- Our units' fire: the full states carry, for every unit of ours that fired or dealt damage since the last one, its
+  -- weapons' firings (counted from their reload clocks: exact while it fires as fast as it reloads, at most that
+  -- otherwise) and the experience it gained, which the engine gives only for damage dealt to an enemy. Kept while the
+  -- unit is ours.
+  query       shots(own_unit): 1 "how often the unit's weapons fired since it was made",
+              fired_s(own_unit): s "the seconds since the unit's weapons last fired (never: 1,000,000 s)",
+              dealt_s(own_unit): s "the seconds since the unit last dealt damage to an enemy, at the full states' grain (never: 1,000,000 s)",
+              xp_of(own_unit): 1 "the experience the unit has gained (the engine's, from the bridge's fire record, summed; 0 with none)";
+
+  -- Air. The enemy's anti-air as the player knows it: an enemy unit of known type that does not fly and has a weapon
+  -- that hits aircraft only (the kinds' capability anti_air less the fighters: the Nettle and Thistle towers, the
+  -- Whistler, Jaguar, Crossbow and the other anti-air units), covering a circle of its air range. With
+  -- host.building_memory_s a tower is remembered longer than a unit, so a run can avoid a Nettle seen minutes ago.
+  query       aa_cover(point, elmos, tier): metal "the metal of the known enemy anti-air (not flying, with a weapon that hits aircraft only) whose air range plus the margin reaches the point",
+              aa_on_line(point, point, elmos, tier): metal "the same for the straight line between two points: the anti-air whose air range plus the margin reaches any point of it, each counted once (a bomber's way there and back)";
+
+  -- Orient's situations: the whole contest, and one fight per group of engaged fighters. A loop's `observe { record
+  -- whole every think keep ... }` keeps their vectors (at the full thinks); forms read them as metrics, e.g.
+  -- outranged_share(situation(self), self).
+  --
+  -- A binding that supports metrics declares its subset of the whole language (check 51): every clause, the core
+  -- action `mark`, and the reads of the loops' terms this host runs. A text may use any clause this host runs.
+  subset      clauses scope, in, priority, priority_as, give, fix, fill, max, yields, when, where, do, ladder, cap, relax,
+              sequence, while, until, for, at_least, cooldown, switch, held, claims, then, covers, critical,
+              each, enabled, score, wants, min, pick, switch_margin, inertia, together, sub, assign, throttle, within, refuse, cycle,
+              serves, runs, wakes, budget, goals, weights, observe, orient, decide, act, assess, spawn, subtasks, ordering,
+              depth_max, always, never, checked, pool, order, keep, take, rest, gain, threatens, attend, plan, expect,
+              remember, tally, report, continue, abort, change, record, propose, escalate, inform, bands, responses, policy,
+              takes, query, kept;
+  -- `kept`: a query kept per argument tuple.
+  subset      actions mark, raise, queue;
+  subset      reads situation, root, parent, children, members, places, was, trend, tier, capped, confidence, age, now,
+              first, draw, since;
+  situation   whole { sides self, opponent; anchor player; }
+  situation   fight in whole { sides self, opponent; anchor own_unit; found by fights(self); siblings partition; }
+  metric      outranged_share(s: situation, N: player): share roll max;
+  metric      force(whole, self)            by native fighters_value;
+  metric      force(whole, opponent, seen)  by native enemy_fighters_value;
+  metric      force(fight, self)            by native fight_value;
+  metric      force(fight, opponent, tier)  by native fight_enemy_value;
+  metric      force_ratio                   by reference;
+  metric      outranged_share(whole, self)  by native outranged_share;
+  metric      outranged_share(fight, self)  by native fight_outranged_share;
+
+  param       bar.*;
+  param       bar.*_s: number s;
+  param       bar.*_elmos: number elmos;
+  param       bar.*_metal: number metal;
+  param       bar.*_energy: number energy;
+  param       bar.*_health: number health;
+  param       bar.*_per_metal: number energy / metal;
+  param       host.*;
+  param       host.*_s: number s;
+  param       host.*_elmos: number elmos;
+}

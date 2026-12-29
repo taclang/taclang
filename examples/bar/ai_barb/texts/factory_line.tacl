@@ -1,0 +1,811 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- factory > factory_line, one a finished factory (construction turrets have no queue): its queue. By priority: the
+-- opener, its constructor and the units another task asked for, then the drawn fighters.
+
+
+tactic factory_line(F: own_unit) "one finished factory's queue: its opener, its constructor, its drawn fighters and the asked-for units"
+  rules    P2
+  runs     factory_opener, factory_builder_first, factory_draw, fb_vp_draw, sy_con, t2c_draw, t2c_note, aal_draw, aan_draw, rpt_draw,
+             lwn_draw, cxe_draw, gho_draw, ffl_draw, bw_draw, door_rally, isf_fac_builder, sc_tick, cqp_keep, isl_beaver_build,
+             lzr_draw, cqp_was, cn_note, prs_con_note
+
+-- A new factory's first units come in a fixed order, one of a few drawn by weight when it stands; the opener Blitz is
+-- built for its constructor's escort. One unit at a time: two orders at once would make the same one twice.
+rule factory_opener "a new factory makes its opener queue in order"
+  in       factory_line
+  where    G = open_ok; T = opener_type(F)
+  do       build(unit: F, type: T, at: pos(F), to: oesc_to(T)) if oesc_to(T) != none;
+           build(unit: F, type: T, at: pos(F), to: op_to(T)) if op_to(T) != none;
+           build(unit: F, type: T, at: pos(F)) otherwise
+  priority P1
+  -- The gates (G in the rules below): each is the first `where` of its rule and must stay first. The host reads `where`
+  -- before `when`, so a closed gate drops the rule before its draw, which fails for a factory without a table.
+  with     open_ok: own_unit = (F if fac_in_opener(F) and not op_float_builder(F) and line_free(F) and (opener_type(F) != none)
+                               and not cn_drive(F))  -- a constructor for the open metal spots goes first
+           oesc_to(T: unit_type): task = (task_of(opener_escort, opn_con_next)
+                if map_large and opn_con_next != none and opn_due(F) and T = option_of(F, opn_raider))
+           -- The T2 plants' openers are long and cqp_keep waits for their end: a Bull or a Gunslinger of the opener
+           -- itself goes to the set-aside while no probe is out and the set-aside is short of a group. What is built,
+           -- and in which order, does not change.
+           op_to(T: unit_type): task =
+             (cqp_pool_task if (type_is(T, bull) or type_is(T, gunslinger)) and cqp_live_n = 0 and cqp_keep_due0(F) and cqp_has_tgt)
+
+-- Constructors come before fighters while the builders' power lags the income, the opening's metal floats or the sea wants
+-- its own (con_due); not while the metal store floats with builders enough (fb_no_builder), and not while half the
+-- moving T1 constructors stand idle or guard a factory (fb_half_idle), unless the sea wants its own.
+rule factory_builder_first "after the opener, a factory makes its constructor while the builders' power lags the income (an active one on the coin's side)"
+  in       factory_line
+  where    G = pl_bf_ok; T = fac_builder(F)
+  when     (builder_due or op_float_builder(F) or con_due or cn_drive(F)) and unit_allowed(fac_builder(F)) and not bg_gated(fac_builder(F)) and not gantry_fac(F)
+           and not (rst_lab and unit_is(F, armada_advanced_vehicle_plant))
+           and not fb_no_builder and not (fb_half_idle and not con_due)
+           and (con_due or not t1c_base_full or not is_t1_type(fac_builder(F)))
+           and not cn_blocked(F, fac_builder(F))  -- no T1 constructor while one is free, past the ceiling or right after one
+  do       build(unit: F, type: T, at: pos(F))
+  with     pl_bf_ok: own_unit =
+             (F if (not fac_in_opener(F) or op_float_builder(F) or cn_drive(F)) and (builder_turn(F) or cn_drive(F)) and line_free(F) and not isf_fac(F))
+           con_due = F.done and type_of(F).water and not unit_is(F, advanced_factory)
+             and con_t != none and sea_cons_n < sea_cons_want
+           is_t1_type(T: unit_type) = T != none and t1_con_type(T)
+           con_t: unit_type =
+             argmin over T in {T in options(F) : class_of(T) = constructor and T.speed > 0 and sea_layer(T) = 1 and unit_allowed(T)} of T.cost
+
+-- The army's main source. One unit at a time while a constructor is due or the draw answers what the enemy has, else a
+-- batch; nothing while the metal runs short (factory_hold). On a small map a T1 constructor is never ordered in a batch.
+rule factory_draw "an active factory makes a unit drawn by its tier weight with the response, num_batch at a time"
+  in       factory_line
+  where    G = draw_ok; T = draw X in fac_options(F) by fac_w(F, X) once per (F, fac_made(F), yd_made)
+  when     not factory_hold
+  do       build(unit: F, type: T, at: pos(F)) if builder_due or resp_any or cn_due(F) or cn_small and cn_type(T);
+           build(unit: F, type: T, at: pos(F)) if flt_single(T);
+           build(unit: F, type: T, at: pos(F), batch: bar.num_batch) otherwise
+  priority P3
+  with     draw_ok: own_unit = (F if fac_active(F) and past_opener(F) and line_free(F) and not nv_yard_rest(F) and not t2r_lab(F))
+           resp_any = (tab_answers(armlab_units, armlab_col) if unit_is(F, armada_bot_lab);
+              tab_answers(armvp_units, armvp_col) if unit_is(F, armada_vehicle_plant);
+              tab_answers(armalab_units, armalab_col) if unit_is(F, armada_advanced_bot_lab);
+              tab_answers(armavp_units, armavp_col) if unit_is(F, armada_advanced_vehicle_plant);
+              gantry_fac(F) otherwise)
+           tab_answers(K: kind, C: fac_col) =
+             some T in kind_types(K) : type_param(T, C) > 0 and resp_of(T) > 0 and T.cost <= army_m
+
+-- With the metal store floating and builders enough, a vehicle plant whose tier then holds nothing to draw would stand
+-- idle: it takes the fighters of the tier below.
+rule fb_vp_draw "under the floating bank a vehicle plant whose top tier holds only builders makes a fighter of the tier below"
+  in       factory_line
+  where    G = fbvp_ok; T = draw X in {X in options(F) : fb_vp_w(X) > 0 and unit_allowed(X) and not bg_gated(X)} by fb_vp_w(X) once per (F, fac_made(F))
+  when     not factory_hold
+  do       build(unit: F, type: T, at: pos(F))
+  priority P3
+  with     fbvp_ok: own_unit =
+             (F if F.done and (not cmf_door_hold(F)) and queue_length(F) < bar.draw_queue and fac_active(F)
+                   and past_opener(F) and fb_vp_empty(F))
+
+-- The advanced shipyard's own constructors come before everything else it makes (P0).
+rule sy_con "the advanced shipyard makes its constructor for the sea's next tier while fewer than sy_cons stand"
+  in       factory_line
+  where    G = sy_ok; T = adv_con
+  when     T != none and adv_cons_n < bar.sy_cons and unit_allowed(T)
+  do       build(unit: F, type: T, at: pos(F))
+  priority P0
+  with     sy_ok: own_unit = (F if mg_sea_ok and type_of(F).water and unit_is(F, advanced_factory) and line_free(F))
+           adv_con: unit_type =
+             argmin over T in {T in options(F) : class_of(T) = constructor and T.speed > 0 and sy_t3_maker(T)} of T.cost
+           adv_cons_n: 1 = count({U in own(constructor) : sy_t3_maker(type_of(U))})
+
+-- T2 constructors: a T2 land factory makes its own while fewer (finished, in work and ordered) stand than wanted: one
+-- for every t2c_per_mex extractors left to upgrade, at least t2c_min_n, at most t2c_max_n. The vehicle plant only once
+-- two finished turrets reach it, or while no T2 bot lab stands; one in work at a time per factory, and from t2c_min_n
+-- on a fighter between two of the same factory (t2c_note).
+rule t2c_draw "a T2 land factory makes its own T2 constructor while fewer stand than wanted"
+  in       factory_line
+  where    G = t2c_ok; T = fac_builder(F)
+  when     t2c_is_t2_type(T) and unit_allowed(T) and not bg_gated(T) and t2c_have_n < want_n
+           and (t2c_live_n < bar.t2c_min_n or not t2c_was(F) or t2r_lab(F))
+  do       build(unit: F, type: T, at: pos(F))
+  priority P1
+  with     t2c_ok: own_unit =
+             (F if F.done and (unit_is(F, advanced_bot_lab) or unit_is(F, advanced_vehicle_plant))
+                    and fac_ok and line_free(F) and past_opener(F) and not t2c_in_work(F))
+           want_n: 1 = min(bar.t2c_max_n, max(bar.t2c_min_n, count(upgradable) / bar.t2c_per_mex))
+           fac_ok = unit_is(F, advanced_bot_lab)
+             or (unit_is(F, advanced_vehicle_plant) and (finished_turrets >= 1 + 1 or not lab_stands))
+           finished_turrets: 1 =
+             count({N in own_kind(construction_turret) : N.done and unit_within(N, pos(F), bar.nano_reach_elmos)})
+           lab_stands = count({G in own(factory) : G.done and unit_is(G, advanced_bot_lab)}) > 0
+
+-- t2c_was: this factory's last production was a T2 constructor: renewed until a fighter is in work at it
+rule t2c_note "a factory whose last production was a T2 constructor is marked until a fighter follows"
+  in       factory_line
+  do       mark t2c_was(F) for bar.think_s + bar.think_s
+             for F in own(factory) if t2c_last_con(F)
+  priority P3
+
+-- Known enemy aircraft that our mobile anti-air does not balance: the picked factory, tier 1 too, makes one more.
+rule aal_draw "a land factory makes mobile anti-air while the known air outweighs ours"
+  in       factory_line
+  when     aal_line_ok(F) and pc_aal_mine(F)
+  do       build(unit: F, type: aal_type(F), at: pos(F));
+           mark aal_sent(F) for bar.aal_build_s  -- the factory was given an anti-air unit lately
+
+-- The fleet's own anti-air, from the shipyard nearest the strongest fleet.
+rule aan_draw "a water factory makes an anti-air ship while armed aircraft threaten the fleet"
+  in       factory_line
+  when     aan_line_ok(F) and pc_aan_mine(F)
+  do       build(unit: F, type: aan_type(F), at: pos(F));
+           mark aan_sent(F) for bar.aan_build_s  -- the yard was given an anti-air ship lately
+
+-- The army out lacks repairers: the picked bot lab makes a Lazarus for its repair trail.
+rule rpt_draw "a bot lab makes a repairer while the army out has fewer than it wants"
+  in       factory_line
+  when     rpt_line_ok(F) and pc_rpt_mine(F)
+  do       build(unit: F, type: option_of(F, lazarus), at: pos(F), to: rpt_to) if rpt_to != none;
+           build(unit: F, type: option_of(F, lazarus), at: pos(F)) otherwise;
+           mark rpt_sent(F) for bar.rpt_build_s  -- the factory was given a repairer lately
+  with     rpt_to: task = (task_of(repair_trail, bjr_army) if rpt_body != none)
+
+-- cn_free: this T1 constructor is idle or helps a factory (renewed each think: since() is how long)
+-- cn_was: this factory's last production was a T1 constructor (renewed while it holds)
+rule cn_note "the free T1 constructors, and the factories whose last production was one, are noted"
+  in       factory_line
+  do       mark cn_free(B) for bar.think_s + bar.think_s for B in own(constructor) if cn_free_now(B);
+           mark cn_was(F) for bar.think_s + bar.think_s for F in own(factory) if cn_last(F)
+  priority P3
+
+-- prs_unmanned: while the enemy presses, a reactor or a plant was lately due with nobody to build it (keyed by our
+-- start)
+rule prs_con_note "while the enemy presses and enough T2 constructors stand, a due reactor or plant that has nobody is noted"
+  in       factory_line
+  do       mark prs_unmanned(my_start(self)) for bar.think_s + bar.think_s
+             if prs_press and t2c_have_n >= bar.prs_t2c_min and (prs_reactor_unmanned or prs_plant_unmanned)
+  priority P3
+
+-- The resting T1 bot lab still replaces lost Lazarus: one at a time, seldom, and only up to lzr_n.
+rule lzr_draw "the resting T1 bot lab makes a Lazarus now and then while fewer than a few stand"
+  in       factory_line
+  when     due
+  do       build(unit: F, type: option_of(F, lazarus), at: pos(F));
+           mark lzr_sent(my_start(self)) for bar.lzr_gap_s  -- the resting bot lab was given a Lazarus lately (keyed by our start)
+  with     due = lzr_lab(F) and lzr_short and not lzr_sent(my_start(self)) and F = lzr_pick
+             and queue_length(F) < bar.draw_queue and not cmf_door_hold(F) and option_of(F, lazarus) != none
+           lzr_pick: own_unit = argmin over G in {G in own(factory) : lzr_lab(G)} of dist(pos(G), my_start(self))
+
+-- When the enemy holds no land any more, it is shelled from the shore: the picked factory makes up to lwn_max_n
+-- long-range units.
+rule lwn_draw "while all land is ours, a land factory makes its longest-ranged unit of the long-range class"
+  in       factory_line
+  when     lwn_line_ok(F) and pc_lwn_mine(F)
+  do       build(unit: F, type: lwn_ftype(F), at: pos(F));
+           mark lwn_sent(F) for bar.lwn_build_s  -- the factory was given a long-range unit lately
+
+-- An exposed constructor without an escort, and no free fighter to give it: the picked factory builds one for it.
+rule cxe_draw "a factory builds the best-scored escort type while an exposed constructor has none and no fighter is free for it"
+  in       factory_line
+  when     cxe_line_ok(F) and pc_cxe_mine(F)
+  do       build(unit: F, type: cxe_opt(F), at: pos(F), to: cxe_to) if cxe_to != none;
+           build(unit: F, type: cxe_opt(F), at: pos(F)) otherwise;
+           mark cxe_sent(F) for bar.cxe_build_s  -- the factory was given an escort to build lately
+  -- The task that waits for the unit (none: it does not run): built `to:` it, the unit is the task's from its frame on.
+  with     cxe_to: task = (task_of(escort, cxe_next_b) if cxe_next_b != none and cxe_next_b = pc_cxe_far)
+
+-- Whatever closed the other draws, no factory stands idle while the metal store floats.
+rule ffl_draw "an idle factory draws a unit while the metal store floats"
+  in       factory_line
+  when     due and F.done and F.idle and queue_length(F) = 0 and not ffl_sent(F)
+           and not unit_is(F, construction_turret) and not cmf_door_hold(F) and not fac_in_opener(F) and not t1r_rest(F) and not t1r_first(F)
+           and ffl_type != none and not flt_rests(F) and not t2r_lab(F)
+  do       build(unit: F, type: ffl_type, at: pos(F));
+           mark ffl_sent(F) for bar.ffl_every_s  -- the factory was given a float draw lately
+  priority P3
+  with     due = ffl_fl(my_start(self)) and since(ffl_fl(my_start(self))) >= bar.ffl_s
+           -- What an idle factory builds while metal floats: the counter to the known enemy, else its dearest fighter.
+           ffl_type: unit_type =
+             (counter_for(F, remembered)                                                   if ffl_arm(counter_for(F, remembered));
+              argmax over T in {T in options(F) : ffl_arm(T)} of T.cost otherwise)
+           ffl_arm(T: unit_type) =
+             T != none and T.speed > 0 and T.dps > 0 and not T.air and class_of(T) = combat and unit_allowed(T)
+             and not flt_over(T, 1)
+
+-- Build weights of 0 can empty a factory's table: it then draws among its other fighters by build weight alone.
+rule bw_draw "a factory whose every table option is at build weight 0 draws its other fighters by their weights"
+  in       factory_line
+  where    G = pl_bw_ok; T = draw X in bw_fb_opts(F) by bw(X) once per (F, fac_made(F), yd_made)
+  when     not factory_hold
+  do       build(unit: F, type: T, at: pos(F))
+  priority P3
+  with     pl_bw_ok: own_unit = (F if fac_active(F) and past_opener(F) and line_free(F) and not nv_yard_rest(F) and fac_empty)
+           fac_empty = count(fac_options(F)) = 0 and (some X in options(F) : fac_w0(F, X) > 0 and not bw_ok(X))
+             and not fb_vp_empty(F) and count(bw_fb_opts(F)) > 0
+
+-- New units leave the yard by themselves; the rally point lies where all the factory's types can go.
+rule door_rally "a finished factory gets a rally point a short way out toward the centre, once"
+  in       factory_line
+  when     F.done and not unit_is(F, construction_turret) and not door_rallied(F)
+  do       move_to(unit: F, to: rally);
+           mark door_rallied(F) for bar.forever_s  -- the factory got its rally point
+  priority P3
+  -- Toward the map's centre; on a water map, where one of the factory's types cannot go there, at the nearest place
+  -- that type reaches.
+  with     rally: point = (toward(pos(F), map_centre, bar.door_rally_elmos)
+                  if not mg_water_map
+                     or rally_stuck(toward(pos(F), map_centre, bar.door_rally_elmos)) = none;
+              (area_point(rally_stuck(toward(pos(F), map_centre, bar.door_rally_elmos)), pos(F),
+                         toward(pos(F), map_centre, bar.door_rally_elmos), bar.mg_go_search_elmos)
+                 else pos(F)) otherwise)
+           -- The cheapest type of the factory that cannot go from it to P.
+           rally_stuck(P: point): unit_type =
+             argmin over T in {T in options(F) : T.speed > 0 and not T.air and not reachable(T, pos(F), P)} of T.cost
+
+-- An island factory has no opener: its first fighters secure the island, then come its constructors.
+rule isf_fac_builder "an island factory makes a constructor while fewer than isf_builders land constructors stand on its island, after its first fighters"
+  in       factory_line
+  where    G = isf_ok; T = isf_b_type(F)
+  when     unit_allowed(isf_b_type(F))
+  do       build(unit: F, type: T, at: pos(F))
+  priority P1
+  with     isf_ok: own_unit = (F if isf_builder_due and line_free(F) and (isf_b_type(F) != none))
+           isf_builder_due =
+             isf_fac(F) and land_cons_n(isf_area(pos(F))) < bar.isf_builders and isf_land_n(isf_area(pos(F))) >= bar.isf_first_units
+           land_cons_n(A: 1): 1 =
+             count({B in own(constructor) : (move_domain(type_of(B)) = 1 or isf_amph_cons(type_of(B))) and isf_area(pos(B)) = A})
+
+-- The scouts are Ticks where a bot lab stands; a dead one is replaced before the fighters (P1).
+rule sc_tick "a standing bot lab keeps sc_ticks Ticks for scouting and spotting"
+  in       factory_line
+  where    G = sc_ok; T = option_of(F, tick)
+  when     T != none and unit_allowed(T)
+  do       build(unit: F, type: T, at: pos(F))
+  priority P1
+  with     sc_ok: own_unit = (F if F.done and unit_is(F, armada_bot_lab) and queue_length(F) < bar.draw_queue
+                   and not fac_in_opener(F) and count(own_kind(tick)) < bar.sc_ticks
+                   and not isf_fac(F) and not scr_tick_short and not t1r_rest(F) and not t1r_first(F))
+
+-- The Ghosts that shadow the enemy's groups (military_ghost.tacl): one at a time, once the army and the energy carry
+-- them.
+rule gho_draw "a T2 bot lab makes a Ghost while fewer stand than the map wants and the energy carries one more"
+  in       factory_line
+  when     gho_due_now and gho_line_ok(F) and F = gho_line
+  do       build(unit: F, type: option_of(F, ghost), at: pos(F));
+           mark gho_sent(my_start(self)) for bar.gho_build_s  -- a Ghost was ordered lately (keyed by our start)
+
+-- The next probe's units are built ahead, for the probe's pool from their frame on, so that no other task takes them.
+rule cqp_keep "the factory that makes the probe's first choice of unit builds what the probe's pool still lacks"
+  in       factory_line
+  where    G = cqp_ok; T = keep_type; J = cqp_pool_task
+  when     T != none and unit_allowed(T) and J != none
+  do       build(unit: F, type: T, at: pos(F), to: J);
+           mark mix_probe(F) for bar.mix_probe_s  -- the factory was given a unit for the probes lately
+  priority P1
+  with     cqp_ok: own_unit = (F if F.done and (not cmf_door_hold(F))
+                   and queue_length(F) < bar.draw_queue and not fac_in_opener(F) and keep_due
+                   and not t1r_rest(F) and not t1r_first(F))
+           keep_type: unit_type = (option_of(F, bull) if unit_is(F, armada_advanced_vehicle_plant);
+              option_of(F, gunslinger) if unit_is(F, armada_advanced_bot_lab);
+              option_of(F, marauder) if gantry_fac(F))
+           -- F is to build for the set-aside: only while the probes have a target, and only the qualifying factory nearest our
+           -- start (with every one ordering, each would build a whole group).
+           keep_due = cqp_keep_due0(F) and cqp_has_tgt
+             and (
+                  count({G in own(factory) : G != F and cqp_keep_cand(G)
+                                                 and dist(pos(G), my_start(self)) < dist(pos(F), my_start(self))}) = 0)
+
+-- Island metal spots need a constructor that crosses water: the picked factory makes its cheapest one (a vehicle plant's
+-- Beaver).
+rule isl_beaver_build "while an island spot is free and due, one factory builds an island constructor"
+  in       factory_line
+  where    G = pl_isl_ok(F); T = isl_fac_opt(F)
+  when     pc_isl_mine(F)
+           and isl_beaver_due and unit_allowed(T) and not bg_gated(T)
+  do       build(unit: F, type: T, at: pos(F))
+
+-- The factory makes nothing: its yard is still blocked cmf_exit_s after units were sent out.
+query cmf_door_hold(F: own_unit): bool =
+    door_blocked(F) and cmf_door_tried(F) and since(cmf_door_tried(F)) >= bar.cmf_exit_s
+    -- an aircraft plant's queue is air_line's
+    or ap_fac(F) or yj_jam(F)  -- yj_jam: fighters stay in its yard
+
+query cqp_pool_task: task = task_of(probe_pool, my_start(self))
+
+-- cqp_res: a unit that has been in the set-aside. probe_pool lets it go while no land attack is under way; it still counts
+-- as set aside then, so no factory builds its replacement meanwhile.
+rule cqp_was "the units of the probes' set-aside are remembered"
+  in       factory_line
+  when     cqp_on
+  do       mark cqp_res(U) for bar.forever_s for U in {U in own(combat) : cqp_set_by(U)}
+  priority P1
+
+-- A unit that counts as set aside: in the pool, or idle and one a probe may take, or one of the pool's let go while no land
+-- attack is under way. The units of a running probe do not count, so the factory builds the next group while the first is out.
+query cqp_aside(U: own_unit): bool =
+    U.done and (cqp_set_by(U) or U.idle and spl_fit0(U) and cqp_free(U)
+                or cqp_res(U) and not cqp_land_out and not cqp_inprobe(U))
+query cqp_aside_mar_n: 1 = count({U in own(combat) : cqp_aside(U) and type_is(type_of(U), marauder)})
+query cqp_frame_n(K: kind): 1 =
+    count({U in own(combat) : not U.done and type_is(type_of(U), K)})
+
+-- F makes the best kind our plants can and the set-aside, with the units in production and on order, is short of a group:
+-- the gantry Marauders; the T2 vehicle plant Bulls while no Marauders come; the T2 bot lab Gunslingers while no T2 vehicle
+-- plant stands either. No island factory builds it.
+query cqp_keep_due0(F: own_unit): bool =
+    cqp_on and not isf_fac(F)
+    and ((unit_is(F, armada_advanced_vehicle_plant) and not mar_comes
+             and aside_bull_n + cqp_frame_n(bull) + cqp_ordered < bar.cqp_n_bull)
+         or (unit_is(F, armada_advanced_bot_lab) and not t1r_vp_up and not mar_comes
+             and aside_gun_n + cqp_frame_n(gunslinger) + cqp_ordered < bar.cqp_n_gun)
+         -- once Titans are affordable at most every other order of a Gantry goes to the probes
+         or (gantry_fac(F) and not (mix_on and mix_probe(F))
+             and cqp_aside_mar_n + cqp_frame_n(marauder) + cqp_ordered < bar.cqp_n_mar))
+  -- A group of Marauders is set aside, or one is in work or on order. A gantry busy with another unit makes none: the T2 plant's
+  -- Bulls go on then.
+  with     mar_comes = cqp_aside_mar_n >= bar.cqp_n_mar or cqp_frame_n(marauder) > 0
+             or (cqp_pool_task != none and ordered_to(cqp_pool_task, kind_type(marauder)) > 0)
+           aside_bull_n: 1 = count({U in own(combat) : cqp_aside(U) and type_is(type_of(U), bull)})
+           aside_gun_n: 1 = count({U in own(combat) : cqp_aside(U) and type_is(type_of(U), gunslinger)})
+
+-- the set-aside's build orders without a frame yet
+query cqp_ordered: 1 =
+    ordered_to(cqp_pool_task, none) if cqp_pool_task != none;
+    0 otherwise
+query cqp_keep_cand(F: own_unit): bool =
+    F.done and queue_length(F) < bar.draw_queue and not fac_in_opener(F) and cqp_keep_due0(F)
+    and not t1r_rest(F) and not t1r_first(F)
+
+-- The opener's next unit. On a map closed to land fighters one that the home guard needs no more of (mg_lf_w = 0) is
+-- replaced by the factory's constructor.
+query opener_base(F: own_unit): unit_type =
+    gt_opener_type if gt_fac(F);
+    fac_builder(F) if mg_closed and option_of(F, f2_opener_kind(F)) != none and mg_lf_w(option_of(F, f2_opener_kind(F))) = 0;
+    option_of(F, f2_opener_kind(F)) otherwise
+  with     gt_opener_type: unit_type = (raider if fac_made(F) = 0 and raider != none; gt_builder(F) otherwise)
+           raider: unit_type =
+             argmin over T in {T in options(F) : class_of(T) = combat and m_kind_of(T) = mk_raider and mg_reach_e(T)} of T.cost
+
+-- The builders' power, by build speed: every finished constructor and the commander, but no construction turret and
+-- no Lazarus (it has no build options).
+query builders_power: 1 =
+    sum over B in {B in own(constructor) + own(commander) : B.done and not unit_is(B, construction_turret)
+                                                           and count(options(B)) > 0}
+      of build_speed(type_of(B))
+
+-- Whether this recruit may be the constructor: always in an inactive factory, on a coin's side in an active one, tossed
+-- once per recruit.
+query builder_turn(F: own_unit): bool =
+    not fac_active(F) or op_float_builder(F) or draw chance(bar.half) once per (F, fac_made(F), yd_made)
+
+-- What the factory may draw: the types with a table weight that no limit or gate stops.
+query fac_options(F: own_unit): set(unit_type) = {T in options(F) : fac_w(F, T) > 0 and unit_allowed(T) and not bg_gated(T) and not sc_no_rover(T)
+                                                                     and not (fb_no_builder and class_of(T) = constructor) and not flt_over(T, 1)}
+
+-- Enough of our Lazarus stand idle: no factory makes another.
+define bg_on: bool = now() >= bar.bg_from_s
+define bg_laz_gate: bool = bg_on and bg_idle_laz >= bar.bg_k
+
+-- The opener's next kind: a vehicle plant makes a constructor first, then a Rover, then follows its table as the others.
+query f2_opener_kind(F: own_unit): kind =
+    param_kind(bar.armvp_builder_kind) if unit_is(F, armada_vehicle_plant) and fac_made(F) = 0;
+    param_kind(bar.vp_rover_kind)   if unit_is(F, armada_vehicle_plant) and fac_made(F) = 1;
+    fac_opener(F, fac_made(F))      otherwise
+
+-- While the metal store floats and at least fb_min_builders constructors stand, no factory makes another one past its
+-- opener: it draws a fighter (fb_no_builder).
+query fb_builders: 1 =
+    count({B in own(constructor) : B.done and type_of(B).speed > 0 and not unit_is(B, construction_turret)
+                                   and count(options(B)) > 0})
+
+define fb_no_builder: bool = float and fb_builders >= bar.fb_min_builders
+  with     float = metal_stock(self) >= bar.fb_bank_metal and metal_stock(self) >= metal_cap(self) * bar.fb_bank_share
+
+query fb_half_idle: bool =
+    now() >= bar.htl_front_from_s and t1_move_n >= bar.fb_half_min and t1_idle_n >= t1_move_n - t1_idle_n
+  -- Half of the moving T1 constructors idle or guarding a factory, from htl_front_from_s: no further T1 constructor.
+  with     t1_move_n: 1 = count({B in t1_cons : type_of(B).speed > 0})
+           t1_idle_n: 1 = count({B in t1_cons : type_of(B).speed > 0
+                                    and (B.idle or current_command(B) = task_guard and command_unit(B) != none
+                                                      and class_of(type_of(command_unit(B))) = factory)})
+
+-- The finished T1 constructors within t1c_base_elmos of a T1 factory of ours: at t1c_base_n or more no factory makes
+-- another (the opener, and the sea's and islands' needs, excepted). Those that stand there are kept.
+query t1c_at_base_n: 1 =
+    count({B in t1_cons : some F in own(factory) : fac_is_t1(F) and not unit_is(F, construction_turret)
+                                                  and unit_within(B, pos(F), bar.t1c_base_elmos)})
+define t1c_base_full: bool = t1c_at_base_n >= bar.t1c_base_n
+
+-- The T2 constructors: advanced land constructors (the bot and vehicle kinds of every faction).
+query t2c_is_t2_type(T: unit_type): bool =
+    T != none and class_of(T) = constructor and T.speed > 0 and not T.air and not T.water
+    and T.cost >= bar.energizer_cost_metal and not type_is(T, construction_turret)
+query t2c_live_n: 1 = count({U in own(constructor) : U.done and t2c_is_t2_type(type_of(U))})
+query t2c_work_n: 1 = count({U in own(constructor) : not U.done and t2c_is_t2_type(type_of(U))})
+query t2c_ordered_n: 1 =
+    count({F in own(factory) : command_type(F) != none and t2c_is_t2_type(command_type(F))
+                               and (command_unit(F) = none or command_unit(F).done)})
+define t2c_have_n: 1 = t2c_live_n + t2c_work_n + t2c_ordered_n
+query t2c_in_work(F: own_unit): bool =
+    (command_type(F) != none and t2c_is_t2_type(command_type(F)))
+    or (command_unit(F) != none and t2c_is_t2_type(type_of(command_unit(F))))
+query t2c_fighter_work(F: own_unit): bool =
+    command_type(F) != none and class_of(command_type(F)) = combat
+query t2c_last_con(F: own_unit): bool =
+    t2c_in_work(F) or (t2c_was(F) and not t2c_fighter_work(F))
+
+-- While the enemy presses (prs_press) the metal goes into ground units: a T2 land factory orders a T2 constructor only
+-- while fewer than prs_t2c_min live or are in work, or while a reactor or a plant is due and nobody is there to build
+-- it. Those two tests are dear, so prs_con_note makes them once a think and marks the result (prs_unmanned); a plant
+-- held back by the pressure (prs_on) is not due.
+query prs_reactor_unmanned: bool = ge_first_due and ge_first_b = none or ge_inv and ge_inv_one = none
+query prs_plant_unmanned: bool =
+    switch_due and not prs_on and not switch_energy_short and not factory_building
+    and not (some B in own(constructor) + own(commander) : eb_fac_b(B))
+query prs_t2c_held(T: unit_type): bool =
+    t2c_is_t2_type(T) and prs_press and t2c_have_n >= bar.prs_t2c_min
+    and not prs_unmanned(my_start(self))
+
+-- A vehicle plant whose table then leaves nothing to draw makes a fighter of the tier below instead of standing idle.
+query fb_vp_w(T: unit_type): 1 =
+    0 if mg_closed and mg_lf_w(T) = 0;  -- no stranded fighter beyond the home guard
+    bar.armvp_t4_armflash * bw(T) if type_is(T, blitz);
+    bar.armvp_t4_armstump * bw(T) if type_is(T, stout);
+    bar.armvp_t4_armpincer * bw(T) if type_is(T, pincer_unit);
+    bar.armvp_t4_armart * bw(T) if type_is(T, shellshocker);
+    bar.armvp_t4_armjanus * bw(T) if type_is(T, janus);
+    0 otherwise
+query fb_vp_empty(F: own_unit): bool =
+    fb_no_builder and unit_is(F, armada_vehicle_plant) and count(fac_options(F)) = 0
+
+-- T can build the sea's experimental factory.
+query sy_t3_maker(T: unit_type): bool = some X in type_options(T) : X.water and type_is(X, experimental_factory)
+
+-- A tier-1 factory rests once a tier-2 one stands, unless its place or the sea still needs it.
+query fac_active(F: own_unit): bool =
+    not fac_is_t1(F) or not t2_standing or gantry_float or bots_float or mg_closed and mg_fac_reach(type_of(F)) or isf_fac(F)
+    or nvm_t1_on(F)
+  -- A factory above tier 1 stands: a tier-1 factory is then inactive and makes only constructors (fac_active names the
+  -- exceptions).
+  with     t2_standing = count({G in own(factory) : G.done and not fac_is_t1(G) and not unit_is(G, construction_turret)}) > 0
+           -- A T1 bot lab draws fighters beside a T2 factory from rst_bots_metal in store, the vehicle plant from
+           -- gantry_float_metal; both only while energy does not stall.
+           bots_float = unit_is(F, armada_bot_lab)
+             and metal_stock(self) >= bar.rst_bots_metal and not energy_stalling
+
+-- A T1 factory rests behind its finished T2 counterpart: a vehicle plant behind a
+-- finished advanced vehicle plant, a bot lab behind a finished advanced bot lab (by kind, every faction's pair), and
+-- the metal store low. It reopens above t1r_open_share of the cap and rests again below t1r_close_share; between the
+-- shares the latch the store last crossed holds (t1r_hi/t1r_lo, noted by t1r_note in factory_upkeep). Never at rest:
+-- an island factory, a factory type whose fighters mostly reach on a closed map, a navy T1 factory, and while our
+-- moving constructors are fewer than t1r_min_cons. gantry_float and bots_float do not hold it open. The condition is
+-- costly, so t1r_note marks it once a think and every reader reads the mark (t1r_rest).
+query t1r_vp_up: bool = some G in own(factory) : G.done and unit_is(G, advanced_vehicle_plant)
+query t1r_lab_up: bool = some G in own(factory) : G.done and unit_is(G, advanced_bot_lab)
+query t1r_open: bool =
+    t1r_hi(my_start(self)) and (not t1r_lo(my_start(self)) or since(t1r_hi(my_start(self))) < since(t1r_lo(my_start(self))))
+query t1r_store_low: bool =
+    metal_stock(self) < metal_cap(self) * bar.t1r_close_share
+    or (metal_stock(self) <= metal_cap(self) * bar.t1r_open_share and not t1r_open)
+-- The same condition without the mark, for a factory's first think (the mark lands a think later): the latch's store
+-- test and the parameterless counterpart and builders tests only, with the same exceptions. Only the factory lines' own
+-- gates read it (line_free, sc_tick, cqp_keep, ffl_draw); the accounting readers read the mark alone.
+query t1r_first(F: own_unit): bool =
+    F.done and fac_is_t1(F)
+    and ((unit_is(F, vehicle_plant) and t1r_vp_up) or (unit_is(F, bot_lab) and t1r_lab_up))
+    and t1r_store_low and not isf_fac(F) and not (mg_closed and mg_fac_reach(type_of(F))) and not nvm_t1_on(F)
+    and fb_builders >= bar.t1r_min_cons
+
+-- The T2 land plants step back behind the Gantry as the T1 plants do behind them, once Titans are affordable and
+-- t2r_turrets construction turrets reach a finished Gantry: before that it cannot take the metal.
+define t3_up: bool = t3_on(my_start(self))
+-- The advanced vehicle plant rests with the T1 plants (t1r_note) while metal is not plenty; it has Bulls to make, so it
+-- goes by metal_plenty's numbers and not by the T1 plants' shares of a large store.
+query t2r_veh(F: own_unit): bool =
+    t3_up and F.done and unit_is(F, armada_advanced_vehicle_plant) and not metal_plenty and not isf_fac(F)
+    and fb_builders >= bar.t1r_min_cons
+-- The advanced bot lab makes no more fighters of its own accord: constructors, and anti-air and escorts when asked. Without
+-- an advanced vehicle plant it goes on, nobody else makes T2 fighters then.
+query t2r_lab(F: own_unit): bool =
+    t3_up and unit_is(F, armada_advanced_bot_lab) and t1r_vp_up and not isf_fac(F)
+
+-- Lazarus missing: fewer than lzr_n stand or are being built; one whose orders are refused does not count.
+query lzr_short: bool =
+    count({L in own_kind(lazarus) : not rj_out(L)}) < bar.lzr_n
+query lzr_lab(F: own_unit): bool = F.done and unit_is(F, bot_lab) and t1r_rest(F)
+
+-- The resting lab works, at low priority: on its Lazarus until it is done, and on what its queue still held when the rest
+-- began, which would keep the next order out.
+query lzr_open(F: own_unit): bool =
+    lzr_lab(F) and (lzr_makes or lzr_short and (queue_length(F) > 0 or not lzr_sent(my_start(self))))
+  with     lzr_makes = command_unit(F) != none and unit_is(command_unit(F), lazarus)
+
+-- Where the bases are close the opening's factories make army, not constructors, once we have owa_builders.
+query owa_no_builder: bool =
+    now() < bar.owa_until_s and owa_walk_s != none and owa_walk_s <= bar.owa_walk_s
+    and fb_builders >= bar.owa_builders
+
+-- No factory builds this type now. The opening's stop spares the constructors for the water and for an island.
+query bg_gated(T: unit_type): bool =
+    (type_is(T, lazarus) and bg_laz_gate) or owa_no_builder and class_of(T) = constructor and not T.water and not (isl_beaver_due and mg_is_isl_type(T))
+    or gate
+    or lwn_gate(T)
+    or sea_con_full(T)
+    or prs_t2c_held(T)
+    or sfo_noaa(my_start(self)) and aal_mob(T)
+  -- No factory builds another Lazarus. Keep reading the mark: the factories ask this per type, and the host refuses the
+  -- army's measures there.
+  with     gate = type_is(T, lazarus) and rpt_full(my_start(self))
+
+-- Our navy's metal is capped at nvm_beat times what we saw of the enemy's; none before we saw any.
+query nvm_cap: metal =
+    max(bar.nvm_min_metal, bar.nvm_beat * nvm_theirs) if nvm_theirs > 0;
+    0 otherwise
+
+query nvm_fac(F: own_unit): bool = type_of(F).water or nvm_hover_fac(type_of(F))
+query nvm_t1_on(F: own_unit): bool = nvm_short and F.done and fac_is_t1(F) and nvm_fac(F)
+query nv_yard_rest(F: own_unit): bool = ((nv_sea_won and type_of(F).water) or sea_start and nvm_fac(F) and not nvm_short or flt_rests(F)) and not shl_due
+
+-- The fleet's ceiling, over every reason to build warships (the sea's focus, the full store of nsp_bank_metal, the caps
+-- below): beyond flt_ceil_beat times the metal of the enemy's living ships known to us, or the floor, the shipyards
+-- order no warship, so the metal goes to the land army and the upgrades. A store over flt_ceil_full_share or
+-- flt_ceil_full_metal lifts it: the ceiling moves metal, it never leaves it lying. Constructors are not warships and go
+-- on.
+-- The ships in the yards, begun and ordered, count too, and no ship is ordered whose price brings the fleet more than
+-- flt_over_share over the ceiling.
+-- While the enemy presses (prs_press) the yards rest as at the ceiling, unless its living fleet known to us is worth
+-- more than ours: then warships, one at a time, up to that fleet's worth. A full store lifts this too. Not on a map
+-- without a land way (mg_closed): there the enemy's ground army comes by sea, and the ships stop it.
+-- Known: every enemy ship once identified and not known dead (nvm_navy_seen), or what is seen now if that is more. The
+-- host drops a ship from enemies() once we see its last place without it, so a submarine that dives would count as
+-- gone.
+query flt_theirs: metal tier remembered = max(flt_theirs_now, nvm_navy_seen)
+query flt_theirs_now: metal tier remembered =
+    sum over E in {E in enemies() : hull(E) and last_seen_s(E) <= bar.flt_ceil_mem_s} of enemy_cost(E)
+  with     hull(E: enemy) tier remembered =
+             enemy_type(E) != none and enemy_type(E).speed > 0 and class_of(enemy_type(E)) = combat
+             and (sea_type(enemy_type(E))
+                  or move_domain(enemy_type(E)) = bar.mg_dom_hover)
+query flt_ceil: metal =
+    max(bar.flt_ceil_floor_metal, bar.flt_ceil_beat * flt_theirs)
+query flt_store_full: bool = metal_stock(self) > min(metal_cap(self) * bar.flt_ceil_full_share, bar.flt_ceil_full_metal)
+-- The warships on their way: a factory's queue of them, the one begun included (read as the type of the one in work).
+query flt_coming: metal =
+    sum over F in {F in own(factory) : command_type(F) != none and mg_ship(command_type(F))}
+      of queue_length(F) * command_type(F).cost
+query flt_fleet: metal = nvs_ours + flt_coming
+query flt_full: bool = flt_fleet >= flt_ceil and not flt_store_full
+query flt_pressed: bool = prs_press and not mg_closed and flt_fleet >= flt_theirs and not flt_store_full
+query flt_rests(F: own_unit): bool =
+    (flt_full or flt_pressed) and (unit_is(F, shipyard) or unit_is(F, advanced_shipyard)) and not shl_due
+-- N ships of T would bring the fleet too far over the ceiling.
+query flt_over(T: unit_type, N: 1): bool =
+    T != none and mg_ship(T)
+    and flt_fleet + N * T.cost > (1 + bar.flt_over_share) * flt_ceil and not flt_store_full and not shl_due
+-- A ship ordered by itself and not in a batch: while the enemy presses, or where the batch would go too far over the
+-- ceiling.
+query flt_single(T: unit_type): bool =
+    T != none and mg_ship(T) and (prs_press or flt_over(T, bar.num_batch))
+
+query aal_due: bool =
+    aa_air_all > 0 and mobile_dps < aa_air_all / bar.aas_dps_metal
+    and aal_mobile_metal < aal_share * max(army_m, bar.aal_floor_metal)
+  with     mobile_dps: 1 = sum over U in aal_mobile of aad(type_of(U))
+query aal_type(F: own_unit): unit_type =
+    argmax over T in {T in options(F) : aal_mob(T) and unit_allowed(T) and not bg_gated(T)} of aad(T) / T.cost
+
+query aan_air: metal = aa_air_at(aan_base, bar.aan_near_elmos) + kill
+  with     kill: metal = (lost_near(aan_base, bar.aan_near_elmos, bar.aa_kill_s) if aan_hit(my_start(self)) and aan_base != none;
+              0 otherwise)
+query aan_due: bool =
+    sea_start and aan_air > 0 and aan_dps < aan_air / bar.aas_dps_metal
+    and aan_metal < bar.aan_cap_share * max(nvm_cap, nvm_ours)
+  with     aan_dps: 1 = sum over U in aan_ships of aad(type_of(U))
+           aan_metal: metal = sum over U in aan_ships of type_of(U).cost
+query aan_type(F: own_unit): unit_type =
+    argmax over T in {T in options(F) : aan_ship_t(T) and unit_allowed(T) and not flt_over(T, 1)} of aad(T)
+
+query lwn_ftype(F: own_unit): unit_type =
+    argmax over T in {T in options(F) : lwn_long(T) and unit_allowed(T)} of T.ground_range
+
+query cxe_opt(F: own_unit): unit_type =
+    argmax over T in {T in options(F) : cxe_type_ok_for(T, pc_cxe_far) and unit_allowed(T)} of cxe_duel(T)
+
+-- Our navy's metal without the ships that guard the anti-submarine zone (sps_ago): those hold a place, not the sea.
+query nvs_ours: metal = nvm_ours - sum over U in {U in own(combat) : sps_ago(U)} of type_of(U).cost
+
+-- The most metal our navy may hold; against an unknown navy at least nvs_inc_s seconds of our metal income.
+query nvs_cap: metal =
+    max(nvm_cap, bar.nvs_inc_s * metal_income_mean(self, bar.nvs_mean_n)) if nvs_unk(my_start(self));
+    nvm_cap otherwise
+
+-- The yards build warships: while the sea has our focus and while they must run without a pause (nsp_short) whatever
+-- the cap, else while our navy is under it.
+query nvm_short: bool = sfo_now or nsp_short or sea_start and nvs_ours < nvs_cap or shl_due
+
+-- A factory whose whole table is at weight 0 (bw_draw) draws among its other fighters, by their weights alone.
+query bw_fb_opts(F: own_unit): set(unit_type) =
+    {X in options(F) : class_of(X) = combat and X.speed > 0 and unit_allowed(X) and not bg_gated(X) and not sc_no_rover(X)
+                      and not flt_over(X, 1)}
+
+query nsp_cap: metal =
+    bar.nsp_inc_s * metal_income_mean(self, bar.nvs_mean_n) if sea_start and nsp_known;
+    0 otherwise
+query nsp_short: bool =
+    sea_start and nsp_known and (nvs_ours < nsp_cap or metal_stock(self) >= bar.nsp_bank_metal)
+
+query opn_raider: kind = param_kind(bar.opn_raider_kind)
+
+-- The large map's opener: the factory makes a constructor and a Blitz in turn, opn_n of each, then one Blitz more that
+-- goes where the others go.
+-- One more Blitz after the opener's turns of constructor and Blitz.
+query opn_due(F: own_unit): bool =
+    map_large and opn_raiders_n < bar.opn_n + 1 and not isf_fac(F)
+    and fac_builder(F) != none and option_of(F, opn_raider) != none
+
+-- The factory's next opener unit: the large map's turns; else the opener's list, with an island constructor in place of a
+-- constructor while island spots wait for one.
+query opener_type(F: own_unit): unit_type = opn_type if opn_due(F); cn_opener_sub(F) if cn_opener_skip(F);
+    isl_fac_opt(F) if isl_beaver_due and opener_base(F) != none and class_of(opener_base(F)) = constructor
+                      and isl_fac_opt(F) != none and unit_allowed(isl_fac_opt(F));
+    none if opener_base(F) != none and not bw_ok(opener_base(F));  -- a type of build weight 0 gives its turn to the draw
+    none if opener_base(F) != none and prs_t2c_held(opener_base(F));  -- as does a T2 constructor held while the enemy presses
+    opener_base(F) otherwise
+  with     opn_type: unit_type = (fac_builder(F) if opn_cons_n <= opn_raiders_n and opn_raiders_n < bar.opn_n;
+              option_of(F, opn_raider) otherwise)
+
+-- In the opening a full metal store with energy over half asks for one more constructor, and so does a field short of
+-- constructors (cfe_short, whatever the energy: what the plant makes instead needs energy too), but not in the opener's
+-- turns of a plant still in its opener.
+query op_float_builder(F: own_unit): bool = (now() < bar.op_window_s and now() >= bar.op_float_from_s
+    and (metal_stock(self) > bar.op_float_builder_metal and energy_stock(self) > energy_cap(self) * bar.half or cfe_short)
+    and unit_allowed(fac_builder(F))) and not (opn_due(F) and fac_in_opener(F))
+
+-- A tier-1 factory draws fighters again while the store floats gantry_float_metal and energy does not stall.
+define gantry_float: bool = metal_stock(self) >= bar.gantry_float_metal and not energy_stalling
+
+query isf_b_type(F: own_unit): unit_type =
+    argmin over T in {T in options(F) : isf_amph_cons(T)} of T.cost
+
+-- No Rover from the vehicle plant once a bot lab stands (the Rovers stay where a Tick does not reach).
+query sc_no_rover(T: unit_type): bool = type_is(T, rover) and lab_up
+                                        and not scr_tick_short
+  with     lab_up = count({F in own(factory) : F.done and unit_is(F, armada_bot_lab)}) > 0
+
+define mg_spots_n: 1 = count(metal_spots())
+
+
+query nv_long_type: unit_type =
+    argmax over T in {T in mg_types : mg_ship(T) and T.ground_range > 0} of T.ground_range
+query nv_long_range: elmos =
+    (max over T in {T in mg_types : mg_ship(T) and T.ground_range > 0} of T.ground_range)
+    else 0
+
+-- A known enemy building lies in reach of our longest-ranged ship.
+query nv_sea_targets: bool tier remembered =
+    nv_long_type != none
+    and (some E in enemies() : enemy_type(E) != none and enemy_type(E).speed = 0
+           and reachable_near(nv_long_type, mg_ship_site, enemy_pos(E), nv_long_range + bar.mg_reach_pad_elmos))
+
+-- The sea is ours for now: no enemy ship is known, and the fleet is large enough or has nothing to shell. The shipyard
+-- rests, and the metal goes to the other factories.
+define nv_sea_won: bool =
+    mg_closed and not mg_enemy_in_water and (nv_fleet_metal >= bar.nv_fleet_metal or not nv_sea_targets)
+
+query sea_cons_n: 1 = count({B in own(constructor) : type_of(B).speed > 0 and sea_layer(type_of(B)) = 1})
+query sea_open_n: 1 = count({S in metal_spots() : sea_spot(S) and not cq_taking(S)})
+
+-- One sea constructor for every sea_spots_per_con open wet spots, at least one (sea_cons_min on a map with a land way), at
+-- most sea_cons_max.
+query sea_cons_want: 1 = min(bar.sea_cons_max, max(least, sea_open_n / bar.sea_spots_per_con))
+  with     least: 1 = (bar.sea_cons_min if not mg_closed; 1 otherwise)
+
+query prod_lines(Pl: player): set(own_unit) = {F in own(factory) : F.done and not unit_is(F, construction_turret)}
+
+-- The wants: an escort, mobile anti-air, an anti-air ship, a repairer, a long-range unit, an island constructor. One
+-- factory serves a want at a time (busy while its order holds), the one nearest the place that wants the unit. The picks
+-- (pc_*_line, pc_*_mine) are defines: as queries they cost too many steps.
+query pc_from_start(P: point): point = P else my_start(self)
+
+-- The factory can take an order: finished and not resting, its queue short and its yard not blocked.
+define line_free(F: own_unit): bool = F.done and queue_length(F) < bar.draw_queue and not cmf_door_hold(F) and not t1r_rest(F) and not t1r_first(F)
+define past_opener(F: own_unit): bool = not fac_in_opener(F) or opener_type(F) = none
+
+-- The escort, for the constructor without one that is farthest out.
+query cxe_line_ok(F: own_unit): bool =
+    not cxe_sent(F) and line_free(F) and (short or oxp_short) and cxe_opt(F) != none
+    and past_opener(F)
+  -- A factory should build an escort: a constructor is out without one and no free fighter of its domain (land or sea)
+  -- fits, while the cap allows one more.
+  with     short =
+             cxe_on and count(cxe_bare) > 0 and (count({U in cxe_pool : cxe_ship_pool(U) = sea_con_noted(pc_cxe_far)}) = 0 or count(cxe_guards) >= cxe_cap)
+             and (not cxe_one or count(cxe_guards) < cxe_cap)  -- so the `or` above counts only before cxe_one_from_s
+           -- A factory should build a guard: an open extractor has no patrol, no fit fighter is free and the cap allows one more.
+           oxp_short =
+             oxp_on and count(oxp_pool) = 0 and count(oxp_guards) + 1 <= oxg_cap and (some X in oxg_open : not oxp_cov(X))
+query pc_cxe_far: own_unit = argmax over B in cxe_bare of dist(pos(B), my_start(self))
+query pc_cxe_pt: point = pos(pc_cxe_far) if pc_cxe_far != none; my_start(self) otherwise
+query pc_cxe_busy: bool = some G in prod_lines(self) : cxe_sent(G)
+
+define pc_cxe_mine(F: own_unit): bool = not pc_cxe_busy and F = (argmin over G in {G in prod_lines(self) : cxe_line_ok(G)} of dist(pos(G), pc_cxe_pt))
+
+-- Mobile anti-air, from a land factory.
+query aal_line_ok(F: own_unit): bool =
+    aal_due and not type_of(F).water and not aal_sent(F) and aal_type(F) != none and line_free(F)
+    and past_opener(F)
+query pc_aal_busy: bool = some G in prod_lines(self) : aal_sent(G)
+
+define pc_aal_mine(F: own_unit): bool = not pc_aal_busy and F = (argmin over G in {G in prod_lines(self) : aal_line_ok(G)} of dist(pos(G), my_start(self)))
+
+-- An anti-air ship, for the strongest fleet.
+query aan_line_ok(F: own_unit): bool =
+    aan_due and type_of(F).water and not aan_sent(F) and aan_type(F) != none and line_free(F) and not flt_rests(F)
+query pc_aan_pt: point = pc_from_start(aan_base)
+query pc_aan_busy: bool = some G in prod_lines(self) : aan_sent(G)
+
+define pc_aan_mine(F: own_unit): bool = not pc_aan_busy and F = (argmin over G in {G in prod_lines(self) : aan_line_ok(G)} of dist(pos(G), pc_aan_pt))
+
+-- A Lazarus, for the army out: not while the bank floats, and only where it can walk to the army.
+query rpt_line_ok(F: own_unit): bool =
+    short and not rpt_sent(F) and option_of(F, lazarus) != none and line_free(F)
+    and past_opener(F)
+    and draw_ok and not cn_blocked(F, option_of(F, lazarus))
+  with     short = rpt_body != none and count(rpt_pool) < rpt_want
+           -- The factory F may build a Lazarus for the army: builders are allowed now (fb_no_builder) and it could walk to the
+           -- body.
+           draw_ok = not fb_no_builder and option_of(F, lazarus) != none and reachable(option_of(F, lazarus), pos(F), rpt_body)
+query pc_rpt_pt: point = pc_from_start(rpt_body)
+query pc_rpt_busy: bool = some G in prod_lines(self) : rpt_sent(G)
+
+define pc_rpt_mine(F: own_unit): bool = not pc_rpt_busy and F = (argmin over G in {G in prod_lines(self) : rpt_line_ok(G)} of dist(pos(G), pc_rpt_pt))
+
+-- A long-range unit, for the bombardment.
+query lwn_line_ok(F: own_unit): bool =
+    lwn_act and n < bar.lwn_max_n and not lwn_sent(F) and line_free(F) and lwn_ftype(F) != none and not flt_rests(F)
+  with     n: 1 = count({U in own(combat) : lwn_act and lwn_long(type_of(U))})
+query pc_lwn_busy: bool = some G in prod_lines(self) : lwn_sent(G)
+
+define pc_lwn_mine(F: own_unit): bool = not pc_lwn_busy and F = (argmin over G in {G in prod_lines(self) : lwn_line_ok(G)} of dist(pos(G), my_start(self)))
+
+-- An island constructor, for the free island spot nearest our start.
+query isl_line_ok(F: own_unit): bool =
+    pl_isl_ok(F) != none and isl_fac_opt(F) != none
+    and isl_beaver_due and unit_allowed(isl_fac_opt(F)) and not bg_gated(isl_fac_opt(F))
+query pc_isl_busy: bool =
+    some G in prod_lines(self) : command_type(G) != none and command_type(G) = isl_fac_opt(G)
+query pc_isl_pt: point =
+    (argmin over S in isl_free_spots of dist(S, my_start(self))) else my_start(self)
+
+define pc_isl_mine(F: own_unit): bool = not pc_isl_busy and F = (argmin over G in {G in prod_lines(self) : isl_line_ok(G)} of dist(pos(G), pc_isl_pt))
+
+query pl_isl_ok(F: own_unit): own_unit =
+    F if line_free(F)
+
+query bud_b_builders: bool = bud_spend_builders(my_start(self))
+query bud_b_army: bool = bud_spend_army(my_start(self))
+
+-- The builders' power lags the income: the factories make a constructor (never under an army budget).
+define builder_due: bool =
+    (builders_power < inc_min / bar.one_metal * bar.buildpower) and not bud_b_army
+    or (bud_b_builders or bud_b_energy) and builders_power < (inc_min + bud_extra_m) / bar.one_metal * bar.buildpower
+
+-- Our island builders (hovercraft or amphibious constructors). One under construction counts twice, as unit and as its
+-- factory's order, so the cap errs on the low side.
+define isl_amphibious: 1 =
+    count({B in own(constructor) : mg_is_isl_type(type_of(B))})
+    + count({F in own(factory) : F.done and command_type(F) != none and class_of(command_type(F)) = constructor
+                                 and mg_is_isl_type(command_type(F))})
+
+-- The island spots without an extractor. Not open_spots, which leaves out the far spots at the start.
+query isl_free_spots: set(point) =
+    {S in metal_spots() : spot_free(S) and (isl_beaver_reaches(S) and not isl_ground_reaches(S) or mg_isl_spot(S))}
+
+-- The next island builder is due: as many as the free island metal is worth, up to isl_builders_max, from isl_from_s on,
+-- or at once where much of the map's metal lies on islands.
+query isl_beaver_due: bool =
+    (count(isl_free_spots) > 0 and (now() >= bar.isl_from_s or early) and isl_amphibious < bar.isl_builders_max
+                   and isl_amphibious * bar.isl_worth_per_builder_metal < isl_worth
+          )
+  with     early = mg_island_n >= mg_spots_n * bar.isl_early_share
+           isl_worth: metal = sum over S in isl_free_spots of spot_worth(S) * bar.mex_per_worth_metal / bar.mex_worth_units
+
+-- The factory's cheapest island builder (a vehicle plant's is the Beaver).
+query isl_fac_opt(F: own_unit): unit_type =
+    argmin over T in {T in options(F) : T in mg_isl_types} of T.cost
+
+-- No factory draws a unit: metal is short and the factories pull more of it than their share against the builders.
+query factory_hold: bool = metal_short and pull_f * pull_mtos * mob_ratio > pull_b

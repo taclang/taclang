@@ -1,0 +1,288 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- The factory tables: a factory's tier is the number of its bounds <factory>_inc<n>_metal that its income (min(metal,
+-- energy)) has reached; tier 0 also on empty energy for the two advanced plants. A unit's weight in that tier is the
+-- parameter <factory>_t<tier>_<unit>, or <factory>_a<tier>_<unit> while the enemy's aircraft outweigh our anti-air,
+-- mixed with the response below.
+
+-- The response to what the enemy has, by role, in metal: the enemies seen and not
+-- known destroyed against our finished units. A type of role R answers while the enemy has enough of a role R is good
+-- against and R is not yet its largest share of our army; its probability grows with the enemy's metal of that role over
+-- ours. Keep the sums queries: they are then computed once a think.
+define army_m: metal = fighters_value(self)
+query enemy_m_air: metal = enemy_value_seen(air_unit)
+query enemy_m(K: kind): metal = enemy_value_seen(K)
+query own_m(K: kind): metal = sum over U in {U in own_kind(K) : U.done} of type_of(U).cost
+-- One answer: E the enemy's metal of the role, O ours of the answering role, R the ratio up to which ours still
+-- answers, I the answer's importance, M the largest share of our army the role may take, C the unit's metal cost.
+query resp_term(E: metal, O: metal, R: 1, I: 1, M: 1, C: metal): 1 =
+    E / (O + bar.one_metal) * I if E * R >= O and O + C <= (army_m + C) * M;
+    0 otherwise
+-- A unit's weight in the draw: its probability R times (tier weight P + resp_weight) while it answers and costs no more than
+-- the army is worth; else its tier weight (at tier weight 0 it is never drawn). C: the unit's metal cost.
+query resp_mix(P: 1, R: 1, C: metal): 1 =
+    0 if P <= 0;
+    R * (P + bar.resp_weight) if R > 0 and C <= army_m;
+    P otherwise
+query resp_builderT2(C: metal): 1 =
+    max(max(resp_term(enemy_m(role_enemy_skirmish), own_m(role_own_builderT2), bar.resp_builderT2_v1_ratio, bar.resp_builderT2_v1_imp, bar.resp_builderT2_max_share, C),
+        resp_term(enemy_m(role_enemy_heavy), own_m(role_own_builderT2), bar.resp_builderT2_v2_ratio, bar.resp_builderT2_v2_imp, bar.resp_builderT2_max_share, C)),
+        resp_term(enemy_m(role_enemy_super), own_m(role_own_builderT2), bar.resp_builderT2_v3_ratio, bar.resp_builderT2_v3_imp, bar.resp_builderT2_max_share, C))
+
+-- The column of a factory's table in force: its income tier, an `a` column while the enemy's aircraft outweigh our
+-- anti-air. A column is named as its parameters are: armlab_t0 reads bar.armlab_t0_<unit>.
+enum        fac_field { fimp1, bspeed };  -- fields of a type: bar.fimp1_<unit>
+enum        fac_col { armlab_t0, armlab_t1, armlab_t2, armlab_t3, armlab_t4, armlab_t5, armlab_a0, armlab_a1, armlab_a2, armlab_a3, armlab_a4, armlab_a5,
+                      armvp_t0, armvp_t1, armvp_t2, armvp_t3, armvp_t4, armvp_t5, armvp_a0, armvp_a1, armvp_a2, armvp_a3, armvp_a4, armvp_a5,
+                      armalab_t0, armalab_t1, armalab_t2, armalab_t3, armalab_t4, armalab_a0, armalab_a1, armalab_a2, armalab_a3, armalab_a4,
+                      armavp_t0, armavp_t1, armavp_t2, armavp_t3, armavp_a0, armavp_a1, armavp_a2, armavp_a3 };
+query armlab_col: fac_col =
+    (armlab_a0 if air_table; armlab_t0 otherwise) if inc_min < bar.armlab_inc1_metal;
+    (armlab_a1 if air_table; armlab_t1 otherwise) if inc_min < bar.armlab_inc2_metal;
+    (armlab_a2 if air_table; armlab_t2 otherwise) if inc_min < bar.armlab_inc3_metal;
+    (armlab_a3 if air_table; armlab_t3 otherwise) if inc_min < bar.armlab_inc4_metal;
+    (armlab_a4 if air_table; armlab_t4 otherwise) if inc_min < bar.armlab_inc5_metal;
+    (armlab_a5 if air_table; armlab_t5 otherwise) otherwise
+query armvp_col: fac_col =
+    (armvp_a0 if air_table; armvp_t0 otherwise) if inc_min < bar.armvp_inc1_metal;
+    (armvp_a1 if air_table; armvp_t1 otherwise) if inc_min < bar.armvp_inc2_metal;
+    (armvp_a2 if air_table; armvp_t2 otherwise) if inc_min < bar.armvp_inc3_metal;
+    (armvp_a3 if air_table; armvp_t3 otherwise) if inc_min < bar.armvp_inc4_metal;
+    (armvp_a4 if air_table; armvp_t4 otherwise) if inc_min < bar.armvp_inc5_metal;
+    (armvp_a5 if air_table; armvp_t5 otherwise) otherwise
+query armalab_col: fac_col =
+    (armalab_a0 if air_table; armalab_t0 otherwise) if inc_min < bar.armalab_inc1_metal or energy_empty;
+    (armalab_a1 if air_table; armalab_t1 otherwise) if inc_min < bar.armalab_inc2_metal;
+    (armalab_a2 if air_table; armalab_t2 otherwise) if inc_min < bar.armalab_inc3_metal;
+    (armalab_a3 if air_table; armalab_t3 otherwise) if inc_min < bar.armalab_inc4_metal;
+    (armalab_a4 if air_table; armalab_t4 otherwise) otherwise
+query armavp_col: fac_col =
+    (armavp_a0 if air_table; armavp_t0 otherwise) if inc_min < bar.armavp_inc1_metal or energy_empty;
+    (armavp_a1 if air_table; armavp_t1 otherwise) if inc_min < bar.armavp_inc2_metal;
+    (armavp_a2 if air_table; armavp_t2 otherwise) if inc_min < bar.armavp_inc3_metal;
+    (armavp_a3 if air_table; armavp_t3 otherwise) otherwise
+-- The answer of a type to what the enemy has, by its first role (0: it answers nothing).
+query resp_of(T: unit_type): 1 =
+    anti_air(T.cost) if type_is(T, role_own_anti_air);
+    raider(T.cost) if type_is(T, role_own_raider);
+    scout(T.cost) if type_is(T, role_own_scout);
+    riot(T.cost) if type_is(T, role_own_riot);
+    assault(T.cost) if type_is(T, role_own_assault);
+    skirmish(T.cost) if type_is(T, role_own_skirmish);
+    artillery(T.cost) if type_is(T, role_own_artillery);
+    anti_heavy_ass(T.cost) if type_is(T, role_own_anti_heavy_ass);
+    heavy(T.cost) if type_is(T, role_own_heavy);
+    resp_builderT2(T.cost) if type_is(T, role_own_builderT2);
+    support(T.cost) if type_is(T, role_own_support);
+    0 otherwise
+  with     anti_air(C: metal): 1 =
+             resp_term(aa_air_all, aal_mobile_metal, bar.resp_anti_air_v1_ratio, bar.resp_anti_air_v1_imp, aal_share, C)
+           raider(C: metal): 1 =
+             max(max(resp_term(enemy_m(role_enemy_scout), own_m(role_own_raider), bar.resp_raider_v1_ratio, bar.resp_raider_v1_imp, bar.resp_raider_max_share, C),
+                 resp_term(enemy_m(role_enemy_raider), own_m(role_own_raider), bar.resp_raider_v2_ratio, bar.resp_raider_v2_imp, bar.resp_raider_max_share, C)),
+                 resp_term(enemy_m(role_enemy_artillery), own_m(role_own_raider), bar.resp_raider_v3_ratio, bar.resp_raider_v3_imp, bar.resp_raider_max_share, C))
+           scout(C: metal): 1 =
+             max(max(resp_term(enemy_m(role_enemy_scout), own_m(role_own_scout), bar.resp_scout_v1_ratio, bar.resp_scout_v1_imp, bar.resp_scout_max_share, C),
+                 resp_term(enemy_m(role_enemy_artillery), own_m(role_own_scout), bar.resp_scout_v2_ratio, bar.resp_scout_v2_imp, bar.resp_scout_max_share, C)),
+                 resp_term(enemy_m(role_enemy_anti_heavy_ass), own_m(role_own_scout), bar.resp_scout_v5_ratio, bar.resp_scout_v5_imp, bar.resp_scout_max_share, C))
+           riot(C: metal): 1 =
+             max(resp_term(enemy_m(role_enemy_raider), own_m(role_own_riot), bar.resp_riot_v1_ratio, bar.resp_riot_v1_imp, bar.resp_riot_max_share, C),
+                 resp_term(enemy_m(role_enemy_skirmish), own_m(role_own_riot), bar.resp_riot_v2_ratio, bar.resp_riot_v2_imp, bar.resp_riot_max_share, C))
+           assault(C: metal): 1 =
+             max(max(resp_term(enemy_m(role_enemy_static), own_m(role_own_assault), bar.resp_assault_v1_ratio, bar.resp_assault_v1_imp, bar.resp_assault_max_share, C),
+                 resp_term(enemy_m(role_enemy_skirmish), own_m(role_own_assault), bar.resp_assault_v2_ratio, bar.resp_assault_v2_imp, bar.resp_assault_max_share, C)),
+                 resp_term(enemy_m(role_enemy_riot), own_m(role_own_assault), bar.resp_assault_v3_ratio, bar.resp_assault_v3_imp, bar.resp_assault_max_share, C))
+           skirmish(C: metal): 1 =
+             max(max(resp_term(enemy_m(role_enemy_assault), own_m(role_own_skirmish), bar.resp_skirmish_v1_ratio, bar.resp_skirmish_v1_imp, bar.resp_skirmish_max_share, C),
+                 resp_term(enemy_m(role_enemy_riot), own_m(role_own_skirmish), bar.resp_skirmish_v2_ratio, bar.resp_skirmish_v2_imp, bar.resp_skirmish_max_share, C)),
+                 resp_term(enemy_m(role_enemy_skirmish), own_m(role_own_skirmish), bar.resp_skirmish_v3_ratio, bar.resp_skirmish_v3_imp, bar.resp_skirmish_max_share, C))
+           artillery(C: metal): 1 =
+             resp_term(enemy_m(role_enemy_static), own_m(role_own_artillery), bar.resp_artillery_v1_ratio, bar.resp_artillery_v1_imp, bar.resp_artillery_max_share, C)
+           anti_heavy_ass(C: metal): 1 =
+             max(max(max(resp_term(enemy_m(role_enemy_static), own_m(role_own_anti_heavy_ass), bar.resp_anti_heavy_ass_v1_ratio, bar.resp_anti_heavy_ass_v1_imp, bar.resp_anti_heavy_ass_max_share, C),
+                 resp_term(enemy_m(role_enemy_skirmish), own_m(role_own_anti_heavy_ass), bar.resp_anti_heavy_ass_v2_ratio, bar.resp_anti_heavy_ass_v2_imp, bar.resp_anti_heavy_ass_max_share, C)),
+                 resp_term(enemy_m(role_enemy_heavy), own_m(role_own_anti_heavy_ass), bar.resp_anti_heavy_ass_v3_ratio, bar.resp_anti_heavy_ass_v3_imp, bar.resp_anti_heavy_ass_max_share, C)),
+                 resp_term(enemy_m(role_enemy_anti_heavy_ass), own_m(role_own_anti_heavy_ass), bar.resp_anti_heavy_ass_v4_ratio, bar.resp_anti_heavy_ass_v4_imp, bar.resp_anti_heavy_ass_max_share, C))
+           heavy(C: metal): 1 =
+             max(resp_term(enemy_m(role_enemy_static), own_m(role_own_heavy), bar.resp_heavy_v1_ratio, bar.resp_heavy_v1_imp, bar.resp_heavy_max_share, C),
+                 resp_term(enemy_m(role_enemy_skirmish), own_m(role_own_heavy), bar.resp_heavy_v2_ratio, bar.resp_heavy_v2_imp, bar.resp_heavy_max_share, C))
+           support(C: metal): 1 =
+             max(resp_term(enemy_m(role_enemy_skirmish), own_m(role_own_support), bar.resp_support_v1_ratio, bar.resp_support_v1_imp, bar.resp_support_max_share, C),
+                 resp_term(enemy_m(role_enemy_assault), own_m(role_own_support), bar.resp_support_v2_ratio, bar.resp_support_v2_imp, bar.resp_support_max_share, C))
+-- A type's weight in a column, with the response mixed in.
+query tab_w(T: unit_type, C: fac_col): 1 = resp_mix(type_param(T, C), resp_of(T), T.cost)
+
+-- armlab (armada_bot_lab)
+query armlab_ou(F: own_unit): 1 = draw uniform(0, 1) once per F
+
+-- armvp (armada_vehicle_plant)
+query armvp_ou(F: own_unit): 1 = draw uniform(0, 1) once per F
+query armvp_opener(F: own_unit, N: 1): kind =
+    q0 if armvp_ou(F) < bar.armvp_o0_cum;
+    q1 if armvp_ou(F) < bar.armvp_o1_cum;
+    q2 otherwise
+  with     q0: kind = (rows 1 .. 9: param_kind(bar.armvp_o0_op#_kind) if N < bar.armvp_o0_op#_end)
+           q1: kind = (rows 1 .. 9: param_kind(bar.armvp_o1_op#_kind) if N < bar.armvp_o1_op#_end)
+           q2: kind = (rows 1 .. 9: param_kind(bar.armvp_o2_op#_kind) if N < bar.armvp_o2_op#_end)
+
+
+-- armavp (armada_advanced_vehicle_plant)
+query armavp_ou(F: own_unit): 1 = draw uniform(0, 1) once per F
+
+-- A finished advanced bot lab of ours stands: T2 constructors then come from it, not from the vehicle plant.
+query rst_lab: bool =
+    count({G in own(factory) : G.done and unit_is(G, armada_advanced_bot_lab)}) > 0
+
+-- The late mix: on once a Titan costs at most mix_titan_s of our mean metal income. From then on the
+-- Gantries draw Titans, no Razorbacks and no Lunkheads, and more Starlights stand beside the Bulls.
+define mix_on: bool = not mg_closed
+    and gantry_mean_m * bar.mix_titan_s >= kind_type(titan).cost
+-- The enemy has shown a heavy land unit, of any faction, by its cost.
+query mix_heavy: bool tier remembered =
+    some E in enemies() : enemy_type(E) != none and enemy_type(E).speed > 0 and enemy_type(E).dps > 0 and not enemy_type(E).air
+                          and not enemy_type(E).water and enemy_type(E).cost >= bar.mix_heavy_metal
+
+-- A constructor of the first tier: it moves and is cheap.
+query t1_con_type(T: unit_type): bool = class_of(T) = constructor and T.speed > 0 and T.cost < bar.energizer_cost_metal
+
+-- A type's weight in a factory's draw: the table's, times its build weight (bw) and the shipyards' factors (nds_w, nt2_w).
+query fac_w(F: own_unit, T: unit_type): 1 = fac_w0(F, T) * bw(T)
+    * w
+  with     w: 1 = nds_w * nt2_w
+           -- The first shipyard builds the destroyer most.
+           nds_w: 1 = (bar.nds_k if type_of(F).water and not unit_is(F, advanced_factory)
+                           and T = option_of(F, param_kind(bar.nds_kind));
+              1 otherwise)
+           -- The Advanced Shipyard prefers combat ships with a water weapon: only those hit submarines and a commander in the water.
+           nt2_w: 1 = (bar.nt2_wet_k if sea_start and type_of(F).water and unit_is(F, advanced_factory)
+                               and class_of(T) = combat and T.water_dps > 0;
+              1 otherwise)
+query fac_w0(F: own_unit, T: unit_type): 1 =
+    0 if rst_out or dry_map_out(T);
+    0 if star_cap or fat_cap;
+    0 if mix_out;
+    0 if rst_lab and unit_is(F, armada_advanced_vehicle_plant) and class_of(T) = constructor;
+    0 if (t1c_base_full or fb_half_idle) and t1_con_type(T);  -- no T1 constructor past t1c_base_n at the base, nor in the draw while half of them stand idle
+    0 if cn_blocked(F, T);  -- Nor while one is free, past the ceiling, or right after one from this plant
+    -- A fleet of ours shells the enemy's base and lacks guns: the yards draw only guns, the most damage per metal most.
+    shl_w(T) if shl_yard(F) and class_of(T) != constructor;
+    w if fac_due and not gantry_fac(F);  -- submarines seen: only what hits in the water (not the gantry)
+    mix_w if isf_fac(F);  -- an island factory's own mix
+    w_tab * isf_w otherwise  -- the home guard's cap on fighters that cannot leave (mg_lf_w)
+  -- These ground fighters weigh 0, except where land units cannot reach the enemy
+  -- (mg_closed: there the amphibious ones stay). Anti-air, repairers and the mobile radar and jammer are not touched.
+  with     rst_out = not mg_closed
+             and type_is(T, weak_ground_fighter)
+           -- Starlights and Fatboys are capped: while the ratio is already met they weigh 0 (a ratio test at no Bull or
+           -- Gunslinger at all would weigh 0 for ever, so it asks for at least one of them first).
+           star_cap = type_is(T, starlight) and count(own_kind(bull)) > 0
+             and count(own_kind(starlight)) >= star_share * count(own_kind(bull))
+           star_share: 1 = (bar.mix_star_per_bull if mix_on; bar.rst_star_per_bull otherwise)
+           mix_out = (type_is(T, razorback) or type_is(T, lunkhead)) and mix_on
+           fat_cap = type_is(T, fatboy) and count(own_kind(gunslinger)) > 0
+             and count(own_kind(fatboy)) >= bar.rst_fat_per_gun * count(own_kind(gunslinger))
+           w: 1 = (1 if as_type(T); 0 otherwise)
+           fac_due = due and (some T in options(F) : as_type(T) and unit_allowed(T))
+           mix_w: 1 = (0              if class_of(T) = constructor or count(type_options(T)) > 0;
+              bar.isf_lr_w   if isf_lr(T);
+              bar.isf_amph_w if isf_amph(T);
+              1              if isf_normal(T) and (normal_n(isf_area(pos(F))) < bar.isf_normal_max or isf_incursion(isf_area(pos(F))));
+              0              otherwise)
+           w_tab: 1 = (tab_w(T, armlab_col) if unit_is(F, armada_bot_lab);
+              tab_w(T, armvp_col) if unit_is(F, armada_vehicle_plant);
+              tab_w(T, armalab_col) if unit_is(F, armada_advanced_bot_lab);
+              tab_w(T, armavp_col) if unit_is(F, armada_advanced_vehicle_plant);
+              gantry_w if gantry_fac(F);
+              gt_w if gt_fac(F); 0 otherwise)  -- a factory without a table
+           -- An island factory makes land fighters until its island's army is large enough; then the closed map's weight counts.
+           isf_w: 1 = (1 if isf_fac(F) and isf_land_fighter(T) and isf_army(isf_area(pos(F))) < bar.isf_army_metal;
+              mg_lf_w(T) otherwise)
+           due = as_sub_seen(my_start(self)) and as_ours < max(bar.as_min, as_foe_subs * bar.as_ratio)
+           normal_n(A: 1): 1 = count({U in isf_isl_units : isf_area(pos(U)) = A and isf_normal(type_of(U))})
+           isf_incursion(A: 1) tier remembered =
+             some E in enemies() : armed_mover(E) and last_seen_s(E) <= bar.isf_incursion_s and isf_area(enemy_pos(E)) = A
+           gantry_w: 1 = (bar.gantry_w_vang * (1 + bar.gantry_w_vang_tower * min(lr_towers, 1)) if type_is(T, vanguard);
+              bar.gantry_w_raz * (1 + bar.gantry_w_raz_heavy * min(heavies, 1))    if type_is(T, razorback);
+              bar.gantry_w_mar                                                         if type_is(T, marauder);
+              bar.gantry_w_thor                                                        if type_is(T, thor);
+              bar.mix_w_titan * (1 + bar.mix_w_titan_heavy)                            if type_is(T, titan) and mix_on and mix_heavy;
+              bar.mix_w_titan                                                          if type_is(T, titan) and mix_on;
+              bar.gantry_w_titan                                                       if type_is(T, titan);
+              0 otherwise)
+           gt_w: 1 = (0                    if mg_torp(T) and not mg_enemy_in_water;
+              0                    if class_of(T) = combat and not mg_reach_e(T);
+              bar.gt_w_raider      if class_of(T) = combat and m_kind_of(T) = mk_raider;
+              bar.gt_w_artillery   if class_of(T) = combat and m_kind_of(T) = mk_arty;
+              bar.gt_w_assault     if class_of(T) = combat and m_kind_of(T) = mk_defend;
+              bar.gt_w_torp        if mg_torp(T);
+              0                    if class_of(T) = combat;
+              bar.gt_w_builder     if class_of(T) = constructor and T.speed > 0 and count(type_options(T)) > 0;
+              0                    otherwise)
+           isf_army(A: 1): metal = sum over U in {U in isf_isl_units : isf_area(pos(U)) = A} of type_of(U).cost
+           as_ours: 1 = count({U in own(combat) : as_type(type_of(U))})
+           -- The gantry's draw weights (gantry_w): more Vanguards against known long-range towers, more Razorbacks against heavies.
+           lr_towers: 1 tier remembered =
+             count({T in enemies() : foe_tower(T) and enemy_type(T).ground_range >= bar.gantry_lr_elmos})
+           heavies: 1 = enemy_count_seen(vanguard) + enemy_count_seen(thor) + enemy_count_seen(titan) + enemy_count_seen(fatboy)
+query fac_opener(F: own_unit, N: 1): kind =
+    opener if unit_is(F, armada_bot_lab);
+    armvp_opener(F, N) if unit_is(F, armada_vehicle_plant);
+    armalab_q0 if unit_is(F, armada_advanced_bot_lab);
+    armavp_opener if unit_is(F, armada_advanced_vehicle_plant)
+  with     opener: kind = (q0 if armlab_ou(F) < bar.armlab_o0_cum; q1 if armlab_ou(F) < bar.armlab_o1_cum; q2 otherwise)
+           -- While a finished advanced bot lab stands this plant makes no constructor:
+           -- its opener constructor becomes a Bull.
+           armavp_opener: kind = (bull if rst_lab and opener0 = armada_advanced_construction_vehicle; opener0 otherwise)
+           q0: kind = (rows 1 .. 9: param_kind(bar.armlab_o0_op#_kind) if N < bar.armlab_o0_op#_end)
+           q1: kind = (rows 1 .. 9: param_kind(bar.armlab_o1_op#_kind) if N < bar.armlab_o1_op#_end)
+           q2: kind = (rows 1 .. 9: param_kind(bar.armlab_o2_op#_kind) if N < bar.armlab_o2_op#_end)
+           armalab_q0: kind = (rows 1 .. 11: param_kind(bar.armalab_o0_op#_kind) if N < bar.armalab_o0_op#_end)
+           opener0: kind = (armavp_q0 if armavp_ou(F) < bar.armavp_o0_cum; armavp_q1 otherwise)
+           armavp_q0: kind = (rows 1 .. 10: param_kind(bar.armavp_o0_op#_kind) if N < bar.armavp_o0_op#_end)
+           armavp_q1: kind = (rows 1 .. 10: param_kind(bar.armavp_o1_op#_kind) if N < bar.armavp_o1_op#_end)
+query fac_op_len(F: own_unit): 1 =
+    op_len if unit_is(F, armada_bot_lab);
+    armvp_op_len if unit_is(F, armada_vehicle_plant);
+    bar.armalab_o0_op11_end if unit_is(F, armada_advanced_bot_lab);
+    armavp_op_len if unit_is(F, armada_advanced_vehicle_plant);
+    bar.gt_op_len if gt_fac(F);
+    0 otherwise
+  with     op_len: 1 = (bar.armlab_o0_op9_end if armlab_ou(F) < bar.armlab_o0_cum;
+              bar.armlab_o1_op9_end if armlab_ou(F) < bar.armlab_o1_cum;
+              bar.armlab_o2_op9_end otherwise)
+           armvp_op_len: 1 = (bar.armvp_o0_op9_end if armvp_ou(F) < bar.armvp_o0_cum;
+              bar.armvp_o1_op9_end if armvp_ou(F) < bar.armvp_o1_cum;
+              bar.armvp_o2_op9_end otherwise)
+           armavp_op_len: 1 = (bar.armavp_o0_op10_end if armavp_ou(F) < bar.armavp_o0_cum; bar.armavp_o1_op10_end otherwise)
+query fac_made(F: own_unit): 1 =
+    made(armlab_units) if unit_is(F, armada_bot_lab);
+    made(armvp_units) if unit_is(F, armada_vehicle_plant);
+    made(armalab_units) if unit_is(F, armada_advanced_bot_lab);
+    made(armavp_units) if unit_is(F, armada_advanced_vehicle_plant);
+    gantry_made if gantry_fac(F);
+    gt_made if gt_fac(F); 0 otherwise
+  with     gantry_made: 1 = made(vanguard) + made(razorback) + made(marauder) + made(thor) + made(titan) + made(lunkhead)
+           gt_made: 1 = count({U in own(combat) + own(constructor) : type_of(U) in options(F)})
+-- The draws of a factory are rolled once per (F, fac_made(F), yd_made). A yard's fac_made counts its units alive, so
+-- that after a loss it alone would draw the same ship again; yd_made only rises: the ships ever made by all our yards
+-- (made() takes no unit type, so the ship roles are named; a support ship with no role is not counted). fac_made also
+-- says whether the factory is in its opener.
+query yd_made: 1 =
+    made(ship_raider) + made(ship_frigate) + made(ship_destroyer) + made(ship_cruiser) + made(ship_artillery)
+    + made(ship_heavy) + made(ship_patrol) + made(battle_sub) + made(submarine) + made(sub_hunter)
+query fac_builder(F: own_unit): unit_type =
+    option_of(F, param_kind(bar.armlab_builder_kind)) if unit_is(F, armada_bot_lab);
+    option_of(F, param_kind(bar.armvp_builder_kind)) if unit_is(F, armada_vehicle_plant);
+    option_of(F, param_kind(bar.armalab_builder_kind)) if unit_is(F, armada_advanced_bot_lab);
+    option_of(F, param_kind(bar.armavp_builder_kind)) if unit_is(F, armada_advanced_vehicle_plant);
+    gt_builder(F) if gt_fac(F)
+query fac_is_t1(F: own_unit): bool = not unit_is(F, advanced_factory) and not gantry_fac(F)
+-- A factory type's importance during the game (at 0 it is never chosen after the start), and whether it is a support
+-- factory (built in the base).
+query fac_imp1(T: unit_type): 1 = type_param(T, fimp1)
+query fac_support(T: unit_type): bool =
+    (type_is(T, advanced_factory) or type_is(T, experimental_gantry_armshltx) or type_is(T, armada_aircraft_plant))
+    and not type_is(T, armada_advanced_shipyard)
+-- A builder type's build speed from its parameter bspeed; another type's from its own build power.
+query build_speed(T: unit_type): 1 =
+    type_param(T, bspeed) if type_param(T, bspeed) > 0;
+    T.build_power / kind_type(param_kind(bar.bp_ref_kind)).build_power * bar.bp_ref_barb otherwise

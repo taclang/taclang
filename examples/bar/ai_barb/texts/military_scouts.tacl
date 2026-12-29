@@ -1,0 +1,258 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > scout_route, one a scout: its walk, its watch and its flight. military > scout_jobs: to the places unseen
+-- longest. military > snipe and scout_answer: a scout at a bare extractor or constructor, or at a raider at our
+-- economy.
+
+enum        sc_notes { sc_goal_at };              -- a scout's goal, noted
+
+-- One scout's way in the opening: out toward the enemy's base, then the patrol before it, and its flight from danger.
+tactic scout_route(S: own_unit) "one scout: the opening's trip out, its patrol, its flight from a danger"
+  rules    P2
+  continue while S in scout_keys(self)
+
+-- The opening's scouts must live: one with an enemy near that can kill it turns back at once, to the watch post on the road
+-- if that is clear, else to our base's edge, and stays away for op_scout_back_s.
+-- op_scout_fled: the scout turned from a danger lately
+rule op_scout_flee "in the opening a scout turns back as soon as an enemy that can kill it comes near"
+  do       move_to(unit: U, to: op_flee_to(U))
+             for U in op_sc_mine(S) if op_scout_on and op_in_danger(U) and m_due(U, op_flee_to(U));
+           mark op_scout_fled(U) for bar.op_scout_back_s for U in op_sc_mine(S) if op_scout_on and op_in_danger(U)
+
+-- A calm scout first goes to a point just short of the enemy's start; once a factory is seen it patrols before the base
+-- (ob_points). It attacks a building near it that it can afford.
+rule op_scout_go "in the opening a scout looks at the enemy's base, then patrols before it, attacking buildings near it"
+  do       move_to(unit: U, to: op_flee_to(U))
+             for U in op_sc_mine(S) if op_scout_on and not op_in_danger(U) and op_scout_fled(U) and m_due(U, op_flee_to(U));
+           fight_to(unit: U, to: enemy_pos(m_scout_hunt(U)))
+             for U in op_sc_mine(S) if op_scout_on and op_scout_calm(U) and scout_hunts(U)
+                                   and current_command(U) != task_fight and m_due(U, enemy_pos(m_scout_hunt(U)));
+           move_to(unit: U, to: scout_goal(U))
+             for U in op_sc_mine(S) if op_scout_on and op_scout_calm(U) and not scout_hunts(U) and m_due(U, scout_goal(U))
+  tier     seen
+  -- The scout has a building to attack; on its first trip only one on our half of the map.
+  with     scout_hunts(U: own_unit) tier seen = m_scout_hunt(U) != none
+             and (not op_out(U)
+                  or dist(enemy_pos(m_scout_hunt(U)), my_start(self)) < dist(enemy_pos(m_scout_hunt(U)), far_side))
+           scout_goal(U: own_unit): point = dz_pt(U, mg_go(U, scout_goal0(U)))
+           scout_goal0(U: own_unit): point = (op_scout_point if op_out(U); (goal_of(U) else op_watch) otherwise)
+           goal_of(U: own_unit): point = (noted(U, ob_pt) if ob_keeps(U); ob_goal(U) if ob_new(U); pos(U) otherwise)
+
+-- After the opening the scouts walk to the places unseen longest. One firing for all scouts: a note is kept only when its
+-- firing orders something, so split by scout the notes of refused walks would be lost.
+tactic scout_jobs "the scouts' walk to the places unseen longest"
+  rules    P3
+  runs     sc_drop, sc_go, sc_rotate
+
+-- A scout in danger gives its goal up (sc_gave) for sc_drop_s, so that it does not walk back into the same enemy.
+rule sc_drop "a scout that turns from a danger drops its goal for a while"
+  do       mark sc_gave(U) for bar.sc_drop_s for U in sc_units if sc_danger(U)
+
+-- Each scout walks to the metal spot or place we have not seen for longest, clear of known towers and enemies; from a
+-- danger or a hit it runs. Keep one firing for all scouts: per scout, a refused order drops different notes.
+rule sc_go "a scout walks to the place we have not seen for longest, and runs from danger"
+  do       move_to(unit: U, to: flee(U)) for U in sc_units if sc_danger(U) and m_due(U, flee(U));
+           mark op_scout_fled(U) for bar.op_scout_back_s for U in sc_units if sc_danger(U);
+           micro_note(unit: U, as: sc_goal_at, at: sc_goal(U)) for U in sc_units if sc_new(U);
+           move_to(unit: U, to: sc_goal(U)) for U in sc_units if sc_new(U) and m_due(U, sc_goal(U));
+           move_to(unit: U, to: noted(U, sc_goal_at))
+             for U in sc_units if not sc_danger(U) and not op_scout_fled(U) and sc_keeps(U)
+                                     and m_due(U, noted(U, sc_goal_at))
+  owns     class scout
+  priority P2
+  with     flee(U: own_unit): point tier seen =
+             (away_from(pos(U), enemy_pos(danger_of(U)), bar.sc_flee_elmos)     if danger_of(U) != none;
+              toward(pos(U), my_start(self), bar.sc_flee_elmos)                               otherwise)
+           sc_new(U: own_unit) =
+             not sc_danger(U) and not op_scout_fled(U) and not sc_keeps(U) and sc_turn(U) and sc_goal(U) != none
+           danger_of(U: own_unit): enemy tier seen = argmin over E in op_dangers_at(U, pos(U)) of dist(enemy_pos(E), pos(U))
+           sc_turn(U: own_unit) = U = sc_first
+
+-- The scout whose turn it was to choose a goal is marked; in the next think it is another's turn.
+rule sc_rotate "the scouts take turns in choosing a new goal"
+  do       mark sc_tried(sc_first) for bar.think_s if sc_first != none
+
+-- A scout that passes an undefended enemy extractor or constructor stops and kills it (sn_snipe).
+tactic snipe(N: own_unit) "one scout's snipe at an undefended enemy extractor or constructor"
+  rules    P1
+  grouped
+  priority P1
+  wants    scout: 1 own_unit as: own_sn
+  give by  0 if U = N
+  continue while N in snipe_keys(self)
+
+-- A scout that passes an enemy extractor or constructor nothing defends stops and kills it, when our scouts there need
+-- only seconds for it.
+rule sn_snipe "a scout kills an undefended enemy extractor or constructor on its way"
+  do       attack(unit: U, target: sn_target(U)) for U in sn_mine(N) if sn_attack_due(U)
+  tier     seen
+  with     sn_attack_due(U: own_unit) = attack_due(U, sn_at(U, sn_target(U)))
+
+-- Where a tower covers the target, the scout walks to a firing spot outside the tower's reach and shoots from there. Keep
+-- the walk a move: an attack order would take the short way, through the tower's reach.
+rule sn_spot_snipe "a scout kills a target under a tower from a spot the tower does not reach"
+  do       move_to(unit: U, to: sn_spot(U, sn_sp_target(U)))
+             for U in sn_sp_mine(N) if walk_due(U) and sp_move_due(U);
+           attack(unit: U, target: sn_sp_target(U)) for U in sn_sp_mine(N) if not walk_due(U) and sp_attack_due(U)
+  tier     seen
+  with     walk_due(U: own_unit) =
+             sn_spot(U, sn_sp_target(U)) != none and dist(pos(U), sn_spot(U, sn_sp_target(U))) > bar.sn_spot_at_elmos
+           -- Not m_due: its wider arrival radius would leave the scout standing short of its spot.
+           sp_move_due(U: own_unit) = task_elsewhere(U, sn_spot(U, sn_sp_target(U)), bar.sn_spot_at_elmos)
+           sp_attack_due(U: own_unit) = attack_due(U, sn_at(U, sn_sp_target(U)))
+
+-- The sniping scout keeps its target, and gives it up for sn_quit_s when it takes too long. Keep these marks apart from
+-- the two rules above: a refused attack or walk would drop them.
+-- sn_at: the scout was sent at that target (no attack sent again)
+-- sn_quit: a target given up (sn_cap_s without its death)
+rule sn_mark "a sniping scout keeps its target and gives up one that takes too long"
+  do       mark sn_at(U, sn_target(U)) for bar.op_hunt_mark_s for U in sn_mine(N);
+           mark sn_quit(sn_target(U)) for bar.sn_quit_s for U in sn_mine(N) if tired(U);
+           mark sn_at(U, sn_sp_target(U)) for bar.op_hunt_mark_s for U in sn_sp_mine(N);
+           mark sn_quit(sn_sp_target(U)) for bar.sn_quit_s for U in sn_sp_mine(N) if sp_tired(U)
+  tier     seen
+  priority P3
+  with     tired(U: own_unit) = sn_at(U, sn_target(U)) and since(sn_at(U, sn_target(U))) > sn_cap(sn_target(U))
+           sp_tired(U: own_unit) = sn_at(U, sn_sp_target(U)) and since(sn_at(U, sn_sp_target(U))) > sn_cap(sn_sp_target(U))
+
+-- A raider at our economy is attacked by the scouts that can meet it, the nearest first, until they outweigh it and are at
+-- least sd_join_min.
+tactic scout_answer(E: enemy) "the scouts' answer to one raider at our economy: enough of them attack it together"
+  rules    P0
+  grouped
+  priority P0
+  score    bar.spl_task_score
+  wants    scout: until count(scout) >= bar.sd_join_min and grp_power(scout) >= sa_need of own_unit as: own_wt
+  give by  dist(pos(U), enemy_pos(E, seen)) if sa_fit(U, E)
+  trims
+  leaves   when not sa_fit(U, E)
+  continue while E in scout_answer_keys(self)
+  -- The power the answer needs, less where the raider already shoots at an extractor of ours.
+  with     sa_need: 1 tier seen = (threat_at(enemy_pos(E), bar.sd_group_elmos) / bar.sd_odds if sd_raid_ok(E);
+              bar.sa_watch_beat * enemy_power(E)                         if sa_eco_near(enemy_pos(E)) > 0;
+              bar.sd_join_beat * enemy_power(E)                          otherwise)
+
+-- A scout goes at a raider beside our extractors or energy makers that it outweighs, when no armed unit of ours is
+-- nearer.
+rule sa_watch_answer "a scout fights a raider at our economy that it outweighs"
+  do       fight_to(unit: U, to: enemy_pos(E))
+             for U in task_units(my_task()) if sa_watch_target(U) = E and m_due(U, enemy_pos(E))
+  tier     seen
+
+-- Our scouts attack an enemy scout or raider that has an extractor of ours in reach, and a lone one that they outweigh,
+-- alone or together.
+rule sd_answer "scouts attack a raider at our extractors, or a lone enemy scout they outweigh"
+  do       attack(unit: U, target: E) for U in task_units(my_task()) if sa_sd_ok(U) and sd_target(U) = E and sd_attack_due(U)
+  tier     seen
+  with     sd_attack_due(U: own_unit) = attack_due(U, sd_at(U, sd_target(U)))
+
+-- The answering scouts keep their raider, so the attack is not ordered again. Keep it apart from sd_answer: a refused
+-- attack would drop the mark.
+-- sd_at: the scout was sent at that raider (no attack sent again)
+rule sd_mark "the scouts that answer a raider keep it as their target"
+  do       mark sd_at(U, E) for bar.op_hunt_mark_s for U in task_units(my_task()) if sa_sd_ok(U) and sd_target(U) = E
+  tier     seen
+  priority P3
+
+-- P is in reach of an enemy tower or of the enemy commander, as a scout reads it.
+query sc_hot(P: point): bool tier remembered =
+    (some T in sc_towers : in_reach(P, T, max(bar.sc_pad_elmos, bar.tzone_pad_elmos))) or comm_hot
+  with     comm_hot tier remembered = some E in trk_comms : in_reach(P, E, bar.trk_comm_pad_elmos)
+
+-- The way from A to P leads within sc_foe_pad_elmos of the reach of an armed mobile enemy seen lately.
+query sc_way_foe(A: point, P: point): bool tier remembered =
+    (some E in foes : way_in_reach(A, P, E, bar.sc_foe_pad_elmos))
+  with     foes: set(enemy) tier remembered = {E in enemies() : enemy_type(E) != none and enemy_type(E).dps > 0
+                                         and enemy_type(E).speed > 0 and not enemy_type(E).air
+                                         and last_seen_s(E) <= bar.sc_foe_s}
+
+-- The scout keeps its noted goal: not reached, still unseen, safe and not dropped. A danger drops the goal it had then; one
+-- chosen after it is kept.
+query sc_keeps(U: own_unit): bool = (noted(U, sc_goal_at) != none and noted_s(U, sc_goal_at) <= bar.sc_keep_s and dist(pos(U), noted(U, sc_goal_at)) > bar.sc_at_elmos
+    and sc_age(noted(U, sc_goal_at)) >= bar.sc_fresh_s and not sc_hot(noted(U, sc_goal_at))
+    and can_walk(U, noted(U, sc_goal_at))) and not dropped
+  with     dropped = (sc_gave(U) and (noted_s(U, sc_goal_at) >= since(sc_gave(U))) or noted(U, sc_goal_at) != none and sc_way_foe(pos(U), noted(U, sc_goal_at)))
+
+-- U may answer the raider E.
+define sa_fit(U: own_unit, E: enemy): bool tier seen =
+    sendable(U) and m_scout(U) and (sa_watch_target(U) = E or sa_sd_ok(U) and sd_target(U) = E)
+
+query scout_answer_keys(Pl: player): set(enemy) tier seen = {E in enemies() : sa_tgt(E)}
+
+query sc_units: set(own_unit) =
+    {U in own(combat) : sc_now and sendable(U) and m_scout(U) and not on_task(U) and type_of(U).speed > 0}
+
+-- The towers whose reach a scout keeps out of: finished, seen within sc_look_s, or where we lost units in
+-- its reach within that time.
+query sc_towers: set(enemy) tier remembered =
+    {T in enemies() : sc_now and foe_tower(T)
+                                and (last_seen_s(T) <= bar.sc_look_s
+                                     or lost_near(enemy_pos(T), enemy_type(T).ground_range,
+                                                  bar.sc_look_s) > 0)}
+
+-- The enemy commander seen lately is a tower to the scouts: no goal in its reach, no way through it.
+query trk_comms: set(enemy) tier remembered =
+    {E in enemies() : enemy_class(E) = commander and enemy_type(E) != none
+                      and last_seen_s(E) <= bar.trk_comm_seen_s}
+
+-- The place unseen for longest, less the walk there.
+query sc_goal(U: own_unit): point =
+    argmax over P in cands of sc_age(P) - dist(pos(U), P) / type_of(U).speed * bar.sc_walk_w
+  -- The places the scout may choose from: unseen for a while, no other scout's, and safe on the way too.
+  with     cands: set(point) =
+             {P in ({P in sc_points : dist(P, pos(U)) > bar.sc_at_elmos and not sc_hot(P) and not sc_claimed(P) and not rests(P)
+             and not way_hot(pos(U), P) and ripe(P)
+             and can_walk(U, P)}) : not sc_way_foe(pos(U), P) and sc_ok(P)}
+           sc_claimed(P: point) =
+             some V in sc_units : V != U and claim_at(V) != none and dist(claim_at(V), P) <= bar.sc_claim_elmos
+           -- P lies near the goal the scout just dropped: it does not choose it again at once, or it would turn back and forth.
+           rests(P: point) =
+             cq_one  and sc_gave(U) and noted(U, sc_goal_at) != none and dist(P, noted(U, sc_goal_at)) <= bar.sc_claim_elmos
+           way_hot(A: point, P: point) tier remembered =
+             (some T in sc_towers : way_in_reach(A, P, T, max(bar.sc_pad_elmos, bar.tzone_pad_elmos))) or comm_way(A, P)
+           ripe(P: point) = sc_age(P) >= bar.sc_fresh_s
+           sc_ok(P: point) = not dz_hot(P) and dz_way_clear(pos(U), P)
+           -- The scout's goal, as other scouts must respect it.
+           claim_at(V: own_unit): point =
+             (noted(V, sc_goal_at)  if noted(V, sc_goal_at) != none and noted_s(V, sc_goal_at) <= bar.sc_keep_s)
+           comm_way(A: point, P: point) tier remembered = some E in trk_comms : way_in_reach(A, P, E, bar.trk_comm_pad_elmos)
+
+query sc_first: own_unit =
+    argmax over V in {V in sc_units : sc_free(V)} of (since(sc_tried(V)) else bar.forever_s)  -- one that never chose goes first
+  -- One scout a think chooses a new goal, in turn, so that the next one's choice sees its note and two scouts do not take
+  -- the same goal.
+  with     sc_free(V: own_unit) = not sc_danger(V) and not op_scout_fled(V) and not sc_keeps(V)
+
+-- A snipe that has not killed its target after this time gives it up (tired).
+query sn_cap(E: enemy): time tier seen = bar.sn_cap_s if enemy_class(E) = extractor; bar.sn_cap_builder_s otherwise
+
+query sn_mine(N: own_unit): set(own_unit) = {U in sn_snipers : U = N}
+query sn_sp_mine(N: own_unit): set(own_unit) = {U in sn_sp_snipers : U = N}
+
+query scout_keys(Pl: player): set(own_unit) = {U in own(combat) : m_scout(U)}
+query op_sc_mine(S: own_unit): set(own_unit) = {U in m_scouts : U = S}
+
+-- Read through sn_note's mark, a think late: the snipers' own test is far over the budget here.
+query snipe_keys(Pl: player): set(own_unit) = {N in own(combat) : sn_due(N)}
+
+query m_raid_draw: 1 = draw uniform(bar.thr_attack_min, bar.thr_attack_max) once per match
+
+define m_raid_mod: 1 = bar.mil_raid_mod / m_raid_draw
+
+query m_scout_hunt(U: own_unit): enemy tier seen =
+    argmax over E in scout_cands of power_of(enemy_type(E)) * bar.mil_scout_power_elmos - dist(enemy_pos(E), pos(U))
+  -- What a scout attacks: only buildings, near it, where it outweighs the threat.
+  with     scout_cands: set(enemy) tier seen = {E in enemies_near(pos(U), bar.mil_scout_hunt_elmos) :
+                enemy_type(E) != none and not enemy_type(E).air and m_static(E)
+                and enemy_speed(E) < type_of(U).speed * bar.mil_scout_fast_share
+                and m_threat(enemy_pos(E)) < power(U) * m_raid_mod}
+
+-- The watch post on the road to the enemy's start, and our base's edge.
+define op_watch: point = toward(my_start(self), far_side, dist(my_start(self), far_side) * bar.op_scout_watch_axis)
+define op_back: point = toward(my_start(self), far_side, bar.op_scout_back_elmos)
+
+query op_flee_to(U: own_unit): point = mg_go(U, flee_to0)
+  with     flee_to0: point =
+             (op_watch if dist(pos(U), my_start(self)) >= dist(op_watch, my_start(self)) - bar.op_scout_arrive_elmos
+                          and count(op_dangers_at(U, op_watch)) = 0;
+              op_back if dist(pos(U), my_start(self)) > dist(op_back, my_start(self)) + bar.op_scout_arrive_elmos;
+              my_start(self) otherwise)

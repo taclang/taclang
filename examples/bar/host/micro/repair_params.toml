@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# The micro layer's retreat and repair (micro/repair.tacl), to add to a version's params.toml. Times in whole seconds
+# where the key ends in _s (the binding's times are whole steps); the escape gate's two times are plain numbers.
+[bar]
+micro_s = 0.1                 # the micro loop's cycle: 3 frames, ten ticks a game second
+mr_repair = 1                 # 1: retreat and repair, mend; 0: off
+mr_low = 0.5                  # retreat below this health share
+mr_high = 0.95                # back at this share
+mr_mend = 0.85                # out of a fight, repaired below this share
+mr_hit_s = 3                  # a hit this recent counts as being in a fight
+mr_reach_elmos = 120          # over the longer weapon range, an armed enemy engages
+mr_scan_elmos = 300           # how far beyond its range plus the reach a unit looks for enemies
+mr_near_elmos = 900           # how far around a place the safety test and the quiet look
+mr_safe_elmos = 150           # over an enemy's range, out of its reach
+mr_repair_dist_elmos = 2500   # the farthest repairer taken
+mr_per_repairer = 1           # patients per repairer
+mr_static_meet = 0.6          # a construction turret: the patient waits within this share of its build range
+mr_meet_1 = 0.5               # a mobile repairer: the meeting point this share of the way to it, if safe ...
+mr_meet_2 = 0.7               # ... else this share ...
+mr_meet_3 = 0.9               # ... else this share, else at the repairer
+mr_same_elmos = 1             # two places this near are one
+mr_meet_near_elmos = 250      # the repair is ordered once the patient is out of reach or this near the meeting point
+mr_cover_min = 2              # a retreat needs this many healthy ones of ours near
+mr_cover_share = 0.6          # ... at this health share or more
+mr_cover_dist_elmos = 500     # ... within this distance
+mr_behind_elmos = 250         # a retreat without a repairer: this far behind the healthy ones' centre
+mr_pull_elmos = 450           # ... with no healthy ones' line: this far toward home
+mr_escape_time = 2.5          # a retreat only while its health lasts this many seconds at the recent damage (0: always)
+mr_rate_window = 1.5          # the seconds of that recent damage
+mr_search_s = 1               # a search for a repairer at most once a second
+mr_quiet_s = 6                # a hold without a repairer ends this long after the last enemy near
+mr_hold_max_s = 40            # the longest hold ...
+mr_tended_times = 2           # ... this many times as long once its repair was ordered
+# the margins and the dodge (0: off, or the plain safety margin)
+mr_rep_margin_elmos = 0       # a repairer, a meeting point and a patient being repaired keep this over an enemy's range (0: mr_safe_elmos)
+mr_meet_dist_elmos = 0        # > 0: the repair only once the patient stands this near its meeting point and out of reach
+mr_dodge = 0                  # 1: dodge slow enemy shots
+mr_dodge_speed = 300          # ... shots slower than this, elmos per second
+mr_dodge_time = 1.5           # ... that pass within the next this many seconds
+mr_dodge_step_elmos = 70      # ... by a step this long across their line
+mr_dodge_gap_s = 1            # ... at most once a second a unit
+mr_dodge_slack_elmos = 10     # ... passing within the blast radius plus the unit's radius plus this
+mr_dodge_scan_elmos = 600     # ... looked for this far around the unit
+# the default per-unit table (micro/table.tacl; a generated table replaces these per type)
+mt_tenths = 10                # tenths of a second in a second (the short times below and in moves_params.toml)
+mt_repair_metal = 0           # a type is taken to a repairer at this metal cost or more
+mt_second_s = 1               # one second (a speed times it is the elmos it covers in a second)
+mt_dodge_elmos = 0            # a type dodges (and baits) at this speed or more, elmos a second
+mt_clear_tenths_s = 0         # a shot is dodged only if it passes this many tenths of a second from now or later
+mt_splash_elmos = 0           # an enemy type's effective blast radius (micro/moves.tacl's spread)
+
+[host]
+micro_units = "pawn"          # the micro units: our Pawns (armpw); with it the micro states carry them and our repairers
+micro_projectiles_elmos = 0   # with the dodge: the enemy projectiles within this distance of them (600)

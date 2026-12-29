@@ -1,0 +1,244 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- Shared names: our own aircraft. The map's chance for air, the aircraft plants, the aircraft by role, and the places
+-- that known anti-air covers.
+
+enum  air_job { airj_units };  -- the key of our own aircraft's tactic
+-- Places kept by the air tasks. air_lost_at: where an aircraft of ours died last; apt_at: the waiting place; rs_at: a
+-- site worker's spot; kp_at: where a builder builds its rich extractor or plant; maa_at: the middle of the enemy's
+-- mobile anti-air; brk_at: the place the flight turned away from; brk_v, brk_h: the point it flies round it by, and an
+-- aircraft's on its way home. All but rs_at, kp_at and brk_h are noted on our commander.
+enum  air_note { air_lost_at, apt_at, rs_at, kp_at, maa_at, brk_at, brk_v, brk_h };
+
+query air_units_key(Pl: player): set(air_job) = {airj_units}
+
+-- A grid of 12 x 12 points over the map: the water is counted on it, and the scout flies over it.
+query air_o: point = away_from(my_start(self), map_size(), bar.beyond_map_elmos)
+query air_cc: point = toward(air_o, map_size(), bar.beyond_map_elmos)
+query air_e1: point = aside(air_cc, air_o, bar.beyond_map_elmos, 1)
+query air_e2: point = aside(air_cc, air_o, bar.beyond_map_elmos, -1)
+define air_grid_pt(FX: 1, FZ: 1): point =
+    toward(toward(air_o, air_e1, dist(air_o, air_e1) * FX), toward(air_e2, air_cc, dist(air_o, air_e1) * FX), dist(air_o, air_e2) * FZ)
+define air_row(FZ: 1): set(point) =
+    {air_grid_pt(bar.air_f1, FZ), air_grid_pt(bar.air_f2, FZ), air_grid_pt(bar.air_f3, FZ), air_grid_pt(bar.air_f4, FZ),
+     air_grid_pt(bar.air_f5, FZ), air_grid_pt(bar.air_f6, FZ), air_grid_pt(bar.air_f7, FZ), air_grid_pt(bar.air_f8, FZ),
+     air_grid_pt(bar.air_f9, FZ), air_grid_pt(bar.air_f10, FZ), air_grid_pt(bar.air_f11, FZ), air_grid_pt(bar.air_f12, FZ)}
+query air_cells: set(point) =
+    air_row(bar.air_f1) + air_row(bar.air_f2) + air_row(bar.air_f3) + air_row(bar.air_f4) + air_row(bar.air_f5)
+    + air_row(bar.air_f6) + air_row(bar.air_f7) + air_row(bar.air_f8) + air_row(bar.air_f9) + air_row(bar.air_f10)
+    + air_row(bar.air_f11) + air_row(bar.air_f12)
+        if map_size() != none;
+    {P in start_points() : map_size() != none} otherwise
+
+-- The map in air areas of air_rc_w_elmos by air_rc_h_elmos: the map's chance for air and the number of scouts read it.
+query air_area: 1 = map_width() / bar.air_rc_w_elmos * (map_height() / bar.air_rc_h_elmos)
+
+-- How much this map gives to aircraft: little on a small open land map; more with metal spots no land builder reaches,
+-- with water, with a larger map and with a long way round for the land army.
+query air_chance: 1 =
+    min(max(bar.air_p0 + bar.air_w_isl * s_isl + bar.air_w_water * s_water
+            + bar.air_w_area * min(1, max(0, air_area - 1))
+            + bar.air_w_walk * min(1, max(0, walk_d - bar.air_walk_d0)), bar.air_p_lo), bar.air_p_hi)
+  with     s_isl: 1 = (count({S in metal_spots() : not mg_land_reaches(S)}) / mg_spots_n if mg_spots_n > 0; 0 otherwise)
+           s_water: 1 =
+             (count({P in air_cells : ground_height(P) != none and ground_height(P) < 0}) / count(air_cells) if count(air_cells) > 0;
+              0 otherwise)
+           walk_d: 1 = (walk_dist(mg_land_type, my_start(self), mg_estart) / dist(my_start(self), mg_estart)
+                  if mg_land_type != none and dist(my_start(self), mg_estart) > 0 and walk_dist(mg_land_type, my_start(self), mg_estart) != none;
+              0 otherwise)
+
+-- ---- the aircraft plants ------------------------------------------------------------------------------------------
+query ap_type_is(T: unit_type): bool = T != none and type_is(T, air_plants)
+query ap_plants: set(own_unit) = {F in own(factory) : unit_is(F, air_plants)}
+query ap_have: bool = count(ap_plants) > 0
+-- A builder has an aircraft plant on order: it counts as the plant, as a begun one does, or a second one would be
+-- ordered while the builder walks.
+query ap_on_way: bool =
+    some V in own(constructor) + own(commander) : command_type(V) != none and ap_type_is(command_type(V))
+
+-- ---- the early air builders --------------------------------------------------------
+-- The aircraft plant comes right behind the first factory. After its first Stork and that one's Blink it makes ric_con_n
+-- Construction Aircraft, and replaces a lost one. They take the rich metal spots first. On a map without rich spots
+-- nothing of it holds.
+-- A rich spot: worth ric_rich_k times the poorest one of the map, or more.
+query ric_ref: 1 = min over S in metal_spots() of spot_worth(S)
+query ric_rich: set(point) = {S in metal_spots() : spot_worth(S) >= ric_ref * bar.ric_rich_k}
+query ric_go: bool = count(ric_rich) > 0
+-- Our finished factories as the other rules count them: the early aircraft plant is none.
+query ric_facs: 1 = finished_factories - count({F in ap_plants : F.done}) if ric_go; finished_factories otherwise
+
+-- The plant's queue is air_line's: every other rule that fills a factory's queue leaves the plant alone.
+query ap_fac(F: own_unit): bool = unit_is(F, air_plants)
+
+-- ---- our aircraft by role, read from their numbers ----------------------------------------------------------------
+-- A Construction Aircraft flies and builds; a scout has no weapon and carries nobody; a fighter hits only aircraft; a
+-- gunship hits the ground from closer than af_bomb_range_elmos, a bomber from that or farther; a torpedo aircraft hits
+-- only in the water. Transports have no role.
+query af_con_t(T: unit_type): bool = T != none and T.air and class_of(T) = constructor
+query af_scout_t(T: unit_type): bool =
+    T != none and T.air and T.dps <= 0 and T.air_range <= 0 and T.water_dps <= 0 and class_of(T) != constructor
+    and not type_is(T, transport_unit)
+query af_torp_t(T: unit_type): bool = T != none and T.air and T.water_dps > 0 and T.dps <= 0
+query af_fig_t(T: unit_type): bool = T != none and T.air and T.dps <= 0 and T.air_range > 0
+query af_gun_t(T: unit_type): bool = T != none and T.air and T.dps > 0 and T.ground_range < bar.af_bomb_range_elmos
+query af_bomb_t(T: unit_type): bool = T != none and T.air and T.dps > 0 and T.ground_range >= bar.af_bomb_range_elmos
+
+-- Our aircraft with the unfinished ones: the one in the plant counts.
+query af_all: set(own_unit) = {U in own(combat) + own(other) + own(constructor) : type_of(U).air}
+
+-- The aircraft the air tasks steer, and the Construction Aircraft.
+query air_units: set(own_unit) =
+    {U in own(combat) + own(other) : U.done and type_of(U).air and type_of(U).speed > 0 and count(options(U)) = 0
+                                     and not unit_is(U, stork)  -- the Storks are the lift's
+                                     and not lfe_mine(U)}  -- ... and their escorts
+query aca_units: set(own_unit) = {B in own(constructor) : B.done and type_of(B).air and count(options(B)) > 0}
+-- A Construction Aircraft is kept for the rich spots, and no other rule gives it work, until ric_note has marked it free: so
+-- a new one is kept from its first think on.
+query ric_hold(B: own_unit): bool = type_of(B).air and not ric_free(B)
+
+-- No task or squad of the land army takes U: it is an aircraft, and the air tasks steer those.
+query air_unit_own(U: own_unit): bool = type_of(U).air
+
+-- ---- where they wait and heal ---------------------------------------------------------------------------------------
+-- The waiting place: over an extractor of ours from which the farthest other one is reached soonest, or, where
+-- that is nearer to all of them, over the middle between two far extractors; out of reach of all known anti-air and
+-- apt_pad_elmos more. It moves once another place is apt_move_elmos better, or it is no longer safe or ours.
+query apt_ok(P: point): bool tier remembered =
+    not (some E in ad_set : dist(enemy_pos(E), P) <= ad_reach(E) + bar.apt_pad_elmos) and not al_near(P)
+    and not (maa_n >= bar.maa_min_n and maa_near(P))
+query apt_far(P: point): elmos = max over M in done_mexes of dist(pos(M), P)
+query apt_ours(P: point): bool = some M in done_mexes : dist(pos(M), P) <= bar.apt_own_elmos
+query apt_new: point tier remembered =
+    apt_mid       if apt_mid != none and apt_ours(apt_mid) and apt_ok(apt_mid) and (apt_best = none or apt_far(apt_mid) < apt_far(pos(apt_best)));
+    pos(apt_best) if apt_best != none;
+    none otherwise
+  with     apt_best: own_unit tier remembered =
+             argmin over M in {M in done_mexes : apt_ok(pos(M))} of apt_far(pos(M))
+           apt_a: own_unit = argmax over M in done_mexes of dist(pos(M), my_start(self))
+           apt_b: own_unit = (argmax over M in done_mexes of dist(pos(M), pos(apt_a)) if apt_a != none; none otherwise)
+           apt_mid: point = (toward(pos(apt_a), pos(apt_b), dist(pos(apt_a), pos(apt_b)) / (1 + 1)) if apt_b != none; none otherwise)
+query apt_old: point = noted(our_com, apt_at) if our_com != none; none otherwise
+query air_home_pt: point tier remembered =
+    apt_old      if apt_keep;
+    (apt_new else toward(my_start(self), far_side, bar.air_home_elmos)) otherwise
+  with     apt_keep tier remembered =
+             apt_old != none and apt_new != none and apt_ok(apt_old) and apt_ours(apt_old)
+             and apt_far(apt_old) <= apt_far(apt_new) + bar.apt_move_elmos
+-- Where a hurt aircraft circles: over the construction turret nearest the aircraft plant.
+query apt_rep_pt: point = pos(apt_rep) if apt_rep != none; toward(my_start(self), far_side, bar.air_home_elmos) otherwise
+  with     apt_rep: own_unit =
+             (argmin over N in {N in own_kind(construction_turret) : N.done} of dist(pos(N), pos(argmin over F in ap_plants of dist(pos(F), my_start(self))))
+                  if ap_have;
+              none otherwise)
+
+-- ---- where our aircraft never fly ---------------------------------------------------------------------------------
+-- What a type does to aircraft: its anti-air damage, else a share of its ground damage where it reaches aircraft at all.
+-- Enemy fighters do not count here: the strike turns home from them.
+query ad_dps(T: unit_type): 1 =
+    0 if T = none or T.air or T.air_range <= 0;
+    aad(T) if aad(T) > 0;
+    T.dps * bar.ad_share * bar.one_s / bar.one_health if T.dps > 0;
+    bar.ad_unknown_aad otherwise
+query ad_is(E: enemy): bool tier remembered = enemy_type(E) != none and ad_dps(enemy_type(E)) >= bar.ad_min_aad
+query ad_set: set(enemy) tier remembered = {E in enemies() : ad_is(E) and ad_known(E)}
+  -- What moves and was not seen for ad_mem_s stands elsewhere by now; a tower stays known. Nor does an enemy count whose
+  -- place the strike found empty.
+  with     ad_known(E: enemy) tier remembered =
+             enemy_type(E) != none and (enemy_type(E).speed = 0 or last_seen_s(E) <= bar.ad_mem_s) and not aws_void(E)
+query ad_reach(E: enemy): elmos tier remembered = enemy_type(E).air_range + bar.ad_pad_elmos
+
+-- Where an aircraft of ours died lately stands anti-air we do not know.
+query al_pt: point = noted(our_com, air_lost_at) if our_com != none
+query al_near(P: point): bool = air_lost(my_start(self)) and al_pt != none and P != none and dist(P, al_pt) <= bar.al_elmos
+
+-- ---- how many mobile anti-air units the enemy has --------------------------------------------------------------
+-- The number is what we remember: every one whose type we saw and that was not seen destroyed. They are together at one
+-- place, so everywhere else is open. maa_at (noted on the commander): the middle of those seen together last.
+-- enemy_count_seen takes a kind, so the mobile anti-air types are named one by one; maa_min_aad still chooses among them.
+query maa_is(T: unit_type): bool = T != none and T.speed > 0 and not T.air and aa_type(T, bar.maa_min_aad)
+define maa_count(K: kind): 1 = (enemy_count_seen(K) if maa_is(kind_type(K)); 0 otherwise)
+define maa_power(K: kind): 1 = (enemy_count_seen(K) * aad(kind_type(K)) if maa_is(kind_type(K)); 0 otherwise)
+-- The game's anti-air units (unit group aa) with maa_min_aad or more against aircraft, of Armada, Cortex and Legion.
+query maa_n: 1 =
+    maa_count(shredder) + maa_count(archangel) + maa_count(dragonslayer)
+    + maa_count(fury) + maa_count(manticore) + maa_count(arrow_storm)
+    + maa_count(charon) + maa_count(aquilon) + maa_count(notus) + maa_count(alpheus) + maa_count(iapetus)
+query maa_aad: 1 =
+    maa_power(shredder) + maa_power(archangel) + maa_power(dragonslayer)
+    + maa_power(fury) + maa_power(manticore) + maa_power(arrow_storm)
+    + maa_power(charon) + maa_power(aquilon) + maa_power(notus) + maa_power(alpheus) + maa_power(iapetus)
+query maa_body: set(enemy) tier remembered =
+    {E in ad_set : enemy_type(E).speed > 0 and aa_type(enemy_type(E), bar.maa_min_aad)
+                   and last_seen_s(E) <= bar.maa_fresh_s and dist(enemy_pos(E), far_side) > bar.maa_home_elmos}
+query maa_new: point tier remembered =
+    enemy_mid(maa_body, remembered) if count(maa_body) >= max(bar.maa_min_n, bar.maa_share * maa_n);
+    none otherwise
+query maa_age: s = noted_s(our_com, maa_at) if our_com != none and noted(our_com, maa_at) != none; bar.forever_s otherwise
+query maa_p: point = noted(our_com, maa_at) if maa_age <= bar.maa_old_s; none otherwise
+query maa_r: elmos = bar.maa_reach_elmos + min(bar.maa_walk_elmos * maa_age / bar.one_s, bar.maa_walk_most_elmos)
+query maa_near(P: point): bool = maa_p != none and P != none and dist(P, maa_p) <= maa_r
+-- What the whole number costs a flight that comes near it, and whether that is too much for a flight of M metal.
+query maa_bill: metal = bar.aws_hp_metal * maa_aad * (bar.maa_in_s / bar.one_s)
+query maa_heavy(M: metal): bool = maa_p != none and maa_bill > bar.aws_most * M
+-- The attack of M metal from A on E passes where the enemy's mobile anti-air stands together, too many for it.
+query maa_on_way(E: enemy, A: point, M: metal): bool tier remembered = maa_heavy(M) and m_seg_dist(maa_p, A, enemy_pos(E)) <= maa_r
+
+-- A flight from A to B: neither B nor the straight way there lies in the reach of known anti-air.
+query ad_at(P: point): bool tier remembered =
+    P != none and ((some E in ad_set : dist(enemy_pos(E), P) <= ad_reach(E)) or al_near(P))
+query air_safe(A: point, B: point): bool tier remembered = not ad_at(B) and not ad_line
+  with     ad_line tier remembered =
+             A != none and B != none and (some E in ad_set : m_seg_dist(enemy_pos(E), A, B) <= ad_reach(E))
+
+-- ---- the far rear rich spot and the way round to it ---------------------------------------------------------------
+-- The far spot: a rich spot on the enemy's half, aca_rear_elmos or more off the straight road between the two starts,
+-- beside the map's edge or one the enemy's land builders reach only by a long way round or not at all; the farthest off
+-- the road of such. A map whose spots are all equal has none.
+define air_col(FX: 1): set(point) =
+    {air_grid_pt(FX, bar.air_f1), air_grid_pt(FX, bar.air_f2), air_grid_pt(FX, bar.air_f3), air_grid_pt(FX, bar.air_f4),
+     air_grid_pt(FX, bar.air_f5), air_grid_pt(FX, bar.air_f6), air_grid_pt(FX, bar.air_f7), air_grid_pt(FX, bar.air_f8),
+     air_grid_pt(FX, bar.air_f9), air_grid_pt(FX, bar.air_f10), air_grid_pt(FX, bar.air_f11), air_grid_pt(FX, bar.air_f12)}
+query aca_edge_pts: set(point) =
+    air_row(bar.air_f1) + air_row(bar.air_f12) + air_col(bar.air_f1) + air_col(bar.air_f12) if map_size() != none;
+    {P in start_points() : map_size() != none} otherwise
+query aca_beside_edge(S: point): bool = some W in aca_edge_pts : dist(S, W) <= bar.aca_edge_elmos
+query aca_road(S: point): elmos = m_seg_dist(S, my_start(self), mg_estart)
+query aca_his_long(S: point): bool =
+    mg_land_type != none
+    and (walk_dist(mg_land_type, mg_estart, S) = none
+         or walk_dist(mg_land_type, mg_estart, S) > bar.aca_his_round_k * dist(mg_estart, S))
+query aca_rear_is(S: point): bool =
+    their_half(S) and aca_road(S) >= bar.aca_rear_elmos and (aca_beside_edge(S) or aca_his_long(S))
+query aca_rear_pt: point tier remembered =
+    argmax over S in {S in ric_rich : aca_rear_is(S)} of aca_road(S)
+-- At the far spot: within aca_corner_elmos of it, where its other spots lie.
+query aca_at_rear(P: point): bool = aca_rear_pt != none and P != none and dist(P, aca_rear_pt) <= bar.aca_corner_elmos
+
+-- A flight to or from the far spot keeps off what we know of the enemy: anti-air, units on the move that can shoot at
+-- aircraft at all (to aca_foe_elmos at most), and the place where an aircraft of ours died lately.
+query aca_foes: set(enemy) tier remembered =
+    {E in enemies() : enemy_type(E) != none and not enemy_type(E).air and enemy_type(E).speed > 0
+                      and enemy_type(E).air_range > 0 and last_seen_s(E) <= bar.ad_mem_s}
+query aca_leg(A: point, B: point): bool tier remembered =
+    not (some E in ad_set : m_seg_dist(enemy_pos(E), A, B) <= ad_reach(E))
+    and not (some E in aca_foes :
+                 m_seg_dist(enemy_pos(E), A, B) <= min(enemy_type(E).air_range, bar.aca_foe_elmos) + bar.ad_pad_elmos)
+    and not (air_lost(my_start(self)) and al_pt != none and m_seg_dist(al_pt, A, B) <= bar.al_elmos)
+-- The straight way is taken unless it passes the middle of the map or comes near what we know of the enemy.
+query aca_round(A: point, B: point): bool =
+    (aca_at_rear(A) and not aca_at_rear(B) or aca_at_rear(B) and not aca_at_rear(A))
+    and (m_seg_dist(map_centre, A, B) <= bar.aca_mid_elmos or not aca_leg(A, B))
+-- The one way point round: on the map's edge, nearer the far spot than the enemy's start, the one nearest the middle of
+-- the two ends. It is taken only with both legs clear.
+query aca_way(A: point, B: point): point =
+    argmin over W in {W in aca_edge_pts : dist(W, aca_rear_pt) < dist(W, mg_estart)}
+      of dist(W, toward(A, B, dist(A, B) * bar.half))
+query aca_way_clear(A: point, B: point): bool =
+    aca_way(A, B) != none and aca_leg(A, aca_way(A, B)) and aca_leg(aca_way(A, B), B)
+
+-- The place where an aircraft of ours died is left out for al_s.
+reaction air_loss
+  on       lost(U) at P
+  when     air_mine(U) and our_com != none
+  do       micro_note(unit: our_com, as: air_lost_at, at: P);
+           mark air_lost(my_start(self)) for bar.al_s  -- an aircraft of ours died lately (keyed by our start)
+  priority P1

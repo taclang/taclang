@@ -1,0 +1,248 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > escort, site_escort, opener_escort, trial_escort, one a constructor out on the map: guards stand toward
+-- the threat at its work; at a contested site, in the opening, on the first walk to the centre.
+
+-- The name must sort after the other owners': an enum value's code is its place among all values' names.
+
+-- A constructor out on the map gets one fighter, the nearest fit free one, and keeps the guards it has; they stand toward
+-- the threat beside it (cxe_escort). Strict: only a rescue and the trial's escort take a member.
+tactic escort(B: own_unit) "the escort of one constructor out on the map, its guards included"
+  grouped
+  priority P0
+  yields   only to trial_escort, hunt(E) when hr_leaves(U, E, B), mass_guard(X) when mm_way(U)
+  takes    free
+  score    bar.cxe_esc_score
+  wants    garrison: (take_n) own_unit as: own_cxe
+  give by  cxe_rank(U) if own_fit(U) or cxe_bg_fit(U, B)
+  max      take_n
+  -- A member leaves when it does not fit, when B is safe or walks back to a factory. Not when a group stands beside B: any
+  -- fighter passing by would free the escort. A frame being built for this task stays.
+  leaves   when U.done and not (cxe_ok(U) or U in m_guards_at(B)) or not (cxe_exposed(B) or cxe_one and cxe_was_out(B)) or surplus(U)
+                or cfe_homing(B)
+  continue while B in escort_keys(self)
+  -- The escort's size: one of its own at most, and the guards of B that are members or can join.
+  with     take_n: 1 = (min(1, alloc_max + own_n) + bg_n if cxe_one; alloc_max + own_n + m_guards_of(B) otherwise)
+           cxe_rank(U: own_unit): elmos = (0 if cxe_one and cxe_bg_fit(U, B); dist(pos(U), pos(B)) / w(U) otherwise)
+           -- A new escort is no member of a conquest group and no unit that just left a fire.
+           own_fit(U: own_unit) = afit(U)
+             and (not cxe_one or U in cxe_mine(B) or B = cxe_next_b and not cq_kept(U) and not uf_away(U))
+           -- Of several escorts of its own, one that does not stand with B while another does.
+           surplus(U: own_unit) =
+             cxe_one and U.done and not (U in m_guards_at(B)) and not unit_within(U, pos(B), bar.besc_guard_elmos)
+             and (some V in cxe_mine(B) : V != U and V.done and not (V in m_guards_at(B)) and unit_within(V, pos(B), bar.besc_guard_elmos))
+           alloc_max: 1 = (1 if B = cxe_next_b; 0 otherwise)
+           own_n: 1 = count({U in cxe_mine(B) : not (U in m_guards_at(B))})
+           bg_n: 1 = count({G in m_guards_at(B) : cxe_bg_fit(G, B) and (G in cxe_mine(B) or g_comes(G))})
+           w(U: own_unit): 1 = max(cxe_duel(type_of(U)), bar.cxe_w_floor)
+           afit(U: own_unit) = cxe_ok(U) and unit_within(U, pos(B), bar.cxe_reach_elmos) and reachable(type_of(U), pos(U), pos(B))
+             and cxe_ship_pool(U) = sea_con_noted(B) and ary_lets(U, pos(B))
+           -- The guard G can join B's escort: it is free, or the centre guard, which yields to the escort, holds it. The second only
+           -- while B has an escort: free units are taken before yielded ones, and a stranger would fill the place.
+           g_comes(G: own_unit) = esc_givable(G) or owned_by(G, own_cg) and B != cxe_next_b
+
+-- The nearest mobile enemy on the ground within R of P.
+query foe_by(P: point, R: elmos): enemy tier seen =
+    argmin over E in {E in enemies_near(P, R) : enemy_type(E) != none and enemy_type(E).speed > 0 and not enemy_type(E).air}
+      of dist(enemy_pos(E), P)
+
+-- The escorts of the constructor B, the task's members and the free guards of B, stand beside it toward the
+-- likeliest threat and fight what comes near it. Read B, the task's key: a guard has no other link to its constructor.
+rule cxe_escort "a constructor's escorts stand toward the threat beside it and fight what comes near it"
+  when     cxe_on and count(cxe_mine(B)) > 0 or count(cxe_bg(B)) > 0
+  -- a member can still be a frame (a factory builds it for this task): it gets no order until it is done
+  do       fight_to(unit: U, to: enemy_pos(foe_at(U))) for U in cxe_mine(B) + cxe_bg(B)
+             if U.done and foe_at(U) != none and m_chase_due(U, enemy_pos(foe_at(U)));
+           fight_to(unit: U, to: cxe_post_at(U)) for U in cxe_mine(B) + cxe_bg(B)
+             if U.done and foe_at(U) = none and dist(pos(U), cxe_post_at(U)) > bar.cxe_near_elmos and m_due(U, cxe_post_at(U))
+  tier     seen
+  priority P0
+  -- Whom an escort of the constructor B fights: the nearest mobile ground enemy near B, unless towers hold the way to it.
+  with     foe_at(U: own_unit): enemy tier seen = (none if near_b != none and tzone_bad(U, enemy_pos(near_b)); near_b otherwise)
+           near_b: enemy tier seen = foe_by(pos(B), bar.cxe_leash_elmos)
+           -- Where it stands: beside B toward the likeliest threat; where it is, if towers hold that place. A far-spot
+           -- constructor the escort task serves is met ahead of it, at esc_post_at, as the trial's escort is.
+           cxe_post_at(U: own_unit): point = (pos(U)   if tzone_bad(U, post0(U)); post0(U) otherwise)
+           post0(U: own_unit): point =
+             (cmf_go(U, esc_post_at(B)) if je_is_key(B) and not ctr_live(my_start(self));
+              cmf_go(U, sea_snap(U, toward(pos(B), esc_threat_pt(pos(B)), bar.esc_ahead_elmos))) otherwise)
+
+-- The escorts are marked every think, so orders from outside leave them alone, and the constructor is marked as out, so
+-- its escort stays through the moment between two of its jobs.
+-- cxe_guarding: a constructor's escort: a group order from outside leaves it alone (bar.mo_keep_mark_cxe_guarding)
+-- cxe_was_out: an escorted constructor was out on the map until a moment ago
+rule cxe_mark "the escorts are kept from the model's group orders, and their constructor is marked as out on the map"
+  when     cxe_on and count(cxe_mine(B)) > 0 or count(cxe_bg(B)) > 0
+  do       mark cxe_guarding(U) for bar.cxe_mark_s for U in cxe_guards;
+           mark cxe_was_out(B) for bar.cxe_out_keep_s if cxe_exposed(B)  -- read by cxe_b_out
+  priority P3
+
+-- A constructor whose building site is contested gets one cheap fighter, the site nearest our start first, at most ce_max
+-- such escorts at a time. It ends when nobody contests the site.
+tactic site_escort(B: own_unit) "the escort of a contested site's constructor: it stands between the site and the likeliest threat"
+  grouped
+  priority P2
+  yields   only to hunt(E) when hr_leaves(U, E, B)
+  takes    free
+  score    bar.cxe_esc_score
+  wants    garrison: 1 own_unit as: own_es
+  give by  dist(pos(U), pos(B)) if afit(U)
+  max      alloc_max
+  leaves   when not ce_ok(U)
+  continue while B in esc_k_ce(self)
+  with     afit(U: own_unit) = ce_ok(U) and unit_within(U, pos(B), bar.ce_reach_elmos) and ary_lets(U, pos(B))
+           alloc_max: 1 = (1 if B = ce_needy and ce_guards < bar.ce_max; 0 otherwise)
+           ce_guards: 1 = count({B in own(constructor) : count(ce_mine(B)) > 0})
+
+-- The escort stands ahead of its constructor's site toward the likeliest threat, on a fight move, so it fires at what
+-- comes.
+rule ce_go "the escort of a contested site stands between the site and the likeliest threat"
+  when     count(ce_mine(B)) > 0
+  do       fight_to(unit: G, to: post_b(G)) for G in ce_mine(B) if m_order_due(G, post_b(G))
+  priority P2
+  with     post_b(G: own_unit): point = cmf_go(G, toward(ce_spot(B), esc_threat_pt(ce_spot(B)), bar.esc_ahead_elmos))
+
+-- The site's constructor stays marked as contested for ce_hold_s after its site last was.
+rule ce_mark "a contested site stays marked for a while after it was last contested"
+  when     ce_contested(B)
+  do       mark ce_hot(B) for bar.ce_hold_s  -- this constructor's site was contested within ce_hold_s
+  priority P3
+
+-- Each opener Blitz is paired for good with the constructor made just before it (oesc_con) and escorts it from the think it
+-- is done. The highest score, so no other task takes the Blitz first.
+tactic opener_escort(B: own_unit) "the opener's Blitz escorts the constructor made just before it"
+  grouped
+  priority P0
+  yields   only to hunt(E) when hr_leaves(U, E, B)
+  score    bar.oesc_esc_score
+  wants    garrison: 1 own_unit as: own_oesc
+  give by  dist(pos(U), pos(B)) if task_fighter(U) and oesc_con(U) = B and texts_fit(U)
+  continue while B in esc_k_oesc(self)
+
+-- Each opener Blitz escorts its constructor: it stands at the constructor's work on the threat's side and fights the ground
+-- unit that comes within oesc_leash_elmos of the constructor.
+rule oesc_escort "each opener Blitz escorts its constructor: it stands toward the threat and fights what comes near"
+  when     map_large and count(oesc_at(B)) > 0
+  do       fight_to(unit: U, to: enemy_pos(foe(U))) for U in oesc_at(B)
+             if U.done and foe(U) != none and m_chase_due(U, enemy_pos(foe(U)));
+           fight_to(unit: U, to: post(U)) for U in oesc_at(B)
+             if U.done and foe(U) = none and dist(pos(U), post(U)) > bar.oesc_near_elmos and m_due(U, post(U))
+  tier     seen
+  priority P0
+  with     foe(U: own_unit): enemy tier seen = foe_by(pos(oesc_con(U)), bar.oesc_leash_elmos)
+           post(U: own_unit): point =
+             cmf_go(U, toward(esc_post_at(oesc_con(U)), esc_threat_pt(esc_post_at(oesc_con(U))), bar.esc_ahead_elmos))
+
+-- In the opening trial (ctr_esc_due) the nearest fighter goes with the constructor farthest from our start; the early guard
+-- and that constructor's other escort give it up for this.
+tactic trial_escort(B: own_unit) "the opening trial's escort: one fighter with the constructor farthest out"
+  grouped
+  priority P0
+  yields   only to hunt(E) when hr_leaves(U, E, B)
+  score    bar.cxe_esc_score
+  wants    garrison: 1 own_unit as: own_ctr
+  give by  dist(pos(U), pos(B)) if jok(U)
+  leaves   when not jok(U)
+  continue while B in esc_k_ctr(self)
+  with     jok(U: own_unit) = task_fighter(U)
+             and type_of(U).speed > 0 and not type_of(U).air and type_of(U).dps > 0 and not m_scout(U)
+             -- Whom a far-spot escort may take: the nearest fit fighter, from the picket, the early
+             -- guard or idling -- not from another escort, not from a hunt or a join_fight; and
+             -- never one under repair or below its retreat health.
+             and not micro_held(U) and not m_hurt(U)
+             and not owned_by(U, own_cxe) and not owned_by(U, own_es) and not owned_by(U, own_oesc)
+             and not owned_by(U, own_op) and not owned_by(U, own_jf)
+
+-- In the bold opening one fighter, the trial_escort task's member, follows the constructor farthest out and fights what
+-- comes near it or its work.
+rule ctr_escort "one fighter escorts the constructor farthest out in the bold opening"
+  when     esc_at
+  do       fight_to(unit: U, to: enemy_pos(esc_foe, seen))
+             for U in esc_set if esc_foe != none and m_chase_due(U, enemy_pos(esc_foe, seen));
+           fight_to(unit: U, to: ctr_post_at)
+             for U in esc_set if esc_foe = none and dist(pos(U), ctr_post_at) > bar.ctr_esc_near_elmos and m_chase_due(U, ctr_post_at)
+  priority P0
+  with     esc_at = ctr_esc_due_b(B) and ctr_esc_b(B) != none
+           esc_foe: enemy tier seen = (esc_foe_e if esc_foe_e != none
+                                  and (esc_foe_c = none or dist(enemy_pos(esc_foe_e), pos(ctr_esc_b(B))) <= dist(enemy_pos(esc_foe_c), pos(B)))
+                                  and (esc_foe_t = none or dist(enemy_pos(esc_foe_e), pos(ctr_esc_b(B))) <= dist(enemy_pos(esc_foe_t), pos(command_unit(B))));
+              esc_foe_t if esc_foe_t != none and (esc_foe_c = none
+                                  or dist(enemy_pos(esc_foe_t), pos(command_unit(B))) <= dist(enemy_pos(esc_foe_c), pos(B)));
+              esc_foe_c otherwise)
+           esc_set: set(own_unit) = {U in esc_fit : U = ctr_esc_b(B)}
+           -- Where the trial's escort stands with no enemy near: ahead of its constructor, at esc_post_at (its site once it
+           -- builds, else esc_lead_elmos ahead on its way), not behind it.
+           ctr_post_at: point = esc_post_at(B)
+           esc_foe_e: enemy tier seen = (foe_by(pos(ctr_esc_b(B)), bar.ctr_esc_fight_elmos) if ctr_esc_b(B) != none)
+           -- What B's escort fights: the nearest enemy ground unit in sight near the constructor (c), near the unit it works
+           -- on (t), or near the escort itself.
+           esc_foe_c: enemy tier seen = (foe_by(pos(B), bar.ctr_esc_fight_elmos) if B != none)
+           esc_foe_t: enemy tier seen = (foe_by(pos(command_unit(B)), bar.ctr_esc_fight_elmos) if B != none and command_unit(B) != none)
+           esc_fit: set(own_unit) =
+             {U in own(combat) : U.done and type_of(U).speed > 0 and not type_of(U).air and type_of(U).dps > 0
+                                 and not m_scout(U)}
+
+-- The place an escort covers: the site once the constructor builds there, else a point ahead of it on its way.
+query esc_post_at(B: own_unit): point =
+    command_at(B)                                                                    if at_site;
+    toward(pos(B), jk_spot(B), min(dist(pos(B), jk_spot(B)), bar.esc_lead_elmos))     if jk_spot(B) != none;
+    toward(pos(B), command_at(B), min(dist(pos(B), command_at(B)), bar.esc_lead_elmos)) if command_at(B) != none;
+    pos(B)                                                                           otherwise
+  -- The constructor stands at the site it builds.
+  with     at_site = B != none and current_command(B) = task_build and command_at(B) != none
+             and unit_within(B, command_at(B), bar.esc_site_elmos)
+
+define ce_on: bool = now() >= bar.ce_from_s
+
+-- A constructor builds at a contested site (far toward the enemy, or an armed enemy seen there lately) with little of
+-- ours near: it needs an escort. Once it has one, the escort's own power does not make the need end.
+query ce_contested(B: own_unit): bool =
+    B.done and type_of(B).dps = 0 and not type_of(B).air and count(options(B)) > 0
+    and current_command(B) = task_build and command_at(B) != none
+    and (axis_share(command_at(B)) >= bar.ce_axis or a_hot(command_at(B)))
+    and (count(ce_mine(B)) > 0 or power_near(command_at(B), bar.ce_cover_elmos) < bar.ce_min_power)
+  -- An enemy ground fighter was seen near P lately.
+  with     a_hot(P: point) tier remembered = some E in enemies_near(P, bar.sf_a_threat_elmos) :
+                 last_seen_s(E) <= bar.sf_a_quiet_s and enemy_class(E) = combat and not enemy_type(E).air
+query ce_needy: own_unit =
+    argmin over B in {B in own(constructor) : ce_on and ce_contested(B) and count(ce_mine(B)) = 0} of dist(pos(B), my_start(self))
+
+-- The guards of B that nothing holds: cxe_escort orders them without a claim, so other work can still take them.
+query cxe_bg(B: own_unit): set(own_unit) =
+    {G in m_guards_at(B) : not claimed(G)
+                           -- a conquest task's soft member is not claimed, but it is that task's
+                           and (not cq_one or key_of(task_of_unit(G), conquest_task) = none)}
+
+query m_guards_at(B: own_unit): set(own_unit) = {G in m_guards : m_vip(G) = B}
+
+-- The constructors out on the map that have an escort, and the next one to get one.
+query esc_k_cxe(Pl: player): set(own_unit) =
+    {B in cxe_cons : cxe_has(B) or B = cxe_next_b}
+
+-- The opener's constructors with a Blitz of their own, from the think they appear (the Blitz still ordered or being built)
+-- until it dies: a hurt Blitz stays its constructor's.
+query esc_k_oesc(Pl: player): set(own_unit) =
+    {B in own(constructor) : map_large and not esr_off(B) and (oesc_has(B) or B = opn_con_open or B = opn_con_next or paired(B) or oesc_task_has(B))}
+  with     paired(C: own_unit) = some U in pairs : opn_is_pr(U, C)
+           pairs: set(own_unit) = {U in own(combat) : oesc_mine(U) and U.done}
+query esc_k_guard(Pl: player): set(own_unit) = {B in m_escorted_units : some G in m_guards : m_guard(G, B)}
+query esc_k_ce(Pl: player): set(own_unit) =
+    {B in own(constructor) : not esr_off(B) and (ce_hot(B) and count(ce_mine(B)) > 0 or B = ce_needy)}
+query escort_keys(Pl: player): set(own_unit) = esc_k_cxe(Pl) + esc_k_guard(Pl)
+query esc_k_ctr(Pl: player): set(own_unit) = {B in own(constructor) : ctr_esc_due_b(B)}
+
+-- A fighter that may escort a constructor; no guard (m_guards), whose escort is its own builder's.
+query cxe_ok(U: own_unit): bool =
+    task_fighter(U)
+    and (ground_fighter(U) and cxe_type_ok(type_of(U)) or cxe_ship_pool(U)) and not m_scout(U) and texts_fit(U)
+    and not (U in m_guards)
+
+-- A guard of B counts as its escort while B is out, also while B walks with a group: a guard left uncounted would be
+-- replaced by one more fighter every think.
+query cxe_bg_fit(U: own_unit, B: own_unit): bool =
+    U in m_guards_at(B) and (B in cxe_cons or cxe_one and cxe_b_out(B))
+
+-- A unit that may escort a contested site's constructor: a gathering squad's cheap fighter.
+query ce_ok(U: own_unit): bool =
+    task_fighter(U) and sendable(U) and not type_of(U).air and type_of(U).dps > 0 and type_of(U).cost <= bar.ce_max_metal
+    and not m_scout(U) and hp_share(U) >= bar.ce_min_hp
+    and squad_of(U) != none and (squad_mission_of(squad_of(U)) = mt_defend or squad_mission_of(squad_of(U)) = mt_rdefend)

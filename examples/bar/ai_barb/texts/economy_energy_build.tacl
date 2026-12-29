@@ -1,0 +1,174 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- economy > energy_build: energy follows the income. Converters while energy overflows, the best energy maker near
+-- the base.
+
+-- Task under economy_manager: energy makers and converters near the base, beside the energy tasks of the builders' queue.
+tactic energy_build "energy follows the income: converters while energy overflows, the best energy maker near the base"
+  runs     plc_note, plc_fail, ge_first, ge_invest, cv_conv, ge_energy
+
+-- The base's places with room, once a think: every builder reads them, and the search is too dear for each.
+-- eb_bad: no energy maker beside this idle builder: the place was refused lately or lies in a factory's lane
+-- (energy_place_for)
+rule plc_note "the places for the base's big energy makers, converters and stores are chosen where there is room"
+  when     finished_factories > 0 and plc_key != none
+  do       micro_note(unit: plc_key, as: plc_e_at, at: plc_e_new);
+           micro_note(unit: plc_key, as: plc_c_at, at: plc_c_new);
+           micro_note(unit: plc_key, as: plc_s_at, at: plc_s_new);
+           micro_note(unit: plc_key, as: plc_f_at, at: plc_field);
+           mark eb_bad(B) for bar.think_s + bar.think_s for B in own(constructor) + own(commander)
+             if B.idle and (not bf_ok(eb_at(B)) or nbz_fac(eb_at(B), bar.nbz_pad_elmos) != none)
+  priority P1
+
+-- A big maker or a factory a builder stands beside for plc_fail_s without beginning it: the place is noted as if the game had refused it,
+-- and the builder is freed, so that the next place is taken (plc_ok).
+-- plc_wait: the builder stands in reach of a big maker it has not begun (renewed each think: since() is how long)
+rule plc_fail "a place where a big energy maker is not begun although its builder stands there is left out"
+  do       mark plc_wait(B) for bar.think_s + bar.think_s for B in there;
+           micro_note(unit: B, as: rjb_last, at: command_at(B)) for B in stuck;
+           stop(unit: B) for B in stuck
+  priority P1
+  with     there: set(own_unit) = {B in own(constructor) : current_command(B) = task_build and command_unit(B) = none
+                                      and command_type(B) != none and command_at(B) != none
+                                      and (class_of(command_type(B)) = energy_maker and command_type(B).cost >= bar.base_energy_metal
+                                           or class_of(command_type(B)) = factory)
+                                      and dist(pos(B), command_at(B)) <= type_of(B).build_range + bar.plc_reach_elmos}
+           stuck: set(own_unit) = {B in there : plc_wait(B) and since(plc_wait(B)) >= bar.plc_fail_s}
+
+-- One converter a think, by the idle builder nearest our start, as long as the overflow feeds more than those already begun
+-- or ordered. What a big maker will give counts already while it is being finished (cv_soon).
+goal cv_conv "while energy overflows and metal is short, converters are built to match the overflow"
+  twin     com(B, cv_site(B), com_build_s(B, T))
+  each     B in {RX in build_builders : not com_is(RX)} : cv_due and cv_over + cv_soon > cv_pend and B = cv_builder and room(B)
+  where    T = cv_type(B)
+  score    -dist(pos(B), my_start(self))
+  do       build(unit: B, type: T, at: nbz_fix(T, cv_site(B)), search: bar.task_search_elmos)
+  priority P0
+  with     cv_builder: own_unit = argmin over B in {B in build_builders : cv_due and cv_can(B)} of dist(pos(B), my_start(self))
+           -- The overflow feeds one more converter beside the pending ones.
+           room(B: own_unit) = cv_over + cv_soon >= cv_pend + cv_type(B).converter_capacity * bar.one_s
+           cv_can(B: own_unit) = unit_within(B, my_start(self), bar.cv_reach_elmos) and cv_type(B) != none and cv_site(B) != none
+             and can_build_near(B, cv_site(B)) and sx_ok(cv_site(B)) and bf_ok(cv_site(B))
+             and cj_ok(B, cv_site(B))
+
+-- The first Fusion Reactor: for the metal of nine advanced solars it gives as much, for a third of their energy and
+-- three quarters of their work.
+-- ge_first_sent: the first reactor was ordered a moment ago (keyed by our start), until the order shows
+rule ge_first "while energy is short the first T2 constructor that is free or helps a factory begins the first Fusion Reactor"
+  when     ge_first_b != none
+  do       build(unit: ge_first_b, type: option_of(ge_first_b, e2_kind), at: nbz_fix(option_of(ge_first_b, e2_kind), ge_first_at),
+                 search: bar.en_search_elmos);
+           mark ge_first_sent(my_start(self)) for bar.ge_first_hold_s
+  priority P0
+
+-- The share's builder goes first: at ge_energy's P2 a helper's, a tower's or an extractor's job would take every free
+-- T2 constructor before it.
+goal ge_invest "the reactor share's builder begins its reactor before any other job"
+  each     B in {RX in build_builders : not com_is(RX)} : B = ge_inv_one and ge_t(B) != none
+  where    T = ge_t(B)
+  score    -dist(pos(B), ge_at(B))
+  do       build(unit: B, type: T, at: nbz_fix(T, en_aim(T, ge_at(B))), search: en_search(T));
+           mark ge_tried(B) for bar.ge_inv_again_s
+  priority P0
+
+-- While energy stalls, lags the metal income or runs down (ge_short), an idle builder near the base builds one more maker,
+-- outside the queue's own energy task and after it (P2). A share of the metal income goes into reactors also when no
+-- energy is short (ge_inv): their energy becomes metal.
+goal ge_energy "energy follows the metal income and the spending, and a share of the metal goes into reactors: an idle builder near the base builds the best energy maker it can"
+  twin     com(B, ge_at(B), com_build_s(B, T))
+  each     B in {RX in build_builders : not com_is(RX)} : bd_base_ok(B) and ge_t(B) != none
+                                 and (B = ge_inv_one or ge_due and ge_slot(B) and ge_small_ok(B))
+                                 and unit_within(B, ge_at(B), bar.ge_reach_elmos) and flc_job_ok(B, ge_at(B))
+  where    T = ge_t(B)
+  when     ge_due or ge_inv
+  score    -dist(pos(B), ge_at(B))
+  do       build(unit: B, type: T, at: nbz_fix(T, en_aim(T, ge_at(B))), search: en_search(T));  -- nbz_fix is dear: read it here only
+           mark ge_tried(B) for bar.ge_inv_again_s if B = ge_inv_one  -- one that could not get there is not sent again at once
+  priority P2
+
+-- The energy store is nearly full and the metal store is not: energy overflows, or will when the big maker stands. Converters
+-- take only what lies above eov_share.
+define cv_due: bool =
+    (energy_stock(self) >= energy_cap(self) * bar.cv_e_share
+     or cv_soon > 0 and energy_stock(self) >= energy_cap(self) * bar.eov_share)
+    and metal_stock(self) <= metal_cap(self) * bar.cv_m_share
+
+-- What the big makers being finished will give a second. A frame's health is its progress.
+query cv_soon: energy =
+    (sum over U in {U in own(energy_maker) : not U.done and en_big(type_of(U)) and hp_share(U) >= bar.cv_soon_share}
+       of energy_yield(type_of(U))) * bar.one_s
+
+-- What the converters being built or ordered will take.
+query cv_pend: energy =
+    (sum over U in {U in own_kind(energy_converter) + own_kind(naval_energy_converter) + own_kind(advanced_energy_converter) :
+                      not U.done}
+       of type_of(U).converter_capacity * bar.one_s)
+    + (sum over V in {V in own(constructor) + own(commander) : current_command(V) = task_build and command_unit(V) = none
+                                                            and cv_conv_type(command_type(V))}
+         of command_type(V).converter_capacity * bar.one_s)
+-- The advanced one where B can build it and the overflow feeds it, else the plain one.
+query cv_type(B: own_unit): unit_type =
+    cv_adv(B)                       if cv_adv(B) != none and cv_over + cv_soon >= cv_pend + cv_adv(B).converter_capacity * bar.one_s;
+    option_of(B, energy_converter)  otherwise
+query cv_adv(B: own_unit): unit_type = option_of(B, advanced_energy_converter)
+query cv_site(B: own_unit): point =
+    build_place(cv_type(B), toward(pos(B), my_start(self), bar.cv_back_elmos), bar.cv_place_elmos) if cv_type(B) != none
+
+query ge_place(B: own_unit): point =
+    noted(our_com, tide_spot)
+                  if ge_type(B) != none and ge_type(B) = option_of(B, e6_kind);
+    energy_place  if ge_type(B) != none and ge_type(B).cost >= bar.base_energy_metal;
+    sb_energy_at  otherwise
+
+-- A steady share of the metal income goes into reactors: one at a time, the next once ge_inv_share of the income since
+-- the last one was begun has paid for it (ge_paying). From ge_inv_t2 T2 plants and a Fusion Reactor on; none while our
+-- land level is low, the base is attacked, the enemy's base falls (ebs_go), or both stores are full. The rest of a
+-- nearly full store (ge_rest) does not hold it.
+query ge_inv: bool =
+    (ge_big_open = 0 and not ge_paying(my_start(self))
+                              or ge_big_open < bar.ge_inv_rich_n and metal_stock(self) >= bar.ag_rich_metal)  -- a full purse: more at once
+    and lv_land > 1 and not bud_raid and not ebs_go(my_start(self)) and not eo_full(my_start(self))
+    and count({F in own(factory) : F.done and unit_is(F, advanced_factory)}) >= bar.ge_inv_t2
+    and fus_done > 0
+-- Fusion Reactors up to their limit, then Advanced ones.
+query ge_inv_kind: kind = e2_kind if e_under(e2_kind, e2_lim) and ge_can(e2_kind); e1_kind otherwise
+-- Its builder: the nearest that can go there (help_build leaves it alone).
+query ge_inv_at: point = en_open_at if ge_inv_kind = e1_kind; energy_place otherwise
+query ge_inv_one: own_unit =
+    argmin over B in {B in build_builders : ge_inv and ge_inv_at != none and not com_is(B) and option_of(B, ge_inv_kind) != none
+                                            and not ge_tried(B) and not trp_tried(B)
+                                            and not mxu_up(B)  -- an upgrader has its own work
+                                            and unit_within(B, ge_inv_at, bar.ge_reach_elmos) and flc_job_ok(B, ge_inv_at)}
+      of dist(pos(B), ge_inv_at)
+-- An Advanced one explodes with everything near it: it stands on open ground around our start, not on the enemy's side, clear of
+-- our buildings and farther from the reactors and plants.
+query en_open_at: point = argmin over P in en_open of dist(P, my_start(self))
+query en_open: set(point) =
+    {P in ring : reachable(mg_land_type, my_start(self), P) and ground_height(P) != none and ground_height(P) > 0
+                 and build_place(kind_type(e1_kind), P, bar.ge_inv_site_elmos) != none
+                 and not (some X in base_statics : unit_within(X, P, bar.ge_inv_apart_elmos if wide(X); bar.ge_inv_clear_elmos otherwise))}
+  with     wide(X: own_unit) = en_big(type_of(X)) or X in nbz_facs
+           ring: set(point) = arc(bar.ge_inv_back_elmos) + arc(bar.ge_inv_back_elmos + bar.ge_inv_step_elmos)
+             + arc(bar.ge_inv_back_elmos + bar.ge_inv_step_elmos + bar.ge_inv_step_elmos)
+           arc(R: elmos): set(point) = {plc_behind(R, 0)} + plc_pair(R, bar.ge_inv_deg) + plc_pair(R, bar.ge_inv_deg + bar.ge_inv_deg)
+             + plc_pair(R, bar.bs_a90) + plc_pair(R, bar.bs_a90 + bar.ge_inv_deg)
+-- The first reactor is due: none begun or ordered, energy short, no raid on the base.
+query ge_first_due: bool =
+    ge_can(e2_kind) and e_count(e2_kind) = 0 and e_count(e1_kind) = 0 and ge_big_open = 0
+    and ge_short and not ge_rest and not bud_raid and not ge_first_sent(my_start(self))
+query ge_first_b: own_unit =
+    argmin over B in {B in own(constructor) : ge_first_due and option_of(B, e2_kind) != none and (B in ready_builders or guards(B))
+                                              and unit_within(B, ge_first_at, bar.ge_first_far_elmos) and flc_job_ok(B, ge_first_at)}
+      of dist(pos(B), ge_first_at)
+  -- Helping a factory shows as a guard, or as the repair of the unit it builds.
+  with     guards(B: own_unit) = (bh_helps(B) or current_command(B) = task_guard or current_command(B) = task_repair
+                                    and command_unit(B) != none and not command_unit(B).done and type_of(command_unit(B)).speed > 0)
+             and sendable(B) and not retreating(B) and not rp_booked(B) and not flc_held(B)
+-- Its place: with room, in the reach of a construction turret of ours; else the base's place for big makers.
+query ge_first_at: point =
+    (argmin over Q in plc_ring : plc_ok(Q) and plc_flat(Q)
+                                 and (some N in own_kind(construction_turret) : N.done and unit_within(N, Q, bar.nano_assist_elmos))
+       of dist(Q, my_start(self))) else energy_place
+query ge_t(B: own_unit): unit_type = option_of(B, ge_inv_kind) if B = ge_inv_one; ge_type(B) otherwise
+query ge_at(B: own_unit): point = ge_inv_at if B = ge_inv_one; ge_place(B) otherwise
+
+query ge_due: bool = ge_on and ge_short and not ge_rest and not energy_full and not cmf_e_over  -- how many at once: ge_slot, by builder

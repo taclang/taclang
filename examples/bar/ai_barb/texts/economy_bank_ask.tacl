@@ -1,0 +1,19 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- economy > bud_bank_ask: the campaign's report to the root that the metal store holds unspent metal; the root
+-- answers where it goes (root.tacl).
+
+enum  bud_bank_key { bud_bank };                                -- the report's one key: the bank is up
+
+tactic bud_bank_ask(K: bud_bank_key) "the economy campaign's report: the metal store holds unspent metal; the root decides where it goes"
+  assess
+    continue while K in bud_bank_keys(self)
+    change   when not spending
+             propose {
+               deficit force(situation(my_start(self)), self) >= bar.bud_bank_need_metal;
+               option bud_bank_where: escalate to root ask decide {bud_to_army, bud_to_energy, bud_to_builders} authority parent;
+             }
+  with     spending = bud_set(my_start(self))
+
+query bud_bank_keys(Pl: player): set(bud_bank_key) = {K in {bud_bank} : bank_up}
+  with     bank_up = now() >= bar.bud_bank_from_s and metal_stock(self) >= bank_line
+           bank_line: metal = max(metal_cap(self) * bar.bud_bank_share, bar.bud_bank_floor_metal)

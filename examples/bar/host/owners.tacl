@@ -1,0 +1,29 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The BAR binding's owner table and groups, part of the built-in binding beside bar.tacl, loaded for a version whose
+-- parameters set `host.owners` to 1 (without it the binding is unchanged).
+
+binding bar {
+  -- A claim on single units: a form's `claims unit(U, as: T)` calls this command before its `do` runs. `as`: the
+  -- claim's tag, a value of an enum the texts declare (the forms that claim under one tag are one owner, and
+  -- `owner_of(U)` reads it); `hold`: the seconds the claim holds after it was last made (none: until the next full
+  -- think); `life: 1`: for the unit's life. A claim takes a unit from an owner of a lower priority, never from one of
+  -- the same priority or a higher one; while it
+  -- holds, no other form of the same or a lower priority orders the unit or moves it into a squad, and a squad it was
+  -- in lets it go.
+  command     claim_unit(unit: own_unit, as: enum, hold: s, life: 1),
+              -- A new squad of some of a squad's members with its own mission (its parent: the squad it split from).
+              squad_split(squad: squad, unit: own_unit, mission: enum),
+              -- A unit attached to a squad is counted with it but owned elsewhere; detached, it is no longer.
+              squad_attach(squad: squad, unit: own_unit),
+              squad_detach(squad: squad, unit: own_unit);
+  query       owner_of(own_unit): enum "the tag of the claim that holds the unit, else the mission of its squad where that mission has a priority (host.group_prio_<mission>); none: free",
+              owner_priority(own_unit): 1 "the highest priority among the unit's owners (0 highest; a model order and a micro hold count 0); none: free",
+              free(own_unit): bool "no owner holds the unit: no claim, no squad whose mission has a priority, no model order, no micro hold",
+              free_for(own_unit, enum): bool "a claim under the tag may take the unit: the tag holds it already, or every owner it has is of a lower priority than the forms that claim under the tag or the task whose members carry it",
+              owned_by(own_unit, enum): bool "a claim under the tag holds the unit (false, never none, where none does)",
+              owned_s(own_unit): s"the seconds since the claim that holds the unit took it (none: no claim holds it)",
+              group_of(own_unit): squad "the squad the unit is a member of, else the one it is attached to (none: none)",
+              group_attached(squad): set(own_unit) "the units attached to a squad",
+              group_parent(squad): squad "the squad a squad split from, while that one stands (none: none)",
+              group_priority(squad): 1 "the priority of a squad's mission (host.group_prio_<mission>; none: the squad owns no unit)";
+}

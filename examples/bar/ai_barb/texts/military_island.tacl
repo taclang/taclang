@@ -1,0 +1,88 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > island_task: water fighters guard the builder of an island's factory until the island is secured.
+-- military > islander, one a land fighter there: it stays.
+
+
+-- Task under military, one per island factory project: water fighters stronger than the enemy seen near the place, kept
+-- until enough land fighters and towers of the island's own stand there.
+tactic island_task(B: own_unit) "the island factory's escort: water fighters protect its builder and then its place until the island is secured"
+  grouped
+  priority P0
+  score    bar.isf_esc_score
+  yields   never
+  wants    garrison: until grp_power(garrison) >= isf_need(isf_proj_pt) of own_unit as: own_isf
+  give by  dist(pos(U), isf_proj_pt) if isf_jfit(U)
+  leaves   when not isf_esc_cand(U)
+  continue while B in esc_k_isf(self)
+
+rule isf_escort "the escort guards the island factory's builder on its way, then holds at its place"
+  when     count(task_units(my_task())) > 0
+  do       assist(unit: U, target: isf_proj) for U in task_units(my_task()) if esc_walk(U);
+           fight_to(unit: U, to: isf_proj_pt) for U in task_units(my_task()) if esc_hold(U)
+  priority P1
+  with     esc_walk(U: own_unit) = isf_on_way and command_unit(U) != isf_proj
+           esc_hold(U: own_unit) = not isf_on_way and due_by(U, isf_proj_pt, bar.isf_esc_at_elmos, bar.isf_esc_at_elmos)
+
+-- Task under military, one per islander: it holds the fighter on its island, since no squad on the mainland can use it.
+tactic islander(I: own_unit) "one land fighter on an island where our factory stands: it stays there"
+  grouped
+  priority P0
+  wants    garrison: 1 own_unit as: own_isf
+  give by  0 if U = I
+  continue while I in isf_isl_keys(self)
+
+-- It hunts only where our power near it is enough (isf_hunt_fit); outmatched, it goes back to its post.
+rule isf_keep "an islander hunts an enemy it can reach, else guards the island's builders, else holds at the factory"
+  tier     remembered
+  do       fight_to(unit: U, to: mg_go(U, enemy_pos(isf_prey(U)))) for U in task_units(my_task()) if hunt_go(U);
+           fight_to(unit: U, to: isf_post(U)) for U in task_units(my_task()) if post_go(U);
+           move_to(unit: U, to: isf_post(U)) for U in task_units(my_task()) if isf_hold_go(U)
+  priority P0
+  with     hunt_go(U: own_unit) tier remembered =
+             isf_prey(U) != none and task_elsewhere(U, enemy_pos(isf_prey(U)), bar.isf_post_near_elmos)
+             and isf_hunt_fit(U)
+           post_go(U: own_unit) tier remembered =
+             isf_prey(U) = none and U.idle and dist(pos(U), isf_post(U)) > bar.isf_post_near_elmos
+           isf_hold_go(U: own_unit) tier remembered = isf_prey(U) != none and not isf_hunt_fit(U)
+             and dist(pos(U), isf_post(U)) > bar.isf_post_near_elmos and task_elsewhere(U, isf_post(U), bar.isf_post_near_elmos)
+
+-- What the escort serves now: a begun factory, else the builder on its way, else a factory not yet secured.
+query isf_proj: own_unit =
+    frame_proj else (argmin over B in isf_walkers of dist(pos(B), my_start(self))) else (argmin over F in isf_young of dist(pos(F), my_start(self)))
+  with     frame_proj: own_unit = argmin over F in isf_frames of dist(pos(F), my_start(self))
+query isf_walking: bool = isf_proj != none and isf_proj in isf_walkers
+query isf_proj_pt: point = command_at(isf_proj) if isf_walking; pos(isf_proj) if isf_proj != none
+query isf_on_way: bool = isf_walking and not unit_within(isf_proj, isf_proj_pt, bar.isf_esc_at_elmos)
+query esc_k_isf(Pl: player): set(own_unit) =
+    {B in own(constructor) + own(factory) : B = isf_proj and isf_proj_pt != none}
+
+define isf_jfit(U: own_unit): bool =
+    task_fighter(U) and isf_esc_cand(U) and isf_proj_pt != none and unit_within(U, isf_proj_pt, bar.isf_cut4_elmos)
+
+-- The nearest enemy an islander can reach: its prey.
+query isf_prey(U: own_unit): enemy tier remembered =
+    argmin over E in {E in enemies_near(pos(U), bar.isf_hunt_elmos) :
+                        last_seen_s(E) <= bar.isf_seen_s and enemy_type(E) != none and not enemy_type(E).air
+                        and reachable_near(type_of(U), pos(U), enemy_pos(E), type_of(U).ground_range)}
+      of dist(pos(U), enemy_pos(E))
+
+-- Where an islander stands without prey: by the constructor it guards, else before the factory toward the island's middle.
+query isf_post(U: own_unit): point =
+    mg_go(U, pos(ward)) if ward != none;
+    pos(U) if
+              (isf_mid(isf_area(pos(U))) = none or isf_fac_in(isf_area(pos(U))) = none);
+    toward(pos(isf_fac_in(isf_area(pos(U)))), isf_mid(isf_area(pos(U))), bar.isf_post_elmos) otherwise
+  with     ward: own_unit = argmin over B in {B in own(constructor) : ward_ok(B)} of dist(pos(U), pos(B))
+           -- The island's constructors near an islander: it guards the nearest.
+           ward_ok(B: own_unit) = B.done and type_of(B).speed > 0 and (move_domain(type_of(B)) = 1 or isf_amph_cons(type_of(B)))
+             and isf_area(pos(B)) = isf_area(pos(U))
+             and unit_within(B, pos(U), bar.isf_hunt_elmos)
+query isf_isl_keys(Pl: player): set(own_unit) = isf_isl_units
+
+query isf_hunt_fit(U: own_unit): bool tier remembered =
+    power_near(pos(U), bar.isf_hunt_pow_elmos)
+         >= bar.isf_hunt_beat * enemy_power_near(enemy_pos(isf_prey(U)), bar.isf_hunt_pow_elmos, remembered)
+       and not loss_stop
+  -- No hunt after heavy losses on the island lately, and none where the enemy at the prey is too strong (isf_hunt_fit).
+  with     loss_stop = (isf_mid(isf_area(pos(U))) != none)
+             and lost_near(isf_mid(isf_area(pos(U))), bar.isf_hunt_elmos, bar.isf_loss_s) >= bar.isf_loss_metal

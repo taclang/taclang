@@ -1,0 +1,290 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- builder > lift: the Storks' escort. Every ride gets a Blink ahead of it that looks for danger. One try round a
+-- danger, else the ride is given up: the Stork flies back, the constructor is set down somewhere safe, and the place is
+-- marked to be attacked first (lfd_first). A lost escort is a danger at its last place. The rules run in builder > lift
+-- (its runs list).
+
+-- On the commander the danger places; on a Stork the point of its way round.
+enum  lfe_noted { lfe_z1, lfe_z2, lfe_z3, lfe_z4, lfe_via };
+
+-- ---- what endangers a Stork -----------------------------------------------------------------------------------------
+-- A known enemy whose weapons reach aircraft (the unit data), a standing one, or a moving one seen lately. A bomber's
+-- figure is its bombs' reach, a silo's its missile's: neither hits a Stork.
+query lfe_foe(E: enemy): bool tier remembered =
+    enemy_type(E) != none and enemy_type(E).air_range > 0 and enemy_type(E).air_range <= bar.lfe_reach_max_elmos
+    and not af_bomb_t(enemy_type(E)) and (enemy_type(E).speed = 0 or last_seen_s(E) <= bar.ad_mem_s) and not aws_void(E)
+-- Those near the leg from A to B whose reach the leg touches.
+query lfe_haz(A: point, B: point): set(enemy) tier remembered =
+    {E in enemies_near(toward(A, B, dist(A, B) * bar.half), dist(A, B) * bar.half + bar.lfe_look_elmos) :
+        lfe_foe(E) and leg_into(enemy_pos(E), ad_reach(E), A, B)}
+query lfe_at(P: point): set(enemy) tier remembered =
+    {E in enemies_near(P, bar.lfe_look_elmos) : lfe_foe(E) and dist(enemy_pos(E), P) <= ad_reach(E)}
+query lfe_n(K: lfe_noted): point = noted(our_com, K) if our_com != none; none otherwise
+-- The danger places noted that still hold, and those not yet seen clear (lfe_gone).
+query lfe_zones: set(point) = {P in lfe_slots : not lfe_gone(P)}
+
+query lfe_leg_ok(A: point, B: point): bool tier remembered =
+    count(lfe_haz(A, B)) = 0 and not (some Z in lfe_zones : leg_into(Z, bar.lfe_zone_elmos, A, B))
+query lfe_spot_ok(P: point): bool tier remembered =
+    count(lfe_at(P)) = 0 and not (some Z in lfe_zones : dist(Z, P) <= bar.lfe_zone_elmos)
+-- The danger on the leg from A to B that is nearest to A, and its reach.
+query lfe_hit(A: point, B: point): enemy tier remembered =
+    argmin over E in lfe_haz(A, B) of dist(enemy_pos(E), A)
+query lfe_blk(A: point, B: point): point tier remembered =
+    enemy_pos(lfe_hit(A, B)) if lfe_hit(A, B) != none;
+    argmin over Z in {Z in lfe_zones : leg_into(Z, bar.lfe_zone_elmos, A, B)} of dist(Z, A) otherwise
+query lfe_br(A: point, B: point): elmos tier remembered =
+    ad_reach(lfe_hit(A, B)) if lfe_hit(A, B) != none; bar.lfe_zone_elmos otherwise
+-- The danger that covers P.
+query lfe_cover_e(P: point): enemy tier remembered = argmin over E in lfe_at(P) of dist(enemy_pos(E), P)
+query lfe_cover(P: point): point tier remembered =
+    enemy_pos(lfe_cover_e(P)) if lfe_cover_e(P) != none;
+    argmin over Z in {Z in lfe_zones : dist(Z, P) <= bar.lfe_zone_elmos} of dist(Z, P) otherwise
+
+-- ---- the one way round ----------------------------------------------------------------------------------------------
+-- A point beside the danger, on either side, nearer or farther out; both legs clear, and the way over it at most
+-- lfe_detour_k times the direct one.
+query lfe_via_ok(A: point, W: point, B: point): bool tier remembered =
+    dist(A, W) + dist(W, B) <= bar.lfe_detour_k * dist(A, B) and lfe_leg_ok(A, W) and lfe_leg_ok(W, B)
+query lfe_side(A: point, B: point, R: elmos, K: 1): point tier remembered = aside(lfe_blk(A, B), A, R, K)
+query lfe_round(A: point, B: point): point tier remembered =
+    lfe_side(A, B, R, 1) if lfe_via_ok(A, lfe_side(A, B, R, 1), B);
+    lfe_side(A, B, R, -1) if lfe_via_ok(A, lfe_side(A, B, R, -1), B);
+    lfe_side(A, B, R + R * bar.half, 1) if lfe_via_ok(A, lfe_side(A, B, R + R * bar.half, 1), B);
+    lfe_side(A, B, R + R * bar.half, -1) if lfe_via_ok(A, lfe_side(A, B, R + R * bar.half, -1), B);
+    none otherwise
+  with R: elmos = lfe_br(A, B) + bar.lfe_side_elmos
+-- A ride may be flown: its set-down place is clear and the way to it can be, directly or round one danger.
+query lfe_reach_ok(A: point, B: point): bool tier remembered =
+    lfe_spot_ok(B) and (lfe_leg_ok(A, B) or lfe_round(A, B) != none)
+
+-- ---- the rides ------------------------------------------------------------------------------------------------------
+-- lfe_ride(T, U): Stork T is on a ride for U (marked by lft_fly, renewed while it lasts); lfe_tried: it has taken its
+-- way round (lfe_via, noted); lfe_past: it passed that point; lfe_quit: its ride was given up; lfe_noway: none found
+query lfe_storks: set(own_unit) = {T in own_kind(stork) : T.done}
+query lfe_rider(T: own_unit): own_unit =
+    argmin over U in {U in lft_riders : lfe_ride(T, U) and not lft_done(U)} of dist(pos(U), pos(T))
+query lfe_riding: set(own_unit) = {T in lfe_storks : lfe_rider(T) != none}
+query lfe_drop(T: own_unit): point = noted(lfe_rider(T), lftn_dest)
+query lfe_via_on(T: own_unit): point = noted(T, lfe_via) if lfe_tried(T) and not lfe_past(T); none otherwise
+-- The way ahead: to the pick-up, then to the set-down; carrying, to the set-down only. A check looks lfe_ahead_elmos far.
+query lfe_g1(T: own_unit): point =
+    pos(lfe_rider(T)) if count(cargo(T)) = 0;
+    lfe_drop(T) otherwise
+query lfe_g2(T: own_unit): point = lfe_drop(T) if count(cargo(T)) = 0; none otherwise
+query lfe_cut(A: point, B: point): point =
+    B if dist(A, B) <= bar.lfe_ahead_elmos; toward(A, B, bar.lfe_ahead_elmos) otherwise
+query lfe_first_ok(T: own_unit): bool tier remembered =
+    lfe_leg_ok(pos(T), lfe_via_on(T)) and lfe_leg_ok(lfe_via_on(T), lfe_cut(lfe_via_on(T), lfe_g1(T))) if lfe_via_on(T) != none;
+    lfe_leg_ok(pos(T), lfe_cut(pos(T), lfe_g1(T))) otherwise
+query lfe_second_ok(T: own_unit): bool tier remembered =
+    lfe_g2(T) = none or lfe_leg_ok(lfe_g1(T), lfe_cut(lfe_g1(T), lfe_g2(T)))
+query lfe_endangered(T: own_unit): bool tier remembered =
+    lfe_drop(T) != none and (not lfe_spot_ok(lfe_drop(T)) or not lfe_first_ok(T) or not lfe_second_ok(T))
+-- Given up: the set-down is covered, a second danger, or no way round (lfe_noway, found by lfe_detour).
+query lfe_lost_way(T: own_unit): bool tier remembered =
+    lfe_noway(T) or not lfe_spot_ok(lfe_drop(T)) or lfe_tried(T) and not (lfe_first_ok(T) and lfe_second_ok(T))
+query lfe_quits: set(own_unit) =
+    {T in lfe_riding : not lfe_quit(T) and lfe_drop(T) != none and lfe_lost_way(T)}
+-- A way round is looked for where the next leg is covered; a danger on the second leg with a way round waits for the
+-- pick-up.
+query lfe_detours: set(own_unit) =
+    {T in lfe_riding : not lfe_quit(T) and not lfe_tried(T) and lfe_endangered(T) and not lfe_noway(T)}
+-- The danger's place: on the way round, what stops that way; else what covers the direct way or the set-down.
+query lfe_why(T: own_unit): point tier remembered =
+    (lfe_blk(pos(T), lfe_via_on(T)) if lfe_via_on(T) != none)
+    else (lfe_blk(lfe_via_on(T), lfe_g1(T)) if lfe_via_on(T) != none)
+    else lfe_blk(pos(T), lfe_g1(T))
+    else (lfe_blk(lfe_g1(T), lfe_g2(T)) if lfe_g2(T) != none)
+    else lfe_cover(lfe_drop(T))
+-- Straight back out of the danger's reach, and the nearest safe place of ours to set the constructor down.
+query lfe_back(P: point, D: point): point =
+    toward(D, P, max(bar.lfe_zone_elmos, dist(D, P)) + bar.lfe_back_elmos) if D != none;
+    P otherwise
+query lfe_safe_mex(P: point): own_unit tier remembered =
+    argmin over X in {X in own(extractor) : X.done and ground_height(pos(X)) >= 0 and lfe_spot_ok(pos(X))}
+      of dist(pos(X), P)
+query lfe_safe(P: point): point tier remembered =
+    toward(pos(lfe_safe_mex(P)), my_start(self), bar.lft_side_elmos) if lfe_safe_mex(P) != none;
+    my_start(self) otherwise
+
+-- ---- the danger places ----------------------------------------------------------------------------------------------
+-- lfd_first(S): attack first what stands at the metal spot S = lfd_key(place) (lib_conquest; the attacks read it, the
+-- airlift leaves the spot out); lfe_hold(P): the place's time; lfe_gone(P): seen again without a weapon against
+-- aircraft. The shared mark outlasts the hold by up to bar.lfd_keep_s.
+query lfe_new_place(D: point): bool =
+    D != none and not (some Z in lfe_zones : dist(Z, D) <= bar.lfe_same_elmos)
+query lfe_slots: set(point) =
+    {P in {lfe_n(lfe_z1), lfe_n(lfe_z2), lfe_n(lfe_z3), lfe_n(lfe_z4)} : P != none and lfe_hold(P)}
+-- Where a new place is noted: the first that holds no more, else the fourth.
+query lfe_slot: lfe_noted =
+    rows 1 .. 3: lfe_z# if not held(lfe_z#);
+    lfe_z4 otherwise
+  with     held(K: lfe_noted) = lfe_n(K) != none and lfe_hold(lfe_n(K))
+query lfe_seen(P: point): bool =
+    some U in own(combat) + own(constructor) : U.done and dist(pos(U), P) <= type_of(U).sight
+query lfe_clear(P: point): bool tier remembered = count(lfe_at(P)) = 0 and lfe_seen(P)
+
+rule lfe_keep "a marked danger place holds until it is seen again without a weapon against aircraft, or for its time"
+  when     our_com != none and count(lfe_slots) > 0
+  do       mark lfe_gone(P) for bar.lfe_hold_s for P in lfe_slots if lfe_clear(P);
+           mark lfd_first(lfd_key(P)) for bar.lfd_keep_s for P in lfe_slots if not lfe_gone(P) and not lfe_clear(P);
+           mark lfe_hold(P) for bar.lfe_hold_s for P in lfe_slots if count(lfe_at(P)) > 0
+  tier     remembered
+  priority P1
+
+rule lfe_give "a ride into a second danger, or with no way round, is given up: back out of reach, down at a safe place"
+  when     our_com != none and count(lfe_quits) > 0
+  claims   unit({lfe_q}, as: own_lft, hold: bar.air_hold_s)
+  do       move_to(unit: lfe_q, to: lfe_q_back);
+           unload(unit: lfe_q, at: lfe_q_down, queue: 1) if count(cargo(lfe_q)) > 0;
+           mark lfe_quit(lfe_q) for bar.lft_note_s;
+           mark lfe_gave(lfe_q_rider) for bar.lft_out_s;
+           mark lft_done(lfe_q_rider) for bar.lft_note_s if count(cargo(lfe_q)) = 0;
+           micro_note(unit: lfe_q_rider, as: lftn_dest, at: lfe_q_down);
+           mark lfe_barred(lfe_q_rider) for bar.lfe_barred_s;
+           mark lfe_shut(lfe_drop(lfe_q)) for bar.lfe_shut_s;
+           micro_note(unit: our_com, as: lfe_slot, at: lfe_q_why) if lfe_new_place(lfe_q_why);
+           mark lfd_first(lfd_key(lfe_q_why)) for bar.lfd_keep_s if lfe_new_place(lfe_q_why);
+           mark lfe_hold(lfe_q_why) for bar.lfe_hold_s if lfe_new_place(lfe_q_why)
+  tier     remembered
+  priority P0
+
+query lfe_q: own_unit tier remembered = argmin over X in lfe_quits of dist(pos(X), my_start(self))
+query lfe_q_rider: own_unit tier remembered = lfe_rider(lfe_q)
+query lfe_q_why: point tier remembered = lfe_why(lfe_q)
+query lfe_q_back: point tier remembered = lfe_back(pos(lfe_q), lfe_q_why)
+query lfe_q_down: point tier remembered = lfe_safe(lfe_q_back)
+
+-- Where the way round goes, for the first leg a danger covers.
+query lfe_d: own_unit tier remembered = argmin over X in lfe_detours of dist(pos(X), my_start(self))
+query lfe_d_rider: own_unit tier remembered = lfe_rider(lfe_d)
+query lfe_d_via: point tier remembered =
+    lfe_round(pos(lfe_d), lfe_g1(lfe_d)) if not lfe_first_ok(lfe_d);
+    lfe_round(lfe_g1(lfe_d), lfe_g2(lfe_d)) if lfe_g2(lfe_d) != none;
+    none otherwise
+
+rule lfe_detour "a danger on the way: one try round it; none, and the ride is given up"
+  when     count(lfe_detours) > 0
+  claims   unit({lfe_d}, as: own_lft, hold: bar.air_hold_s)
+  do       move_to(unit: lfe_d, to: lfe_d_via) if goes;
+           load(unit: lfe_d, target: lfe_d_rider, queue: 1)
+             if goes and count(cargo(lfe_d)) = 0;
+           unload(unit: lfe_d, at: lft_drop(lfe_d_rider, lfe_drop(lfe_d)), queue: 1)
+             if goes;
+           micro_note(unit: lfe_d, as: lfe_via, at: lfe_d_via) if goes;
+           mark lfe_tried(lfe_d) for bar.lft_note_s if goes;
+           mark lfe_noway(lfe_d) for bar.lft_note_s if lfe_d_via = none
+  tier     remembered
+  priority P0
+  with     goes: bool tier remembered = not lfe_first_ok(lfe_d) and lfe_d_via != none
+
+rule lfe_note "each ride's marks are renewed while it lasts"
+  when     count(lfe_riding) > 0
+  do       mark lfe_ride(T, lfe_rider(T)) for bar.lft_note_s
+             for T in lfe_riding if not lfe_quit(T)
+                                    and (carrier(lfe_rider(T)) = T or command_unit(T) = lfe_rider(T)
+                                         or lfe_tried(T) and not T.idle);
+           mark lfe_tried(T) for bar.lft_note_s for T in lfe_riding if lfe_tried(T);
+           mark lfe_past(T) for bar.lft_note_s for T in lfe_riding
+             if lfe_tried(T) and (lfe_past(T) or noted(T, lfe_via) != none and dist(pos(T), noted(T, lfe_via)) <= bar.lfe_at_elmos);
+           mark lfe_quit(T) for bar.lft_note_s for T in lfe_riding if lfe_quit(T)
+  priority P1
+
+-- ---- the escorts ----------------------------------------------------------------------------------------------------
+-- lfe_mine(B): a Blink on escort duty, for its life; lfe_pair(B, T): it flies ahead of this Stork
+query lfe_blinks: set(own_unit) = {B in own(combat) + own(other) : B.done and lfe_mine(B)}
+query lfe_want: 1 =
+    min(count(own_kind(stork)), bar.lft_storks_max)
+query lfe_spare: set(own_unit) =
+    {B in asc_units : not lfe_mine(B) and not nks_mine(B) and not rat_eye(B) and not ebs_eye(B)}
+-- The plant's line (factory_air_line): a Blink for each Stork, those in the plant and a free one about to be taken counted.
+query lfe_short: bool =
+    count(lfe_blinks) + count(lfe_spare) + count({B in af_all : af_scout_t(type_of(B)) and not B.done}) < lfe_want
+query lfe_of(B: own_unit): own_unit =
+    argmin over T in {T in lfe_riding : lfe_pair(B, T)} of dist(pos(T), pos(B))
+query lfe_free_b: set(own_unit) = {B in lfe_blinks : lfe_of(B) = none}
+query lfe_lone_t: own_unit =
+    argmin over T in {T in lfe_riding : not (some B in lfe_blinks : lfe_pair(B, T))} of dist(pos(T), my_start(self))
+
+rule lfe_take "a Blink for escort duty while fewer stand than Storks"
+  when     count(lfe_blinks) < lfe_want and count(lfe_spare) > 0
+  do       mark lfe_mine(B) for bar.forever_s for B in {argmin over X in lfe_spare of dist(pos(X), my_start(self))}
+  priority P1
+
+rule lfe_pairing "each ride gets the nearest free escort, and keeps it"
+  when     count(lfe_blinks) > 0 and count(lfe_riding) > 0
+  do       mark lfe_pair(B, lfe_of(B)) for bar.lft_note_s for B in lfe_blinks if lfe_of(B) != none;
+           mark lfe_pair(N, lfe_lone_t) for bar.lft_note_s for N in lfe_free_b
+             if lfe_lone_t != none and N = (argmin over X in lfe_free_b of dist(pos(X), pos(lfe_lone_t)))
+  priority P1
+
+-- The point lfe_lead_elmos ahead on the Stork's remaining way.
+query lfe_next(T: own_unit): point = lfe_via_on(T) else lfe_g1(T)
+query lfe_after(T: own_unit): point = lfe_g1(T) if lfe_via_on(T) != none; lfe_g2(T) otherwise
+query lfe_lead(T: own_unit): point =
+    toward(pos(T), lfe_next(T), bar.lfe_lead_elmos) if dist(pos(T), lfe_next(T)) >= bar.lfe_lead_elmos;
+    toward(lfe_next(T), lfe_after(T), bar.lfe_lead_elmos - dist(pos(T), lfe_next(T))) if lfe_after(T) != none;
+    lfe_next(T) otherwise
+-- A free escort stays with the nearest idle Stork.
+query lfe_idle_t(B: own_unit): own_unit = argmin over X in {X in lfe_storks : X.idle} of dist(pos(X), pos(B))
+query lfe_home(B: own_unit): point =
+    pos(lfe_idle_t(B)) if lfe_idle_t(B) != none; air_home_pt otherwise
+
+rule lfe_fly "the escorts fly ahead of their Storks, a free one stays with an idle Stork"
+  when     count(lfe_blinks) > 0
+  claims   unit(lfe_blinks, as: own_lft, hold: bar.air_hold_s)
+  do       move_to(unit: B, to: lfe_lead(lfe_of(B)))
+             for B in lfe_blinks if lfe_of(B) != none and lfe_next(lfe_of(B)) != none
+                                    and due_by(B, lfe_lead(lfe_of(B)), bar.air_arrive_elmos, bar.air_reorder_elmos);
+           move_to(unit: B, to: lfe_home(B))
+             for B in lfe_free_b if dist(pos(B), lfe_home(B)) > bar.lfe_idle_elmos
+                                    and due_by(B, lfe_home(B), bar.air_arrive_elmos, bar.air_reorder_elmos)
+  tier     remembered
+  priority P1
+
+-- ---- the planning ---------------------------------------------------------------------------------------------------
+-- One spot a think is looked at; a shut one is left out (lft_note).
+query lfe_age(S: point): s = since(lfe_chk(S)) if lfe_chk(S); bar.forever_s otherwise
+query lfe_next_spot: point = argmax over X in lft_spots + lft_vent_ps of lfe_age(X)
+rule lfe_spots "a spot under a weapon against aircraft, or with no way to it, is not planned"
+  when     count(lft_spots + lft_vent_ps) > 0
+  do       mark lfe_chk(lfe_next_spot) for bar.forever_s;
+           mark lfe_shut(lfe_next_spot) for bar.lfe_shut_s if not lfe_reach_ok(my_start(self), lfe_next_spot)
+  tier     remembered
+  priority P1
+
+-- The ride lft_pick would take may not be flown: the rider and its place are left out for a while.
+rule lfe_bar "a ride into danger with no way round is not begun"
+  when     lft_pick != none and lft_wd(lft_pick) != none and not lfe_reach_ok(pos(lft_pick), lft_wd(lft_pick))
+  do       mark lfe_barred(lft_pick) for bar.lfe_barred_s;
+           mark lfe_shut(lft_wd(lft_pick)) for bar.lfe_shut_s
+  tier     remembered
+  priority P1
+
+-- ---- a lost escort --------------------------------------------------------------------------------------------------
+-- Danger at its last place, or at the known shooter's within its reach of it: the Stork turns back in the same think.
+reaction lfe_lost
+  on       lost(B) at P
+  when     lfe_mine(B) and our_com != none and (some X in own_kind(stork) : lfe_pair(B, X))
+  claims   unit({lfe_lt(B, P)}, as: own_lft, hold: bar.air_hold_s)
+  do       move_to(unit: lfe_lt(B, P), to: lfe_back(pos(lfe_lt(B, P)), lfe_ld(P)));
+           unload(unit: lfe_lt(B, P), at: lfe_safe(lfe_back(pos(lfe_lt(B, P)), lfe_ld(P))), queue: 1) if count(cargo(lfe_lt(B, P))) > 0;
+           mark lfe_quit(lfe_lt(B, P)) for bar.lft_note_s;
+           mark lfe_gave(lfe_rider(lfe_lt(B, P))) for bar.lft_out_s if lfe_rider(lfe_lt(B, P)) != none;
+           mark lft_done(lfe_rider(lfe_lt(B, P))) for bar.lft_note_s
+             if lfe_rider(lfe_lt(B, P)) != none and count(cargo(lfe_lt(B, P))) = 0;
+           mark lfe_barred(lfe_rider(lfe_lt(B, P))) for bar.lfe_barred_s if lfe_rider(lfe_lt(B, P)) != none;
+           mark lfe_shut(lfe_drop(lfe_lt(B, P))) for bar.lfe_shut_s if lfe_rider(lfe_lt(B, P)) != none;
+           micro_note(unit: lfe_rider(lfe_lt(B, P)), as: lftn_dest, at: lfe_safe(lfe_back(pos(lfe_lt(B, P)), lfe_ld(P))))
+             if lfe_rider(lfe_lt(B, P)) != none;
+           micro_note(unit: our_com, as: lfe_slot, at: lfe_ld(P)) if lfe_new_place(lfe_ld(P));
+           mark lfd_first(lfd_key(lfe_ld(P))) for bar.lfd_keep_s if lfe_new_place(lfe_ld(P));
+           mark lfe_hold(lfe_ld(P)) for bar.lfe_hold_s if lfe_new_place(lfe_ld(P))
+  priority P0
+
+-- The lost Blink's Stork (the Blink itself has no place any more).
+query lfe_lt(B: own_unit, P: point): own_unit =
+    argmin over X in {X in own_kind(stork) : lfe_pair(B, X)} of dist(pos(X), P)
+query lfe_ld(P: point): point tier remembered =
+    enemy_pos(lfe_cover_e(P)) if lfe_cover_e(P) != none; P otherwise

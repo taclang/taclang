@@ -1,0 +1,79 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > picket, in the opening: one fighter stands out from an extractor and answers only what comes near it.
+
+enum        pk_key { pkk_first, pkk_second };     -- the two picket posts (their places move)
+-- The second picket, from op_picket2_min_fighters fighters on: chosen as the first, which counts as cover for it.
+
+-- In the opening one fighter stands out in front of an extractor no other fighter or tower of ours covers. It is given up only
+-- to the answer to an enemy near its post (a hunt, an intruder's or an incursion's answer) and to a rescue.
+tactic picket(P: pk_key) "one of the opening's two pickets: a fighter stands out from a bare extractor and answers only what comes near"
+  grouped
+  priority P2
+  yields   only to trial_escort, hunt(E), intruder(E), incursion(E) when dist(enemy_pos(E, seen), pos(pk_post_at(P))) <= bar.op_picket_reach_elmos
+  wants    garrison: 1 own_unit as: own_pk
+  give by  dist(pos(U), pos(pk_post_at(P))) if task_fighter(U) and op_pk_fit(U)
+  leaves   when not op_pk_fit(U)
+  continue while P in picket_keys(self)
+
+-- The picket stands op_picket_out_elmos beyond its extractor, seen from our start, and fights what comes there.
+rule op_picket_task "a picket stands outside its extractor and fights what comes there"
+  when     count(task_units(my_task())) > 0 and pk_post_at(P) != none
+  do       fight_to(unit: U, to: point_at) for U in task_units(my_task())
+             if m_order_due(U, point_at) and can_walk(U, point_at)
+  priority P2
+  with     point_at: point = away_from(pos(pk_post_at(P)), my_start(self), bar.op_picket_out_elmos)
+
+-- The post of a standing picket is marked, so that the next think's choice keeps it. Apart from op_picket_task: a firing's
+-- marks are dropped when all its orders are refused.
+-- op_picket_at: the picket's post: this extractor (the latest marked)
+-- op_picket2_at: the second picket's post (the latest marked)
+rule op_picket_mark "a picket's post is kept in mind while the picket stands"
+  when     count(task_units(my_task())) > 0 and pk_post_at(P) != none
+  do       mark op_picket_at(pk_post_at(P)) for bar.op_picket_keep_s if pk_first;
+           mark op_picket2_at(pk_post_at(P)) for bar.op_picket_keep_s if not pk_first
+  priority P3
+  with     pk_first = P = pkk_first
+
+-- Keyed by first and second post, not by their places: these move, and a task keyed by the place would end with each move.
+query picket_keys(Pl: player): set(pk_key) =
+    {K in {pkk_first} : spot_pk != none} + {K in {pkk_second} : spot_pk2 != none}
+  with     spot_pk: point = (guard_spot_at(pos(op_pk_post)) if op_pk_unit != none)
+           spot_pk2: point = (guard_spot_at(pos(op_pk2_post)) if pk2_unit != none)
+           pk2_unit: own_unit = (none if not pk2_ready or op_pk2_post = none;
+              (op_pk2_kept else (argmin over U in op_pk2_cands of dist(pos(U), pos(op_pk2_post)))) otherwise)
+           pk2_ready = op_opening and op_pk_unit != none and count(op_pk_cands) >= bar.op_picket2_min_fighters
+
+query op_pk_fit(U: own_unit): bool =
+    U.done and not type_of(U).air and type_of(U).dps > 0 and not m_scout(U)
+    and not rescued(U) and hp_share(U) >= bar.op_hunt_min_hp
+    and not fnt_keeps(U)  -- one who holds a won spot at the front stays there
+query op_pk_cands: set(own_unit) = {U in own(combat) : op_pk_fit(U)}
+query op_pk_kept: own_unit = argmin over U in {U in op_pk_cands : key_of(task_of_unit(U), picket) = pkk_first} of dist(pos(U), my_start(self))
+
+-- How far the nearest other fighter or tower of ours stands from the extractor X (none: no such unit).
+query pk_gap(X: own_unit, M: own_unit): elmos = min over V in cover(M) of dist(pos(V), pos(X))
+  with     cover(K: own_unit): set(own_unit) =
+             {V in own(combat) + own(defence) : V.done and not type_of(V).air and type_of(V).dps > 0 and V != K}
+
+query op_pk_post: own_unit =
+    pk_post_kept if pk_bare(pk_post_kept);
+    argmax over X in {X in own(extractor) : pk_bare(X)} of (pk_gap(X, op_pk_kept) else bar.beyond_map_elmos) otherwise
+  -- The first picket's post: the extractor farthest from every other fighter and tower of ours, kept while it stays bare.
+  with     pk_post_kept: own_unit = argmin over X in {X in own(extractor) : op_picket_at(X)} of since(op_picket_at(X))
+           pk_bare(X: own_unit) = X != none and (pk_gap(X, op_pk_kept) = none or pk_gap(X, op_pk_kept) > bar.op_picket_cover_elmos)
+query op_pk_unit: own_unit =
+    none if not pk_ready or op_pk_post = none;
+    (op_pk_kept else (argmin over U in op_pk_cands of dist(pos(U), pos(op_pk_post)))) otherwise
+  with     pk_ready = op_opening and count(op_pk_cands) >= bar.op_picket_min_fighters
+
+query op_pk2_cands: set(own_unit) = {U in op_pk_cands : U != op_pk_unit}
+query op_pk2_kept: own_unit = argmin over U in {U in op_pk2_cands : key_of(task_of_unit(U), picket) = pkk_second} of dist(pos(U), my_start(self))
+query op_pk2_post: own_unit =
+    pk2_post_kept if pk2_bare(pk2_post_kept);
+    argmax over X in {X in own(extractor) : pk2_bare(X)} of (pk_gap(X, op_pk2_kept) else bar.beyond_map_elmos) otherwise
+  with     pk2_post_kept: own_unit = argmin over X in {X in own(extractor) : op_picket2_at(X)} of since(op_picket2_at(X))
+           pk2_bare(X: own_unit) =
+             X != none and X != op_pk_post and (pk_gap(X, op_pk2_kept) = none or pk_gap(X, op_pk2_kept) > bar.op_picket_cover_elmos)
+query pk_post_at(P: pk_key): own_unit =
+    op_pk_post  if P = pkk_first;
+    op_pk2_post otherwise

@@ -1,0 +1,504 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- Shared names: the builders. Who is ready and who helps, the spots each may take, repairs and reclaims, the retake of
+-- a contested spot, the spots that wait.
+
+param       bar.*_wps: number work / s;
+param       bar.*_vel: number elmos / s;
+param       bar.*_wpm: number work / metal;
+enum  bjr_key { bjr_army };          -- the repair trail's key: one trail, while the army is out
+
+-- ---- who is ready, who helps, how long ------------------------------------------------------------------------------
+
+query bd_bp_on(X: own_unit): work / s =
+    sum over V in {V in own(constructor) + own(commander) : command_unit(V) = X and in_build_range(V, pos(X))}
+      of type_of(V).build_power
+
+-- Seconds until the build S works on is done (a frame's health share is its progress).
+query bd_left_s(S: own_unit): s =
+    type_of(command_unit(S)).build_time * (1 - hp_share(command_unit(S))) / max(bd_bp_on(command_unit(S)), bar.bd_bp_floor_wps)
+
+-- The builders free for tasks: idle, finished, with build options (so no Lazarus), not retreating, booked by the micro,
+-- held short of an insecure job or standing insecure. A constructor or the commander on an idle repair (crep_marked,
+-- cmr_rep) counts as idle.
+query ready_builders: set(own_unit) = {B in own(commander) + own(constructor) : B.done and not unit_is(B, construction_turret)
+                                                         and ((B.idle or isl_door(B)) or (crep_on and crep_marked(B) and current_command(B) = task_repair)
+                                                              or cmr_rep(B) and current_command(B) = task_repair)
+                                                         and not retreating(B) and count(options(B)) > 0 and not rp_booked(B) and (not flc_held(B) or jk_free(B))
+                                                         and not flc_out_bad(B) and not ric_hold(B)
+                                                         and not (isf_mine(B) and hp_share(B) >= bar.isf_frame_die_hp and isf_framing(my_start(self)))}  -- isf_frame_back takes it
+
+-- ---- a kept metal-spot job -----------------------------------------------------------
+
+-- The metal spot nearest a place.
+query jk_near_spot(P: point): point =
+    argmin over S in metal_spots() of dist(P, S) if P != none
+
+-- The metal spot of B's present build order, before any order of this think replaces it: its extractor at the spot,
+-- or the spot's turret with the extractor queued behind it.
+query jk_job_spot(B: own_unit): point =
+    jk_near_spot(command_at(B)) if job_at_ok
+  with     job_at_ok = current_command(B) = task_build and command_type(B) != none and command_at(B) != none
+             and jk_near_spot(command_at(B)) != none
+             and ((class_of(command_type(B)) = extractor and dist(command_at(B), jk_near_spot(command_at(B))) <= bar.spot_elmos)
+                  or (class_of(command_type(B)) = defence and dist(command_at(B), jk_near_spot(command_at(B))) <= bar.tcap_elmos
+                      and queued_builds(B) > 0 and queue_end(B) != none and dist(queue_end(B), jk_near_spot(command_at(B))) <= bar.spot_elmos))
+
+-- The spot noted on B when a taker drove it from that job, while the note is fresh and B has not given it back (jk_gave).
+query jk_noted_spot(B: own_unit): point =
+    noted(B, jk_at) if noted(B, jk_at) != none and noted_s(B, jk_at) <= bar.jk_keep_s
+                       and not jk_gave(B)
+
+query jk_spot(B: own_unit): point =
+    jk_noted_spot(B) if jk_kept(B)
+
+-- S is the kept job of a living constructor other than B, unless B is nearer to it than the owner by more than a third
+-- of the owner's distance.
+query jk_other_kept(B: own_unit, S: point): bool =
+    S != none
+    and (some O in kept_set :
+            O != B and dist(jk_noted_spot(O), S) <= bar.spot_elmos
+            and not (dist(pos(B), S) * bar.jk_far_den < dist(pos(O), S) * bar.jk_far_num))
+  -- The living constructors with a fresh kept-job note (once a think): the owners jk_other_kept reads.
+  with     kept_set: set(own_unit) =
+             ({B in own(constructor) : not com_is(B) and not unit_is(B, lazarus) and jk_noted_spot(B) != none})
+
+-- Free sooner: a constructor with a kept job is let go at once -- rtr_bad and flc_held no longer hold it --
+-- as soon as the place is clear, or an escort of ours stands with it and the job is open to it. Below jk_hurt_share
+-- a retreat for repair still comes first. Decided once a think for the constructors and marked (jk_free_note).
+query jk_open0(B: own_unit): bool =
+    jk_noted_spot(B) != none and hp_share(B) >= bar.jk_hurt_share and jk_spot(B) != none
+    and (clear_way or (count(besc_guards(B)) > 0 and flc_job_ok(B, jk_spot(B))))
+  -- No armed enemy seen lately within jk_clear_elmos of B, of its kept spot or of the straight way between them
+  -- (looked for at the two ends and the middle of the way, where an enemy within that of the way stands near one).
+  with     clear_way tier remembered = count({E in enemies_near(pos(B), bar.jk_clear_elmos)
+                      + enemies_near(jk_spot(B), bar.jk_clear_elmos)
+                      + enemies_near(toward(pos(B), jk_spot(B), dist(pos(B), jk_spot(B)) * bar.half), bar.jk_clear_elmos) :
+                      mr_armed(E) and last_seen_s(E) <= bar.jk_clear_s
+                      and m_seg_dist(enemy_pos(E), pos(B), jk_spot(B)) <= bar.jk_clear_elmos}) = 0
+
+-- The builders' hold while metal is short: a held constructor takes only extractors, urgent energy, reclaims and
+-- repairs, and the converter when energy is plenty (hr_conv_ok). The commander is never held.
+query b_hold(B: own_unit): bool = builders_hold and class_of(type_of(B)) != commander or ssp_held(B)
+-- The constructor of the quiet spots (ssp_pick) is held like one held while metal is short: it takes a metal spot and nothing
+-- else, but not with the energy store empty.
+query ssp_on: bool = not map_large and now() >= bar.esq_from_s
+query ssp_spots: set(point) = {S in open_spots : ssp_on and ssp_quiet(S) and sx_spot_ok(S) and not their_half(S)}  -- on our half: not the front's
+query build_builders: set(own_unit) = {B in ready_builders : not b_hold(B)}
+
+query recruit_type(F: own_unit): unit_type =
+    command_type(F) else kind_type(param_kind(bar.repr_kind))
+
+-- The stores carry the help for assist_window_s: today's drain against the mean incomes, plus what the helper adds.
+query assist_ok(B: own_unit, F: own_unit): bool =
+    not t1r_rest(F)
+    and metal_stock(self) > (metal_pull(self) - mean_m) * bar.assist_window_s + m
+    and energy_stock(self) > (energy_pull(self) - mean_e) * bar.assist_window_s + e
+  with     m: metal = recruit_type(F).cost * type_of(B).build_power / recruit_type(F).build_time * bar.assist_window_s
+           e: energy = recruit_type(F).energy_cost * type_of(B).build_power / recruit_type(F).build_time * bar.assist_window_s
+
+-- A build takes another builder while its cost times our metal income exceeds the build power on it times its type's
+-- modifier (the bmod_ parameters): the larger the modifier, the fewer the helpers.
+query needs_help(X: own_unit): bool =
+    not X.done and type_of(X).speed = 0
+    and type_of(X).cost * max(inc_m, bar.min_inc_metal) > power_on(X) * mod_of(type_of(X)) * bar.one_metal
+  with     mod_of(T: unit_type): metal = (bar.bmod_armafus_metal if type_is(T, armada_advanced_fusion_reactor);
+              bar.bmod_armfus_metal if type_is(T, armada_fusion_reactor);
+              bar.bmod_armllt_metal if type_is(T, sentry);
+              bar.bmod_armmex_metal if type_is(T, armada_metal_extractor);
+              bar.bmod_armmoho_metal if type_is(T, armada_advanced_metal_extractor);
+              bar.bmod_armsolar_metal if type_is(T, armada_solar_collector);
+              bar.bmod_armuwfus_metal if type_is(T, armada_naval_fusion_reactor);
+              bar.build_mod_metal otherwise)
+
+query soon_walk_s(V: own_unit, P: point): s =
+    0 if in_build_range(V, P);
+    max(dist(pos(V), P) - type_of(V).build_range, 0) / max(type_of(V).speed, bar.bd_min_vel) otherwise
+-- The seconds until V is free of its present job: the walk to it and the work left.
+query soon_left(V: own_unit): s =
+    0 if V.idle or isl_door(V);  -- a walk out of an island factory's door is no work left
+    rec_left if current_command(V) = task_reclaim and command_at(V) != none;
+    rep_s if current_command(V) = task_repair;
+    build_s if current_command(V) = task_build;
+    bar.soon_far_s otherwise
+  with     rec_left: s = soon_walk_s(V, command_at(V)) + rec_s
+           rep_s: s = (bd_rep_s(V, command_unit(V)) + soon_walk_s(V, pos(command_unit(V)))
+                  if command_unit(V) != none;
+              bar.soon_far_s otherwise)
+           build_s: s = (bd_left_s(V) + soon_walk_s(V, command_at(V))
+                  if command_unit(V) != none and not command_unit(V).done and command_at(V) != none;
+              command_type(V).build_time / max(type_of(V).build_power, bar.bd_bp_floor_wps) + soon_walk_s(V, command_at(V))
+                  if command_type(V) != none and command_at(V) != none;
+              bar.soon_far_s otherwise)
+           rec_s: s = (rec_metal * bar.rcw_work_wpm / max(type_of(V).build_power, bar.bd_bp_floor_wps) if rec_metal > 0;
+              bar.soon_reclaim_s otherwise)
+           rec_metal: metal =
+             (sum over X in features_near(command_at(V), bar.spot_elmos) of feature_metal(X) if command_at(V) != none;
+              0 otherwise)
+-- The seconds until V reaches P after its present job.
+query soon_eta(V: own_unit, P: point): s =
+    dist(pos(V), P) / max(type_of(V).speed, bar.bd_min_vel) + soon_left(V)
+
+-- The spot is B's: no soon-free builder of the same domain reaches it clearly sooner.
+query soon_ok(B: own_unit, P: point): bool =
+    not (P in metal_spots())
+    or count({V in soon_free : V != B and move_domain(type_of(V)) = move_domain(type_of(B))
+                                and spot_taker(V, P)
+                                and soon_eta(V, P) + bar.soon_margin_s < soon_eta(B, P)}) = 0
+
+query nano_left(X: own_unit): work = type_of(X).build_time * (1 - hp_share(X))
+
+-- A builder's job with a life (a help, a repair or reclaim on the way, a walk to a turret or an island factory) is its
+-- membership of the tactic whose form gave the order, by that form's claim `life: 1` under the life's tag. The builder
+-- tactics are P4 tasks, so every P0 to P3 form may take a member. A life ends when the builder is idle or its length is
+-- over, a help also when its assist is gone (bj_left). Others read the lives through these queries.
+query bh_helps(B: own_unit): bool = owned_by(B, own_assist) or owned_by(B, own_guard) or owned_by(B, own_cjassist)
+
+query bh_len(B: own_unit): s =
+    bar.assist_s     if owned_by(B, own_assist);
+    bar.guard_fac_s  if owned_by(B, own_guard);
+    bar.cj_assist_s  if owned_by(B, own_cjassist);
+    0 otherwise
+query bh_due(B: own_unit): bool = bh_len(B) > 0 and task_joined_s(B) >= bh_len(B)
+
+query bh_off(B: own_unit): bool = bh_len(B) > 0 and not bh_on and not paused(B)
+  -- Its command is an assist: the game guards a finished target and repairs an unfinished one. A pause puts a wait
+  -- in front of that command for a think; it does not end the help.
+  with     bh_on = current_command(B) = task_guard or current_command(B) = task_repair
+
+-- The length of a life on the way.
+query bj_way_len(B: own_unit): s =
+    bd_rep_hold      if owned_by(B, own_wrep);
+    bar.rcw_hold_s   if owned_by(B, own_wrcl);
+    bar.xt_hold_s  if owned_by(B, own_tfac);
+    bar.isf_by_s     if owned_by(B, own_isfby);
+    bar.xt_ctr_hold_s  if owned_by(B, own_tctr);  -- to the centre's turret (xt_ctr_fort)
+    bar.def_hold_s   if owned_by(B, own_tdef);  -- to a base or chain tower (defence_base, defence_chain)
+    0 otherwise
+
+query bj_way_done(B: own_unit): bool = bj_way_len(B) > 0 and task_joined_s(B) >= bj_way_len(B)
+
+query bj_wrep(B: own_unit): bool = owned_by(B, own_wrep)
+
+query bj_wrcl(B: own_unit): bool = owned_by(B, own_wrcl)
+
+-- The Lazarus gate: from bg_from_s no new Lazarus is made while bg_k of them stand idle; the factory draws a fighter
+-- instead (bg_gated).
+query bg_idle_laz: 1 = count({B in own_kind(lazarus) : B.done and B.idle})
+
+query bmo_ok(B: own_unit, P: point): bool = xt_opening_wait or (not (P in metal_spots()) or nearer_n = 0)
+  -- How many free builders of the same domain stand clearly nearer to the spot: then it is not B's.
+  with     nearer_n: 1 = count({V in ready_builders : V != B and move_domain(type_of(V)) = move_domain(type_of(B))
+                                         and spot_taker(V, P)
+                                         and dist(pos(V), P) + bar.bmo_margin_elmos < dist(pos(B), P)})
+
+-- The builders free now or within soon_busy_s that could take an extractor next.
+query soon_free: set(own_unit) = {V in ({V in own(constructor) + own(commander) :
+       V.done and type_of(V).speed > 0 and type_of(V).build_power > 0
+       and count(options(V)) > 0 and option_of(V, metal_extractor) != none and not unit_is(V, construction_turret)
+       and not retreating(V) and not bh_helps(V) and not flc_held(V) and not flc_walk_bad(V) and not tc_keep(V)
+       and not bj_wrep(V) and not (bj_wrcl(V) and current_command(V) = task_reclaim)
+       and queued_builds(V) <= 1 and (V.idle or queued_builds(V) = 0 or current_command(V) = task_build)
+       and (V.idle or current_command(V) = task_reclaim or current_command(V) = task_repair or current_command(V) = task_build)
+       and soon_left(V) <= bar.soon_busy_s}) : not xt_opening_wait}
+
+-- The builder takes no new task meanwhile: a patient the micro holds waits for this repairer, or it walks to a factory's
+-- place (fac_bound). Every rule that takes builders asks this.
+query rp_booked(B: own_unit): bool = micro_patients(B) > 0 or fac_bound(B)
+
+-- On its way to a factory not yet begun (once begun, command_unit is its frame): it gets no reclaim, repair or lift on
+-- the way. A place its kind cannot get to lets it go.
+query fac_bound(B: own_unit): bool =
+    command_type(B) != none and class_of(command_type(B)) = factory and not type_is(command_type(B), construction_turret)
+    and command_unit(B) = none and command_at(B) != none and can_build_near(B, command_at(B))
+
+-- A builder on its way to build a factory, or at it. While there is one, no second factory is ordered (factory_building),
+-- and the micro does not take it for a repair.
+query fac_walker(B: own_unit): bool =
+    B.done and not B.idle
+    and (fac_walk_by(B) and not fac_gave_up(B) or command_type(B) != none and class_of(command_type(B)) = factory)
+-- Its order was refused since: it walks to no factory.
+query fac_gave_up(V: own_unit): bool =
+    fac_walk_by(V) and noted(V, rjb_last) != none and noted_s(V, rjb_last) < since(fac_walk_by(V))
+
+define workers: 1 = count({B in own(constructor) + own(commander) : B.done})
+
+-- ---- the spots and places a builder may take ------------------------------------------------------------------------
+
+-- May B take a task at P: the commander within its station's zone, or its task radius while no station holds, and until
+-- near_spots_until_s only near our start; an energizer near our start; and its kind can get there.
+query reach_ok(B: own_unit, P: point): bool =
+    (class_of(type_of(B)) != commander or finished_factories = 0
+     or bd_comm_zone_now and bd_comm_zone_ok(P)
+     or not bd_comm_zone_now and dist(test_at, base) <= comm_limit)
+    and (not energizer(B) or dist(P, my_start(self)) <= bar.energizer_elmos) and (class_of(type_of(B)) != commander or now() >= bar.near_spots_until_s or dist(P, my_start(self)) <= bar.near_spots_elmos) and can_build_near(B, P)
+  -- The locals are queries, not defines, so each is computed once a think.
+  -- A commander task is measured by the centre of its economy cluster (the host's second, coarser cluster set).
+  with     test_at: point = cluster_centre(cluster2_of(P))
+           -- The centre of the commander's task radius: the factory nearest the base's factory place, before one stands our start.
+           base: point =
+             (pos(argmin over F in {F in own(factory) : F.done and not unit_is(F, construction_turret)} of dist(pos(F), factory_place))
+                  if finished_factories > 0;
+              my_start(self) otherwise)
+           comm_limit: elmos = comm_radius
+-- B can upgrade an extractor. Not one on its way to a reactor or building one: it would be called off just before the
+-- place.
+query can_upmex(B: own_unit): bool = option_of(B, advanced_metal_extractor) != none
+    and not (current_command(B) = task_build and en_big(command_type(B)))
+query mexup_ok: bool =
+    inc_m > bar.mexup_income_metal and count({X in own_kind(advanced_metal_extractor) : not X.done}) < bar.mex_up
+    and (ef_t2_ok or metal_stock(self) >= bar.mxu_idle_metal)
+    -- no advanced extractor while energy is low and no fusion stands, unless metal lies idle
+query upgradable: set(own_unit) = {X in own_kind(metal_extractor) : X.done and not spot_taken(pos(X))}
+
+-- The field is open to the constructors: on a large map from the start, on a small one after its own opening.
+query cfo_open: bool = map_large or now() >= bar.cfo_small_from_s
+
+query open_spots_for(B: own_unit): set(point) = {S in open_spots : reach_ok(B, S) and spot_ok(S)}
+  -- escort_ok for metal spots, through a set computed once a think (escort_ok itself costs too many steps here).
+  -- Whoever changes one changes both.
+  with     spot_ok(S: point) = (type_of(B).dps > 0 or S in esc_spots or op_escort_cover(S)
+             or isl_safe(S) or m_escorted(B) and m_guards_of(B) > 0
+             or esq_q(S) or ssp_man(B) and ssp_quiet(S))
+           esc_spots: set(point) = {S in open_spots : esc_open or spot_defended(S)}
+
+define op_cons_out: bool = count({C in own(constructor) : C.done}) > 0 or factories = 0
+
+-- On a closed map the commander takes no extractor beyond op_home_elmos until our first constructor is out (it helps the
+-- factory instead).
+query op_home_ok(B: own_unit, S: point): bool =
+    op_cons_out or class_of(type_of(B)) != commander
+    or not mg_closed
+    or dist(S, my_start(self)) <= bar.op_home_elmos
+
+define mex_tasks_ok: bool = inc_m < bar.mex_full_income_metal or not metal_full
+
+-- A builder that can upgrade extractors builds no new one while an upgrade is open.
+query mex_ok_for(B: own_unit): bool = mex_tasks_ok and not (can_upmex(B) and mexup_open)
+  with     mexup_open = mexup_ok and count(upgradable) > 0
+
+-- Home is near our start or a finished factory; out is beyond both, or on the way to a job there.
+query cfe_home_pt(P: point): bool =
+    dist(P, my_start(self)) <= bar.cfo_base_elmos
+    or (some F in own(factory) : F.done and not unit_is(F, construction_turret) and dist(pos(F), P) <= bar.assist_elmos)
+query cfe_home(B: own_unit): bool = cfe_home_pt(pos(B))
+
+-- Walking back to guard a factory: no longer counted as out.
+query cfe_homing(B: own_unit): bool =
+    cfo_open and current_command(B) = task_guard and command_unit(B) != none
+    and class_of(type_of(command_unit(B))) = factory and not cfe_home(B)
+
+-- V could take the open spot P itself (the queue's own tests). An idle builder the queue cannot use (not in
+-- ready_builders) does not count.
+query spot_taker(V: own_unit, P: point): bool =
+    option_of(V, metal_extractor) != none and mex_ok_for(V) and reach_ok(V, P) and escort_ok(V, P)
+    and flc_job_ok(V, P) and op_home_ok(V, P) and comm_travel_ok(V, P) and stk_esc_ok(V, P)
+    and (com_is(V) or not ctr_wk(P) and not ctr_cs(P))  -- a spot kept for the commander is no constructor's
+    and (not V.idle or V in ready_builders)
+
+query drive_home_dist(B: own_unit, P: point): elmos = walk_dist(type_of(B), my_start(self), P)
+
+-- The estimated drive to a metal spot: the straight distance, or the difference of the two walks from our start when that
+-- is longer (a spot behind a cliff is far).
+query drive_dist(B: own_unit, P: point): elmos =
+    max(dist(pos(B), P), abs(drive_home_dist(B, P) - drive_home_dist(B, pos(B))))
+        if P in metal_spots() and drive_home_dist(B, P) != none and drive_home_dist(B, pos(B)) != none;
+    dist(pos(B), P) otherwise
+
+query bf_ok(P: point): bool = P = none or not bf_refused(P)
+
+-- The commander reclaims only what is in its reach where it stands.
+query comm_rec_ok(B: own_unit, P: point): bool =
+    class_of(type_of(B)) != commander
+    or dist(pos(B), P) <= type_of(B).build_range + bar.comm_rec_slack_elmos
+
+query sx_ok(P: point): bool = P = none or not sx_bad(P)
+
+-- Armed enemies were seen near P lately; an unknown contact counts as one.
+query cj_threat(P: point): bool tier remembered =
+    count({E in enemies_near(P, bar.cj_safe_elmos) : (armed_foe(E) or enemy_type(E) = none)
+                                                     and last_seen_s(E) <= bar.cj_safe_seen_s}) > 0
+query cjr_open: bool = now() < bar.cfo_small_from_s
+
+-- The commander may take a job at P. In the opening only enemies that could kill it there close the place, so that a lone
+-- scout does not break its build order; later any armed enemy seen near does.
+define cj_ok(B: own_unit, P: point): bool =
+    class_of(type_of(B)) != commander
+    or cjr_open and com_threat_dps(P) * com_kill_s < health_of(B)
+    or not cjr_open and not cj_threat(P)
+
+-- No unarmed builder goes alone into the enemy's half: the spots there without our defence or force near are open only
+-- to an armed or an escorted one. Keep the set parameterless (once a think): the queue reads it per spot.
+query stk_blocked: set(point) =
+    {S in metal_spots() : dist(S, far_side) < dist(S, my_start(self)) and not spot_defended(S)
+                          and force_near(S, bar.stk_cover_elmos) < bar.stk_cover_metal and not fl_secure(S)}
+
+-- The Tick cannot walk to the enemy's side of this map: the bot lab makes no scout Ticks.
+query scr_tick_short: bool =
+    kind_type(tick) != none and far_side != none
+    and not reachable_near(kind_type(tick), my_start(self), far_side, bar.mg_reach_pad_elmos)
+
+-- Where the builder builds or reclaims now.
+query flc_job_at(B: own_unit): point =
+    none     if flr_off_map(job_p);
+    job_p otherwise
+  with     job_p: point = (command_at(B) if current_command(B) = task_build or current_command(B) = task_reclaim;
+                          none otherwise)
+
+-- The spots that wait: lost twice (in the hold, or later without cover), lost once with the raider still near, in a costly
+-- part of the enemy's half, or in reach of a known water weapon (sss_bad). A spot rated safe never waits.
+query rb_wait_spots: set(point) =
+    {S in metal_spots() : (rb_lost2(S)
+                                     or rb_twice(S) and power_near(S, bar.rb_cover_elmos) < bar.rb_cover_power or rb_wait(S) or loss_wait(S)
+                                     or sss_bad(S)) and not rbs_at(S)}
+  -- A spot lost once waits while the raider may still be there and our power near it is short.
+  with     rb_wait(S: point) =
+             rb_lost1(S) and foe(S) and power_near(S, bar.rb_cover_elmos) < bar.rb_cover_power and not rbs_at(S)
+           loss_wait(S: point) = loss_at(S) and not rbs_at(S)
+           foe(S: point) tier remembered = some E in enemies_near(S, bar.rb_foe_elmos) :
+               enemy_type(E) != none and enemy_type(E).dps > 0 and enemy_type(E).speed > 0
+               and not enemy_type(E).air and last_seen_s(E) <= bar.rb_foe_s
+query rb_any: bool = count(rb_wait_spots) > 0
+query rb_wait_near(P: point): bool =
+    rb_any and (some S in rb_wait_spots : dist(S, P) <= bar.rb_near_elmos)
+
+-- B guards a factory and may be sent elsewhere.
+query guards_plant(B: own_unit): bool = current_command(B) = task_guard and command_unit(B) != none and class_of(type_of(command_unit(B))) = factory
+    and sendable(B) and not retreating(B) and not rp_booked(B) and not flc_held(B)
+
+query rbs_mex_done(S: point): bool = some X in own_within(extractor, S, bar.spot_elmos) : X.done and dist(pos(X), S) <= bar.spot_elmos
+
+-- ---- repairs, reclaims and the retake -------------------------------------------------------------------------------
+
+-- How long the life of a repair lasts.
+query bd_rep_hold: s = bar.rp_rep_max_s + bar.bd_rep_hold_s - bar.bd_rep_max_s
+
+-- The repair's seconds for one builder (the game repairs at build power over build time).
+query bd_rep_s(B: own_unit, X: own_unit): s = type_of(X).build_time * (1 - hp_share(X)) / type_of(B).build_power
+
+-- A place in the builder's reach where it stands needs no walk, so no task-area test.
+query gf_here(B: own_unit, P: point): bool = dist(pos(B), P) <= type_of(B).build_range + bar.comm_rec_slack_elmos
+query gf_wreck(B: own_unit): feature =
+    argmin over X in {X in features_near(pos(B), bar.gf_stall_reclaim_elmos) :
+                        feature_metal(X) >= bar.reclaim_min_metal and not rc_rock(B, X)
+                        and (gf_here(B, feature_pos(X)) or reach_ok(B, feature_pos(X)))
+                        and safe_at(feature_pos(X)) and comm_rec_ok(B, feature_pos(X)) and escort_ok(B, feature_pos(X))
+                        and (type_of(B).dps > 0 or not rb_wait_near(feature_pos(X)))
+                        and flc_job_ok(B, feature_pos(X)) and rc_ok(B, X)}
+      of dist(pos(B), feature_pos(X))     if gf_stall
+
+-- A map rock for a constructor: a feature of no unit type with little metal. Its pieces cost more walking than they
+-- give; a wreck has a type. The commander takes them.
+query rc_rock(B: own_unit, X: feature): bool =
+    not com_is(B) and feature_type(X) = none and feature_metal(X) < bar.rc_rock_metal
+
+query rc_ok(B: own_unit, X: feature): bool =
+    not rc_taken(feature_pos(X)) and rc_worth
+  with     rc_taken(P: point) = some V in own(constructor) + own(commander) :
+                 V != B and current_command(V) = task_reclaim and command_at(V) != none
+                 and dist(command_at(V), P) <= bar.rc_taken_elmos
+           -- No long walk for little work: the walk takes at most rc_walk_ratio times the reclaim of the wrecks there.
+           rc_worth = dist(pos(B), feature_pos(X)) <= bar.rc_free_walk_elmos
+             or dist(pos(B), feature_pos(X)) / max(type_of(B).speed, bar.bd_min_vel)
+                <= bar.rc_walk_ratio * feature_metal_near(feature_pos(X), bar.rc_field_elmos) * bar.rcw_work_wpm
+                   / max(type_of(B).build_power, bar.bd_bp_floor_wps)
+
+-- The metal of the armed enemies seen near P lately, and the guard's need: rtk_outnumber times it.
+query rtk_enemy_metal(P: point): metal tier remembered =
+    sum over E in {E in enemies_near(P, bar.rtk_foe_elmos) : armed_mover(E) and last_seen_s(E) <= bar.rtk_seen_s}
+      of enemy_type(E).cost
+query rtk_need(P: point): metal tier remembered =
+    max(rtk_enemy_metal(P) * bar.rtk_outnumber, bar.rtk_min_metal)
+
+-- The contested spots we could take: no enemy extractor on it and no known tower over it, in the map's middle band, dry or
+-- wet, with a builder near that can build there. A spot rated safe is rebuilt at once instead (rbs_at).
+query rtk_cand_raw: set(point) tier remembered =
+    {S in metal_spots() : contested(S) and not own_mex_at(S) and not rbs_at(S) and flc_spot_ok(S)
+                          and dist(S, my_start(self)) <= dist(S, far_side) * bar.rtk_mid_ratio
+                          and dist(S, my_start(self)) >= dist(S, far_side) * bar.rtk_mid_lo
+                          and builder_near(S)}
+  -- A contested spot: we lost our extractor there, or armed enemies were seen near it lately. It is retaken by a guard
+  -- first and a constructor after, never by a constructor alone.
+  with     contested(P: point) tier remembered = (rtk_lost(P) or rtk_foe(P) or rtk_enemy_metal(P) > 0)
+           builder_near(P: point) tier remembered =
+             some B in own(constructor) + own(commander) : dist(pos(B), P) <= bar.rtk_builder_elmos and can_build_near(B, P)
+
+query rtk_spots: set(point) tier remembered =
+    {S in cand : count({T in cand : dist(T, my_start(self)) < dist(S, my_start(self))})
+                         < bar.rtk_max_spots}
+  -- While a spot we lost is among them, only the lost ones; then the rtk_max_spots nearest our start.
+  with     cand: set(point) tier remembered = {S in rtk_cand_raw : rtk_lost(S) or not any_lost}
+           any_lost tier remembered = some S in rtk_cand_raw : rtk_lost(S)
+
+-- The metal of our finished ground units at P, whatever task holds them.
+query rtk_power(P: point): metal tier remembered =
+    sum over U in {U in own(combat) : U.done and not type_of(U).air and dist(pos(U), P) <= bar.rtk_guard_elmos}
+      of type_of(U).cost
+
+-- The spot is held well enough to build: the guard's fighters stand there, or our units and towers there reach the need.
+query rtk_ready(P: point): bool tier remembered =
+    (count({U in own(combat) : owned_by(U, own_rtk) and dist(pos(U), P) <= bar.rtk_guard_elmos})
+          >= bar.rtk_min_fighters
+         or (rtk_power(P) + tower_power >= rtk_need(P)))
+  with     tower_power: metal tier remembered =
+             sum over T in {T in own(defence) : T.done and type_of(T).dps > 0 and dist(pos(T), P) <= bar.rtk_guard_elmos}
+               of type_of(T).cost
+
+query tr_tree(B: own_unit, D: elmos): feature =
+    argmin over X in {X in features_near(pos(B), D) : feature_energy(X) >= bar.tr_min_energy
+                                                     and feature_metal(X) < bar.reclaim_min_metal
+                                                     and dist(feature_pos(X), my_start(self)) <= bar.tr_home_elmos
+                                                     and safe_at(feature_pos(X)) and not tr_asked(feature_pos(X))}
+      of dist(pos(B), feature_pos(X))
+
+query rpt_pool: set(own_unit) =
+    {R in own(constructor) : R.done and kinds(R) and model_posture(R) < 1 and not rj_out(R)}
+  -- The army's repairers: the rpt_want Lazarus nearest our army out on the map (rpt_body) follow it, repair its hurt
+  -- units and reclaim wrecks near it, else stand behind it.
+  with     kinds(U: own_unit) = unit_is(U, lazarus)
+
+query rpt_home(R: own_unit): point = toward(pos(R), my_start(self), bar.aal_retreat_elmos)
+
+-- The army's repairers. The body they follow is the median of our army out on the map; one repairer is wanted per
+-- rpx_army_metal of that army, and each patient gets one repairer, a large repair up to rpx_per.
+query rpx_army: set(own_unit) =
+    {U in own(combat) : U.done and type_of(U).speed > 0 and type_of(U).dps > 0 and not type_of(U).air
+                        and not type_of(U).water and not m_scout(U) and dist(pos(U), my_start(self)) > bar.rpt_out_elmos}
+query rpt_body: point = (median_of(rpx_army) if count(rpx_army) >= bar.aal_min_n)
+query rpt_want: 1 =
+    0                                  if rpt_body = none;
+    min(bar.rpx_max_n, 1)              if rpx_metal < k(1);
+    min(bar.rpx_max_n, 1 + 1)          if rpx_metal < k(1 + 1);
+    min(bar.rpx_max_n, 1 + 1 + 1)      if rpx_metal < k(1 + 1 + 1);
+    min(bar.rpx_max_n, 1 + 1 + 1 + 1)  if rpx_metal < k(1 + 1 + 1 + 1);
+    bar.rpx_max_n otherwise
+  with     rpx_metal: metal = sum over U in rpx_army of type_of(U).cost
+           k(N: 1): metal = bar.rpx_army_metal * N
+
+
+-- Enough repair units stand: constructors with a build job leave the repairs to them.
+query crep_on: bool = reps >= bar.crep_reps_n
+  with     reps: 1 = count({U in own_kind(lazarus) + own_kind(butler_armfark) : U.done})
+query crep_rep_unit(U: own_unit): bool = unit_is(U, lazarus) or unit_is(U, butler_armfark)
+query crep_ctor(U: own_unit): bool =
+    class_of(type_of(U)) = constructor and not crep_rep_unit(U) and not unit_is(U, construction_turret)
+query crep_has_build(U: own_unit): bool =
+    current_command(U) = task_build or queued_builds(U) > 0
+
+-- Small maps (cn_small): a constructor repairs no unit of ours that moves: such a unit is cheaper to lose than the
+-- constructor's time. The repair bots, the construction turrets and the commander repair them. Buildings and frames
+-- stay the constructors' work. Every repair form reads these.
+query rep_skip(X: own_unit): bool = cn_small and type_of(X).speed > 0
+-- R may repair X.
+query rep_may(R: own_unit, X: own_unit): bool = not (rep_skip(X) and crep_ctor(R)) and alo_can(R, pos(X))
+
+-- An enemy in view with a ground weapon, not flying.
+query mr_armed(E: enemy): bool tier seen =
+    in_view(E) and enemy_type(E).ground_range > 0 and enemy_type(E).dps > 0
+    and not enemy_type(E).air
+
+-- A place out of the reach of every armed enemy in sight by the margin M.
+query mr_safe_by(P: point, M: elmos): bool tier seen =
+    all E in enemies_near(P, bar.mr_near_elmos + M) :
+        not mr_armed(E) or not in_reach_seen(P, E, M)
+
+query mr_rep_safe(P: point): bool = mr_safe_by(P, bar.mr_safe_elmos)

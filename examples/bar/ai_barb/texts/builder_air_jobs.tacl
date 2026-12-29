@@ -1,0 +1,136 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- builder > air_jobs: the Construction Aircraft's spots and vents, those no land builder reaches: on a map with rich
+-- metal spots all of them, else only those for planes. With none of them open it is a constructor like the others.
+-- Spawned before the towers and the queue, so that at equal priority an air job takes the aircraft first.
+
+tactic air_jobs "the Construction Aircraft's jobs: the rich metal spots no land builder reaches first, then the geothermal vents and the other such spots"
+  rules    P0
+  runs     aca_base, rs_class, rs_cv_take, rs_cv_next, kp_note, kp_next, kp_owe, kp_owed_take, rs_work, aca_go, aca_back, aca_keep, ric_note
+
+-- At the far spot its own spots come first. Else, once every rich spot of our own high ground has a builder or an
+-- extractor, the far spot; else the nearest rich spot; else a vent; else the spot the hovers reach last. The flight stays
+-- clear of known anti-air; to or from the far spot it goes round by one way point where the straight line passes the
+-- middle of the map or comes near known enemies.
+-- aca_job: the Construction Aircraft was sent to an air job lately (renewed while it works on it)
+rule aca_go "an idle Construction Aircraft builds its next air job: the far spot's, the far rear rich spot, the nearest rich spot, a vent, the spot the hovers reach last"
+  when     aca_next != none and pt(aca_next) != none and aca_type(aca_next) != none
+           and (pt(aca_next) != aca_rear_pt or aca_at_rear(pos(aca_next)) or aca_can(aca_next, pt(aca_next)))
+  claims   unit({aca_next}, as: own_air, hold: bar.air_hold_s)
+  do       move_to(unit: aca_next, to: aca_way(pos(aca_next), pt(aca_next))) if aca_goes_round(aca_next, pt(aca_next));
+           build(unit: aca_next, type: aca_type(aca_next), at: pt(aca_next), queue: aca_goes_round(aca_next, pt(aca_next)));
+           mark aca_job(aca_next) for bar.aca_job_s;
+           mark aca_sent(pt(aca_next)) for bar.aca_job_s;  -- an air job's place was given lately
+           -- the far spot is its own from now on: the tower of the spot it leaves does not call it back
+           micro_note(unit: aca_next, as: kp_at, at: pt(aca_next)) if pt(aca_next) = aca_rear_pt
+  tier     remembered
+  -- With the next aircraft plant due it builds that first (ap_late_build).
+  with     aca_next: own_unit = argmin over B in {B in aca_units : B.idle and ap_late_t(B) = none and not rs_job(B) and not rs_takes(B)} of dist(pos(B), my_start(self))
+           pt(B: own_unit): point tier remembered = aca_corner(B) else aca_rear_to(B) else ric_spot(B) else aca_vpt(B) else aca_far(B)
+           aca_type(B: own_unit): unit_type tier remembered = (lft_geo_t(B) if aca_vpt(B) != none and pt(B) = aca_vpt(B);
+              option_of(B, metal_extractor) otherwise)
+           -- The nearest rich spot first.
+           ric_spot(B: own_unit): point tier remembered = argmin over S in {S in aj_isl : S in ric_rich and air_safe(pos(B), S)} of dist(pos(B), S)
+           aca_far(B: own_unit): point tier remembered = argmax over S in {S in aj_isl : air_safe(pos(B), S)} of aca_gain(B, S)
+           -- What a spot gains from the aircraft: the walk of our cheapest island builder from our start, less the
+           -- aircraft's flight.
+           aca_gain(B: own_unit, S: point): s = walk_s(S) - dist(pos(B), S) / type_of(B).speed
+           walk_s(S: point): s = (walk_dist(hv_t, my_start(self), S) / spd(hv_t)
+                  if hv_t != none and spd(hv_t) > 0 and walk_dist(hv_t, my_start(self), S) != none;
+              bar.aca_only_air_s otherwise)
+           hv_t: unit_type = argmin over T in mg_isl_types of T.cost
+           spd(T: unit_type): elmos / s = T.speed
+
+-- An aircraft left idle at the far spot, with no job there and the straight way home not to be flown, comes home round.
+rule aca_back "an idle Construction Aircraft at the far rear spot comes home by the way round"
+  when     aca_lone != none and aca_idle(aca_lone) and aca_goes_round(aca_lone, air_home_pt)
+  claims   unit({aca_lone}, as: own_air, hold: bar.air_hold_s)
+  do       move_to(unit: aca_lone, to: aca_way(pos(aca_lone), air_home_pt));
+           move_to(unit: aca_lone, to: air_home_pt, queue: 1);
+           mark aca_job(aca_lone) for bar.aca_job_s
+  with     aca_lone: own_unit =
+             argmin over B in {B in aca_units : B.idle and aca_at_rear(pos(B)) and not rs_job(B) and not rs_takes(B)}
+               of dist(pos(B), my_start(self))
+
+-- The way round is taken: it is due and its two legs are clear.
+query aca_goes_round(B: own_unit, T: point): bool = aca_round(pos(B), T) and aca_way_clear(pos(B), T)
+-- The flight from the aircraft's place to T: round where due, else straight, and no enemy anti-air where it ends.
+query aca_can(B: own_unit, T: point): bool =
+    not ad_at(T) and (aca_way_clear(pos(B), T) if aca_round(pos(B), T); aca_leg(pos(B), T) otherwise)
+-- A rich spot of our own high ground without a builder or an extractor: on our half, only aircraft come to it (no
+-- island, no corner beside the map's edge).
+query aca_high_open: bool tier remembered =
+    some S in ric_rich : S in aj_isl and not their_half(S) and not isl_beaver_reaches(S) and not aca_beside_edge(S)
+                         and not ad_at(S)
+-- The far spot is due: our high ground is served, it is open with nothing ordered there and no enemy anti-air at it.
+query aca_due: bool tier remembered =
+    aca_rear_pt != none and aca_rear_pt in aj_isl and not ad_at(aca_rear_pt) and not aca_high_open
+query aca_rear_to(B: own_unit): point tier remembered = aca_rear_pt if aca_due and aca_can(B, aca_rear_pt)
+-- An aircraft at the far spot builds its other spots, one after another.
+query aca_corner(B: own_unit): point tier remembered =
+    argmin over S in {S in aj_isl : aca_at_rear(pos(B)) and aca_at_rear(S) and air_safe(pos(B), S)} of dist(pos(B), S)
+query aca_idle(B: own_unit): bool =
+    aca_corner(B) = none and aca_vpt(B) = none and not aca_due and not (some S in aj_isl : air_safe(pos(B), S))
+
+rule aca_keep "a Construction Aircraft on an air job is left to it until the job ends"
+  when     count({B in aca_units : aca_job(B) and not B.idle}) > 0
+  claims   unit({B in aca_units : aca_job(B) and not B.idle}, as: own_air, hold: bar.air_hold_s)
+  do       mark aca_job(B) for bar.aca_job_s for B in aca_units if aca_job(B) and not B.idle
+
+-- On a map with no spot for planes (plane_spots, the host's) a Construction Aircraft with no work on a spot or its tower
+-- works on the Advanced Aircraft Plant's frame (economy_air_plant), and, once that plant stands and no spot or vent is
+-- open, helps at the base. Until the plant is begun it is not claimed for the base: only it can order that
+-- (ap_late_build).
+rule aca_base "with no spot for planes a Construction Aircraft with no air job helps on the Advanced Aircraft Plant and at the base"
+  when     plane_spots() = 0 and count(aca_help) > 0
+  claims   unit(aca_help, as: own_air, hold: bar.air_hold_s)
+  do       assist(unit: B, target: aca_base_frame(B))
+             for B in aca_help if aca_base_frame(B) != none and command_unit(B) != aca_base_frame(B)
+  priority P0
+
+query aca_help: set(own_unit) =
+    {B in aca_units : not aca_job(B) and not rs_job(B) and (apl_frame != none or B.idle and aca_built and not aj_any)}
+query aca_built: bool = count({F in own(factory) : unit_is(F, advanced_aircraft_plant)}) > 0
+query aca_base_frame(B: own_unit): own_unit =
+    apl_frame else (argmin over X in {X in own(factory) + own(energy_maker) + own(other) + own(defence) + own(extractor) :
+                        needs_help(X) and unit_within(X, my_start(self), bar.cfo_base_elmos)
+                        and not (mxu_silo_held and nks_t(type_of(X)))} of dist(pos(B), pos(X)))
+
+-- A Construction Aircraft is free for the other builders' rules while no rich spot is left for it: open, with nothing
+-- ordered there, and the flight clear of known anti-air. One due to build the next aircraft plant is free too: only it can.
+-- ric_free: no rich spot is left for this aircraft (renewed each think)
+rule ric_note "a Construction Aircraft with no rich metal spot left for it is free for the other builders' rules"
+  when     count(aca_units) > 0
+  do       mark ric_free(B) for bar.think_s + bar.think_s for B in aca_units if ap_late_t(B) != none or not left(B)
+  tier     remembered
+  with     left(B: own_unit) tier remembered = aca_due
+                                               or (some S in ric_rich : S in aj_isl and air_safe(pos(B), S))
+
+-- The open metal spots of the aircraft that no land builder reaches, but those at the enemy's start and those a lifted
+-- constructor has.
+query aj_open: bool = (count(aca_units) > 0 or ap_have)
+query aca_site(P: point): bool = needs_plane(P) or ric_go
+query lft_mans(P: point): bool = some U in lft_crew : lft_at(U) != none and dist(lft_at(U), P) <= bar.spot_elmos
+query aj_isl: set(point) =
+    {S in open_spots : aj_open and not mg_land_reaches(S) and not aca_sent(S) and aca_site(S) and not lft_mans(S)
+                       and (mg_estart = none or dist(S, mg_estart) > bar.aj_foe_elmos)}
+
+-- The free vents.
+query aj_vents: set(feature) tier remembered =
+    {X in features_near(map_centre, bar.beyond_map_elmos) : aj_open and feature_metal(X) <= 0 and feature_energy(X) <= 0
+                                                         and feature_type(X) = none and vent_free(feature_pos(X))}
+  -- A vent is sent as a feature without metal, energy or a unit to resurrect. Ours to take: on our half, out of a land
+  -- builder's reach, with no building on it, nothing ordered there and no lifted constructor at it.
+  with     vent_free(V: point) tier remembered =
+             not their_half(V) and not mg_land_reaches(V) and not spot_taken(V) and bf_ok(V) and not aca_sent(V)
+             and aca_site(V) and not lft_mans(V)
+             and queued_at(V, bar.aj_vent_elmos) = 0
+             and count({D in own(energy_maker) + own(extractor) + own(defence) : unit_within(D, V, bar.aj_vent_elmos)}) = 0
+             and count({E in enemies_near(V, bar.aj_vent_elmos) : enemy_type(E) != none and enemy_type(E).speed = 0}) = 0
+query aj_any: bool tier remembered = count(aj_isl) > 0 or count(aj_vents) > 0
+
+-- A geothermal plant is begun only when the lift would begin one (lft_geo_ok): begun beside a weak economy it stands
+-- unfinished for many minutes. (A begun one has its frame on the vent and is built on as ever.)
+query aca_vpt(B: own_unit): point tier remembered = feature_pos(vent) if vent != none
+  with     vent: feature tier remembered =
+             argmin over X in {X in aj_vents : lft_geo_ok and air_safe(pos(B), feature_pos(X))}
+               of dist(pos(B), feature_pos(X))

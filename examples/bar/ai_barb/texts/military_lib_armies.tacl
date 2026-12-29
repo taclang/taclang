@@ -1,0 +1,177 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- Shared names of the fleets: one fleet a sea, each ship carries its fleet's name and is led by it alone.
+-- military_navy.tacl finds the seas and holds the fleets.
+
+-- One army, one name: a metal spot, for a fleet the spot that names its sea. Written once, when the ship is new.
+enum        ary_note { ary_at };
+-- The fleets exist once the map is read (about half a minute into a game); until then no ship has a fleet.
+query ary_on: bool = ary_done(my_start(self))
+
+-- ---- which water is which sea ---------------------------------------------------------------------------------------
+
+query ary_wet: set(point) kept = {S in metal_spots() : cq_sea(S)}
+-- How much longer the way by water is than the straight line; two waters without a way count as far apart.
+query ary_det(A: point, B: point): elmos kept =
+    walk_dist(sea_t, A, B) - dist(A, B) if walk_dist(sea_t, A, B) != none;
+    bar.ary_apart_elmos + bar.ary_apart_elmos otherwise
+query ary_seas: set(point) kept = {S in metal_spots() : ary_sea(S)}
+-- The spot looked at in this think, and the one with the greatest detour from it.
+query ary_x: point = argmin over S in {S in ary_wet : not ary_seen(S)} of dist(S, my_start(self)) if bar.armies_sea_n > 1
+query ary_y: point = argmax over T in ary_wet of ary_det(ary_x, T) if ary_x != none
+-- The pair with the greatest detour so far: each spot is looked at once, so the newest mark is the best one's.
+query ary_p: point = argmin over S in {S in ary_wet : ary_p1(S)} of since(ary_p1(S))
+query ary_q: point = argmax over T in ary_wet of ary_det(ary_p, T) if ary_p != none
+query ary_better: bool = ary_x != none and (ary_p = none or ary_q = none or ary_det(ary_x, ary_y) > ary_det(ary_p, ary_q))
+query ary_home1: point = argmin over S in ary_wet of dist(S, mg_ship_site)
+query ary_next: point = argmax over S in ary_wet of (min over A in ary_seas of ary_det(A, S))
+query ary_more: bool = count(ary_seas) < bar.armies_sea_n and (min over A in ary_seas of ary_det(A, ary_next)) >= bar.ary_apart_elmos
+query ary_near1(S: point): point = argmin over A in {A in ary_seas : walk_dist(sea_t, A, S) != none} of walk_dist(sea_t, A, S)
+
+-- The sea a place belongs to: that of the nearest wet spot.
+query ary_spot(P: point): point kept = argmin over S in ary_wet of dist(S, P) if P != none
+query ary_wat(P: point): point kept = argmin over A in {A in ary_seas : ary_lab(ary_spot(P), A)} of 0 if P != none
+
+-- ---- the fleets ------------------------------------------------------------------------------------------------------
+
+query ary_of(U: own_unit): point = noted(U, ary_at)
+-- The sea of the wet spot S, and the army an attack on S belongs to (ary_by, marked by ary_state: ary_take).
+query ary_sea_of(S: point): point kept = argmin over A in {A in ary_seas : ary_lab(S, A)} of 0
+query ary_a(S: point): point kept = argmin over A in {A in ary_seas : ary_by(S, A)} of 0
+query ary_ships(A: point): set(own_unit) kept = {U in own(combat) : ary_of(U) = A and sea_fit_noted(U)}
+query ary_m(A: point): metal kept = sum over U in {U in cq_sea_us : ary_of(U) = A} of type_of(U).cost
+query ary_mid(A: point): point kept = median_of(ary_ships(A))
+query ary_top: point = argmax over A in {A in ary_seas : count(ary_ships(A)) > 0} of ary_m(A)
+
+-- The enemy's navy in that sea: what stands there, and in the sea by its base also what we know without a place.
+query ary_foes: set(enemy) kept tier remembered = {E in enemies(remembered) : enemy_type(E) != none and sea_type(enemy_type(E)) and reach_against(enemy_type(E), mg_ship_type) > 0}
+query ary_at_w(W: point): metal kept tier remembered = sum over E in {E in ary_foes : ary_foe(E, W)} of flt_put(E)
+-- What lies in one of the seas; the rest of the enemy's known navy counts to the sea by its base (ary_far).
+query ary_placed: metal tier remembered = sum over E in {E in ary_foes : ary_foed(E)} of flt_put(E)
+query ary_his(W: point): metal kept tier remembered =
+    ary_at_w(W) + max(0, nvm_theirs - ary_placed) if ary_far(W);
+    ary_at_w(W) otherwise
+query ary_work(W: point): bool kept tier remembered =
+    sea_home(W) != none and (ary_his(W) > 0 or (some S in ary_wet : ary_lab(S, W) and cq_theirs(S)))
+query ary_goal(W: point): metal kept = max(bar.ary_min_metal, bar.ary_beat * ary_his(W))
+-- Where the next ship from the yard goes.
+query ary_due: point kept =
+    (argmin over W in {W in ary_seas : ary_work(W) and ary_m(W) < ary_goal(W)} of sea_home(W))
+      else (argmin over W in {W in ary_seas : ary_work(W)} of ary_m(W) / ary_goal(W))
+      else ary_wat(mg_ship_site)
+query ary_new(U: own_unit): point = shl_a if shl_gun(type_of(U)) and shl_due; ary_due if dist(pos(U), mg_ship_site) <= bar.sea_home_elmos; ary_wat(pos(U)) otherwise
+
+-- May a job at P take this unit? A ship only in its own sea and near, or where it can shoot from where it lies.
+query ary_lets(U: own_unit, P: point): bool =
+    P = none or not sea_type(type_of(U)) or ary_of(U) = none
+    or unit_within(U, P, max(type_of(U).ground_range, type_of(U).water_range))
+    or unit_within(U, P, bar.ary_call_elmos) and ary_wat(P) = ary_of(U)
+-- An attack on a wet spot S takes ships of its own fleet only; a won attack goes on in its own sea.
+query ary_mine(U: own_unit, S: point): bool = not ary_on or not cq_sea(S) or ary_of(U) != none and ary_of(U) = ary_a(S)  -- a ship without a fleet yet: none
+-- The wet spot whose ary_apart marks are due, one a think: marked once, reading them costs a form nothing. Without
+-- fleets or on one sea nothing is marked.
+query ary_sx: point = argmin over S in {S in ary_wet : not ary_ssd(S) and ary_a(S) != none} of dist(S, my_start(self))
+
+-- ---- what the choices read, per fleet --------------------------------------------------------------------------------
+
+query ary_theirs(S: point): metal = ary_his(ary_sea_of(S)) if ary_on; nvm_theirs otherwise  -- the enemy's navy a sea attack is weighed against
+query ary_sea_go(S: point): bool = ary_on and sea_go(ary_a(S))
+query idl_sea_at(S: point): bool = ary_on and idl_gate and ary_fr(S) and ary_turn(S)
+-- What the marks of this think take for the next one's choice (idl_c, idl_x): every fleet's spots, not only those of
+-- the fleet whose turn it is now; idl_cs reads them through idl_sea_at, in that fleet's own turn.
+query idl_sea_mark(S: point): bool = ary_on and idl_gate and ary_fr(S)
+query cq_sea_army_at(S: point): metal = ary_ssm(S) if ary_on; 0 otherwise
+query ary_ssm(S: point): metal kept = sum over U in cq_sea_us of (type_of(U).cost if ary_by(S, ary_of(U)); 0 otherwise)
+query ary_gm(K: point): metal kept = cq_pu_gm(K)
+query cq_pj_sea_at(S: point): metal kept = sum over K in cq_pj_keys of (ary_gm(K) if not ary_apart(K, S); 0 otherwise)
+
+-- ---- each fleet's own target, meeting place and waiting place -------------------------------------------------------
+
+query ary_tgt(A: point): point tier remembered =
+    argmin over K in {K in live_keys(pd_push) + live_keys(conquest_task) : cq_sea(K) and ary_by(K, A) and (not cq_pu_went(K) and not cq_went_at(K) or cq_pu_bt(K))} of dist(K, my_start(self))
+-- ... found once a think for the mark flt_at (cq_state), and kept while the fleet gathers and the place holds
+query ary_flt(A: point): point tier remembered =
+    argmin over X in {X in metal_spots() : flt_at(X) and ary_lab(X, A)} of since(flt_at(X))
+-- Where a fleet that turns back gathers: the water spot, ours or cleared, nearest its middle, on the way home, that no
+-- known tower reaches and that has no more of the known enemy near it than the fleet is worth.
+query ary_flt_new(A: point): point tier remembered =
+    argmin over X in {X in metal_spots() : ary_lab(X, A) and cq_sea(X) and (cq_ours(X) or cq_cleared(X)) and on(X) and flt_holds(X, K)} of dist(X, tv_mid(K)) if K != none
+  with     K: point = argmin over P in {P in live_keys(pd_push) : ary_by(P, A) and flt_turns(P)} of dist(P, my_start(self))
+           on(X: point) = way_len(K, X) != none and way_len(K, X) >= way_ln(K, atk_place(K)) + bar.cq_held_min_elmos and way_len(K, X) + sea_home(X) <= sea_home(K) + bar.cq_def_elmos
+query ary_flt_now(A: point): point tier remembered =
+    ary_flt_new(A) else (ary_flt(A) if ary_flt(A) != none and ary_tgt(A) != none and flt_back(ary_tgt(A)) and flt_holds(ary_flt(A), ary_tgt(A)))
+-- ... and where it meets: a fleet that turned back at its own place (flt_at); else beside our water extractor nearest the
+-- target, on the way from the yard, that no known tower reaches (sea_safe)
+query ary_meet(A: point): point tier remembered =
+    ary_flt(A) if ary_flt(A) != none and ary_tgt(A) != none;
+    argmin over X in {X in metal_spots() : ary_lab(X, A) and sea_safe(X) and on(X)} of way_len(ary_tgt(A), X) if ary_tgt(A) != none
+  with     on(P: point) = way_len(ary_tgt(A), P) != none and way_len(ary_tgt(A), P) + sea_home(P) <= lim
+             and (ary_tgt(A) != shl_spot or way_len(ary_tgt(A), P) >= bar.shl_meet_elmos)  -- not beside what it shells
+           lim: elmos = sea_home(ary_tgt(A)) + bar.cq_def_elmos
+query ary_keep(A: point): point tier remembered = argmin over X in {X in metal_spots() : ary_lab(X, A) and sea_kept(X)} of since(sea_kept(X))
+query ary_last(A: point): point tier remembered = argmin over X in {X in metal_spots() : ary_lab(X, A) and since(sea_met(X)) != none} of since(sea_met(X))
+query ary_home(A: point): point tier remembered = argmin over X in {X in metal_spots() : ary_lab(X, A) and sea_safe(X)} of sea_home(X)
+-- Where the fleet waits. The place is kept while our extractor there stands and no known tower reaches it, and it
+-- moves only forward: to where an attack gathers at most flt_step_elmos on by water and farther from our yard. Lost,
+-- or with none kept: where the attack that gathers meets; with none gathering, where the last one met while nothing
+-- known reaches that place; else its sea's own water, else our shipyard's
+query ary_wait(A: point): point kept tier remembered =
+    ary_keep(A)  if ary_keep(A) != none and sea_safe(ary_keep(A)) and not sea_fwd(ary_keep(A), ary_meet(A));
+    (ary_meet(A) else (ary_last(A) if ary_last(A) != none and sea_safe(ary_last(A))) else ary_home(A) else mg_ship_site) otherwise
+-- With only the yard's water to wait at, a ship far from it stays where it is: a hurt one is not sent across the map.
+query ary_wait_far(A: point, P: point): bool tier remembered =
+    ary_wait(A) = mg_ship_site and (sea_home(P) else dist(P, mg_ship_site)) > bar.sea_home_elmos
+-- The meeting place and the waiting place are dear to work out: ary_state marks them for the next think, the readers
+-- take the newest mark (no mark: the fleet waits at the yard).
+query ary_mx(S: point): point kept = argmin over X in {X in metal_spots() : since(ary_mt(S, X)) != none} of since(ary_mt(S, X))
+query ary_wx(S: point): point kept = argmin over X in {X in metal_spots() : since(ary_wt(S, X)) != none} of since(ary_wt(S, X))
+query ary_from(S: point): point kept tier remembered = ary_wx(S) else mg_ship_site
+
+-- ---- the fleets help each other -----------------------------------------------------------------------------------
+
+query ary_can(A: point, S: point): bool tier remembered = cq_pu_need(S) <= cq_afford_now * ary_m(A)
+query ary_near(A: point, S: point): bool kept tier remembered =
+    walk_dist(sea_t, ary_wait(A), S) != none and walk_dist(sea_t, ary_wait(A), S) <= bar.ary_over_elmos
+query ary_crew(S: point): set(own_unit) =
+    task_units(cq_pu_task(S)) if live(pd_push, S);
+    task_units(cq_task(S))    if cq_task(S) != none;
+    {} otherwise
+-- An army from another sea whose attack has gone in near: it takes the next target there.
+query ary_came(A: point, S: point): bool =
+    A != ary_sea_of(S) and (some K in live_keys(pd_push) : ary_by(K, A) and cq_pu_went(K) and not ary_apart(K, S)
+                                                          and dist(K, S) <= bar.cq_on_far_elmos)
+-- The army an attack on S belongs to: the one that has it; else the one that came over to there; else the fleet of that
+-- sea if it is free and can pay; else a fleet with no work of its own that is free and near enough; else that sea's.
+query ary_take(S: point): point tier remembered =
+    (argmin over A in {A in ary_seas : ary_has(S, A)} of 0)
+      else (ary_of(argmin over U in ary_crew(S) of 0) if count(ary_crew(S)) > 0)
+      else (argmin over A in {A in ary_seas : ary_came(A, S)} of dist(A, S))
+      else (ary_sea_of(S) if ary_sea_of(S) != none and ary_free(ary_sea_of(S)) and ary_can(ary_sea_of(S), S))
+      else (argmin over A in {A in ary_seas : not ary_work(A) and ary_free(A) and ary_near(A, S)} of walk_dist(sea_t, ary_wait(A), S))
+      else ary_sea_of(S)
+query ary_holder(K: point): point tier remembered =
+    (argmin over A in {A in ary_seas : ary_has(K, A)} of 0) else ary_a(K)
+-- The metal of other armies' attacks in the same sea that have gone in near S.
+query ary_aid(S: point): metal kept =
+    sum over K in {K in live_keys(pd_push) : ary_on and cq_sea(S) and cq_sea(K) and cq_pu_went(K) and not cq_clr(K)
+                                             and dist(K, S) <= bar.ary_aid_elmos and not ary_apart(K, S)
+                                             and not ary_by(K, ary_a(S))} of ary_gm(K)
+
+-- ---- one army a think looks for a target; the land counts as one (its key is our start) -----------------------------
+
+-- The one whose turn it was marked last: the mark lives a think and a half, so only the last one holds.
+query ary_up_now: point kept = argmin over A in {A in ary_seas + {my_start(self)} : since(ary_up(A)) != none} of since(ary_up(A))
+query ary_turn(S: point): bool = ary_by(S, ary_up_now)
+query ary_land_turn: bool = not ary_on or ary_up_now = my_start(self)
+-- The next one by its way from our start, after the last one; past the farthest it begins anew.
+query ary_rank(A: point, L: point): elmos =
+    dist(A, my_start(self)) if L = none or dist(A, my_start(self)) > dist(L, my_start(self));
+    dist(A, my_start(self)) + bar.beyond_map_elmos otherwise
+-- What of the enemy's navy a sea attack is weighed against; with another army's attack gone in near: nothing, that navy
+-- is tied down.
+query ary_weigh(S: point): metal = 0 if ary_aided(S); bar.sea_navy_share * ary_theirs(S) otherwise
+
+-- ---- anti-air ships with their own fleet ----------------------------------------------------------------------------
+
+query ary_air_base(U: own_unit): point =
+    (ary_mid(ary_of(U)) if ary_of(U) != none) else aan_base
+query ary_air_mate(U: own_unit, V: own_unit): bool = ary_of(V) = ary_of(U)

@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The shared quantities of v0: places, counts and the type each decision builds. A `define` is worked out at every read,
+-- a `query`'s value is kept for further reads: what filters a set is a `query`.
+
+-- Places --------------------------------------------------------------------------------------------------------------
+
+-- Where the enemy's base is taken to be: the map's start position farthest from ours.
+define enemy_base: point = argmax over P in start_points() of dist(P, my_start(self))
+
+-- Where the army gathers between waves: on the line from our start toward the enemy's base.
+define rally_point: point = toward(my_start(self), enemy_base, bar.rally_elmos)
+
+-- Where the base's towers stand: in front of the start, toward the enemy.
+define tower_point: point = toward(my_start(self), enemy_base, bar.tower_elmos)
+
+-- Where a new factory goes: a little toward the enemy, so that its units start nearer to the front.
+define factory_point: point = toward(my_start(self), enemy_base, bar.factory_elmos)
+
+-- Counts --------------------------------------------------------------------------------------------------------------
+
+-- `own(C)` holds our units of a class, finished or not; `ordered(C)` counts the builds ordered and not started yet.
+define extractors: 1 = count(own(extractor))
+define energy_makers: 1 = count(own(energy_maker))
+define factories: 1 = count(own(factory)) + ordered(factory)
+define constructors: 1 = count(own(constructor)) + ordered(constructor)
+define towers: 1 = count(own(defence)) + ordered(defence)
+
+-- The opener is done once a factory stands or is on its way.
+define opener_done: bool = factories > 0
+
+-- Energy is short when less comes in than the set multiple of the metal income, or when the store runs low.
+define energy_short: bool = energy_income(self) < metal_income(self) * bar.energy_per_metal
+                            or energy_stock(self) < bar.energy_low_energy
+
+-- The bank is full when the metal store is nearly at its cap and above the set floor. Unspent metal (the root's `spend`
+-- line) is the same bank, full for a while: it is read here because some form has to answer it (check 71).
+define bank_full: bool = metal_stock(self) >= metal_cap(self) * bar.bank_full_share
+                         and metal_stock(self) >= bar.bank_floor_metal
+                         or unspent(metal)
+
+-- Builders -------------------------------------------------------------------------------------------------------------
+
+-- The idle, finished builders: the commander and the constructors.
+query idle_builders: set(own_unit) = {B in own(commander) + own(constructor) : B.idle and B.done}
+
+-- Types to build (chosen from what the builder can build, by the unit data) -----------------------------------------
+
+-- The cheapest metal extractor a builder can build on land.
+query extractor_for(B: own_unit): unit_type =
+    argmin over T in {T in options(B) : class_of(T) = extractor and not T.water} of T.cost
+
+-- The energy maker that gives the most energy per metal on land, of those that need no geothermal vent.
+query energy_for(B: own_unit): unit_type =
+    argmax over T in {T in options(B) : class_of(T) = energy_maker and not T.water and not T.geo and energy_yield(T) > 0}
+      of energy_yield(T) / T.cost
+
+-- The cheapest factory that stands on land.
+query factory_for(B: own_unit): unit_type =
+    argmin over T in {T in options(B) : class_of(T) = factory and not T.water} of T.cost
+
+-- The cheapest constructor a factory makes that moves on land.
+query constructor_for(F: own_unit): unit_type =
+    argmin over T in {T in options(F) : class_of(T) = constructor and not T.water and not T.air} of T.cost
+
+-- The combat unit with the most hit points per metal of those a factory makes that move on land and can hit the ground.
+query fighter_for(F: own_unit): unit_type =
+    argmax over T in {T in options(F) : class_of(T) = combat and T.ground and not T.air and not T.water} of T.hp / T.cost
+
+-- The cheapest tower on land that can hit the ground (not one against aircraft only).
+query tower_for(B: own_unit): unit_type =
+    argmin over T in {T in options(B) : class_of(T) = defence and T.ground and not T.water} of T.cost
+
+-- Metal spots ----------------------------------------------------------------------------------------------------------
+
+-- A spot to take: free, nobody on the way to it, and no armed enemy remembered near it.
+query open_spots: set(point) =
+    {S in metal_spots() : spot_free(S) and not spot_taken(S)
+                          and count({E in enemies_near(S, bar.spot_danger_elmos, remembered) : enemy_armed(E, remembered)}) = 0}
+
+-- The army -------------------------------------------------------------------------------------------------------------
+
+-- Fighters waiting at the rally point for the next wave.
+query gathered: set(own_unit) =
+    {U in own(combat) : U.done and U.idle and not in_wave(U) and not defending(U)
+                        and dist(pos(U), rally_point) <= bar.rally_radius_elmos}
+
+-- Armed enemies remembered near our base.
+query intruders: set(enemy) =
+    {E in enemies_near(my_start(self), bar.base_radius_elmos, remembered) : enemy_armed(E, remembered)}
+
+-- Where the remembered enemy nearest to a point was last known; the enemy's base when none is remembered.
+query hunt_target(P: point): point =
+    enemy_pos(argmin over E in enemies(remembered) of dist(enemy_pos(E, remembered), P), remembered)
+        if count(enemies(remembered)) > 0;
+    enemy_base otherwise

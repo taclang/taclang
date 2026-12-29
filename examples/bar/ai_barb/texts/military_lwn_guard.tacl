@@ -1,0 +1,71 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > lwn_guard: fighters sized by the enemy near it stand behind the group that bombards from the water's
+-- edge. military > lwn_aa: one mobile anti-air unit further back once air is known.
+
+
+-- The ground escort of the long-range units on the shore: the nearest free fighters, one more a think, until they are a
+-- match for the enemy near the group.
+tactic lwn_guard(P: point) "fighters escort the long-range units that bombard from the shore"
+  grouped
+  priority P1
+  wants    garrison: until grp_metal(garrison) >= esc_need of own_unit as: own_lwe
+  give by  dist(pos(U), lwn_c) if jfit(U)
+  pace     1
+  leaves   when not jfit(U)
+  continue while P in lwn_keys(self)
+  with     esc_need: metal tier remembered =
+             (spl_need(enemy_force_near(lwn_c, bar.lwn_threat_elmos, remembered)) if lwn_c != none;
+              0 otherwise)
+           jfit(U: own_unit) =
+             -- keep task_fighter: ground_fighter alone admits armed builders
+             task_fighter(U) and ground_fighter(U) and texts_fit(U) and not aal_mob(type_of(U)) and not lwn_long(type_of(U)) and not lwn_bu(U)
+             and not rj_out(U)
+             -- only a fighter near the group, and none from between it and the enemy's start that would turn back
+             and dist(pos(U), lwn_c) <= (bar.lwn_esc_keep_elmos if owned_by(U, own_lwe); bar.lwn_esc_from_elmos otherwise)
+             and (owned_by(U, own_lwe) or dist(pos(U), mg_estart) >= dist(lwn_c, mg_estart))
+
+-- The ground escort stands behind the bombarding units, away from their target.
+rule lwn_guard_go "the escort stands behind the long-range units on the shore"
+  when     count(task_units(my_task())) > 0
+  do       fight_to(unit: U, to: lwn_epos(U)) for U in task_units(my_task())
+             if due_by(U, lwn_epos(U), bar.aal_arrive_elmos, bar.aal_reorder_elmos)
+  priority P1
+
+-- One mobile anti-air unit joins the long-range units on the shore once the enemy is known to have aircraft; never one
+-- the escort of a group under air attack wants (aal_escs).
+tactic lwn_aa(P: point) "one anti-air unit covers the long-range units on the shore"
+  grouped
+  priority P1
+  wants    watch_post: 1 own_unit as: own_lwe
+  give by  dist(pos(U), lwn_c) if task_fighter(U) and aal_mob(type_of(U)) and texts_fit(U) and not aal_escs(U)
+  leaves   when not texts_fit(U) or aal_escs(U)
+  continue while P in lwn_aa_keys(self)
+
+-- The anti-air unit stands behind the ground escort.
+rule lwn_aa_go "the anti-air unit stands farther back behind the long-range units"
+  when     count(task_units(my_task())) > 0
+  do       fight_to(unit: U, to: lwn_epos(U)) for U in task_units(my_task())
+             if due_by(U, lwn_epos(U), bar.aal_arrive_elmos, bar.aal_reorder_elmos)
+  priority P1
+
+query lwn_bus: set(own_unit) = {U in own(combat) : lwn_act and lwn_bu(U) and texts_fit(U)}
+
+query lwn_c: point =
+    lwn_stn(lead) if lead != none and lwn_stn(lead) != none;
+    centre(lwn_bus)   if count(lwn_bus) > 0
+  -- The group's place: the station of the unit nearest the target; before any has one, the units' centre.
+  with     lead: own_unit = (argmin over U in lwn_bus of dist(pos(U), lwn_tp) if lwn_tp != none)
+
+query lwn_epos(U: own_unit): point =
+    area_point(type_of(U), pos(U), eraw, bar.lwn_esc_elmos) else eraw
+  -- The escort's place behind the group, away from the target, anti-air farther back. (Not toward our start: on a far coast
+  -- that would cross the water.)
+  with     eraw: point =
+             (away_from(lwn_c, lwn_tp, bar.lwn_esc_elmos + bar.lwn_aa_back_elmos) if aal_mob(type_of(U)) and lwn_tp != none;
+              away_from(lwn_c, lwn_tp, bar.lwn_esc_elmos)                         if lwn_tp != none;
+              lwn_c otherwise)
+
+-- The escort is two tasks, ground and anti-air, not two roles of one: a role has no fit of its own.
+query lwn_keys(Pl: player): set(point) = {P in {my_start(self)} : lwn_act and lwn_c != none}
+query lwn_aa_keys(Pl: player): set(point) = {P in lwn_keys(Pl) : lwn_air}
+  with     lwn_air tier remembered = some E in enemies() : enemy_type(E) != none and enemy_type(E).air

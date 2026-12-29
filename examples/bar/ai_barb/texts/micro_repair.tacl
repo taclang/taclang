@@ -1,0 +1,149 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > unit_safety > micro_repair, ten times a second: a hurt unit is held, walks to a free repairer and gets its
+-- own orders back once healed; a unit steps out of a shot's way. Per type: mt_low (below it a unit leaves a fight) and
+-- mt_mend (below it a unit is mended between fights), shares of its health; 0 is never.
+
+tactic micro_repair "retreat and repair: the wounded micro units go to a free repairer of ours and come back healed; ten times a second"
+  rules    P1
+  cycle    bar.micro_s
+  runs     mr_healed, mr_rep_lost, mr_rep_unsafe, rp_rebook, mr_repair_order, mr_found, mr_none, mr_noisy, mr_quiet, mr_timeout,
+             hk_mark, mr_retreat, mr_mend, mr_dodge
+
+-- A patient still walking to a far repairer that passes a nearer one is let go by its hold; the next search takes the
+-- nearest.
+rule rp_rebook "a patient on its way to a far repairer that passes another one near it is handed to the near one"
+  do       micro_drop(unit: U, why: mc_rep_lost) for U in mr_tended if not mr_lost(U) and rebook_due(U)
+  with     rebook_due(U: own_unit) = not micro_repair_ordered(U)
+             and dist(pos(U), pos(micro_repairer(U))) > bar.rp_rebook_far_elmos
+             and (some R in repairers() : R != micro_repairer(U) and unit_within(U, pos(R), bar.rp_rebook_elmos)
+                                          and rp_cand(R, pos(U)) and rep_may(R, U))
+
+-- A held unit healed to mr_high of its health gets its own orders back. The rules on held units run before the new
+-- holds, so a repairer freed here can be taken in the same tick.
+rule mr_healed "a held unit back at the high share of its health gets its own orders back"
+  do       micro_release(unit: U, why: mc_healed) for U in mr_held if not mr_under(U, bar.mr_high)
+
+-- A repairer that was told to repair the unit but works on something else is dropped; the unit looks for another.
+rule mr_rep_lost "a repairer that no longer has the repair (another order replaced its queue) leaves the hold"
+  do       micro_drop(unit: U, why: mc_rep_lost) for U in mr_tended if mr_lost(U)
+
+-- A repairer that an armed enemy reaches is dropped, so it is free to get away; the unit looks for another.
+rule mr_rep_unsafe "a repairer an armed enemy reaches leaves the hold (its repair is taken out)"
+  do       micro_drop(unit: U, why: mc_rep_unsafe) for U in mr_tended
+             if not mr_lost(U) and not mr_rep_safe(pos(micro_repairer(U)))
+
+-- Once the patient is at its meeting place, its safe repairer is told to repair it, behind the repairs it already has.
+rule mr_repair_order "once the patient may be repaired, its repairer repairs it first, behind the repairs it has"
+  do       micro_repair(unit: micro_repairer(U), target: U) for U in mr_tended
+             if not micro_repair_ordered(U) and mr_rep_safe(pos(micro_repairer(U))) and mr_ready(U) and not fac_walker(micro_repairer(U))
+             and not (crep_on and crep_ctor(micro_repairer(U)) and crep_has_build(micro_repairer(U)))  -- no constructor off its build while enough repair units stand
+             and rep_may(micro_repairer(U), U)
+  -- The patient may be repaired: safe at its meeting point, so the repairer never walks toward the fight.
+  with     mr_ready(U: own_unit) = dist(pos(U), micro_point(U)) < bar.rp_meet_dist_elmos and mr_rep_safe(pos(U))
+
+-- A held unit without a repairer looks for a free one every mr_search_s and goes to it.
+rule mr_found "a held unit without a repairer looks once a second for a free one and goes to it"
+  do       micro_stamp(unit: U, as: mc_search) for U in mr_alone if mr_search_due(U);
+           micro_hold(unit: U, to: mr_meet(U, mr_pick(U)), repairer: mr_pick(U), cause: mc_found,
+                      per: bar.mr_per_repairer)
+             for U in mr_alone if mr_search_due(U) and mr_pick(U) != none
+
+-- Small maps: no unit waits for a repair nobody gives. One held without a repairer that none can take gets its own orders
+-- back at once and fights on (rep_skip).
+rule mr_none "a held unit no repair bot or turret can take gets its own orders back at once"
+  do       micro_release(unit: U, why: mc_quiet) for U in mr_alone
+             if rep_skip(U) and mr_pick(U) = none and not hurt_trail_near(pos(U))
+
+-- An enemy in view near a held unit without a repairer restarts the quiet time mr_quiet waits for.
+rule mr_noisy "a held unit without a repairer with an enemy near: its quiet starts anew"
+  do       micro_stamp(unit: U, as: mc_noisy) for U in mr_alone if not mr_finds(U) and mr_enemy_near(U)
+
+-- A held unit that finds no repairer and sees no enemy near for mr_quiet_s gets its own orders back.
+rule mr_quiet "a held unit without a repairer and no enemy near for a while gets its own orders back"
+  do       micro_stamp(unit: U, as: mc_quiet) for U in mr_alone
+             if not mr_finds(U) and not mr_enemy_near(U) and not quiet_started(U);
+           micro_release(unit: U, why: mc_quiet) for U in mr_alone
+             if not mr_finds(U) and not mr_enemy_near(U) and quiet_started(U)
+                and micro_stamp_s(U, mc_quiet) > bar.mr_quiet_s
+  -- The quiet time runs: its stamp is younger than the hold and than the last enemy near.
+  with     quiet_started(U: own_unit) = micro_stamp_s(U, mc_quiet) < min(micro_held_s(U), micro_stamp_s(U, mc_noisy))
+
+-- A hold ends after mr_hold_max_s at the latest, mr_tended_times as long once its repair was ordered.
+rule mr_timeout "no hold lasts for ever; one whose repair was ordered lasts longer"
+  do       micro_release(unit: U, why: mc_timeout) for U in mr_hurt_held
+             if micro_held_s(U) > bar.mr_hold_max_s
+                and (not micro_repair_ordered(U) or micro_held_s(U) > bar.mr_hold_max_s * bar.mr_tended_times)
+
+-- Finish the kill: a micro unit that has an enemy ground unit in view within its range + hk_reach_elmos and would kill
+-- it first -- on the enemy's true health, which only these micro states carry -- notes the enemy's place on itself. A
+-- note reaches the thinks, a mark set here does not. While it is fresh (hk_win, hk_mark_s) hurt_stays holds the unit in
+-- the thinks and neither mr_retreat nor mr_mend takes it; hk_chase (military_safety) follows a fleeing enemy out of
+-- range.
+rule hk_mark "a unit that would kill its enemy first notes the enemy, to stay and finish it"
+  do       micro_note(unit: U, as: hk_at_key, at: enemy_pos(hk_foe(U), seen)) for U in mr_units if due(U)
+  with     due(U: own_unit) tier seen = type_of(U).dps > 0 and type_of(U).ground_range > 0
+             and hk_foe(U) != none and enemy_type(hk_foe(U)) != none
+             and hg_beats(U, hk_foe(U))
+             and tower_free(hk_foe(U))
+           -- No known enemy tower reaches the enemy's place.
+           tower_free(E: enemy) tier remembered = count({T in enemies_near(enemy_pos(E), bar.lg_tw_look_elmos) :
+                      foe_tower(T) and in_reach(enemy_pos(E), T, bar.uf_pad_elmos)}) = 0
+
+-- A unit in a fight below its type's mt_low, that would outlive the walk out and has healthy units of ours near, leaves
+-- for the nearest free repairer; with none free it steps behind the healthy ones.
+rule mr_retreat "a badly hurt unit leaves the fight for the nearest free repairer, or steps behind the healthy ones"
+  do       micro_hold(unit: U, to: mr_spot(U), repairer: mr_pick(U), cause: mc_low, per: bar.mr_per_repairer)
+             for U in mr_units if mr_retreats(U) and (not rep_skip(U) or mr_pick(U) != none)  -- small maps: none to take it, it fights on
+  -- When two units want one repairer, the host grants the first and refuses the second, which tries again.
+  with     mr_spot(U: own_unit): point = (mr_meet(U, mr_pick(U))  if mr_pick(U) != none;
+              pull(U)                   otherwise)
+           -- Without a repairer: behind the healthy ones (their centre, on away from the threat), else toward home.
+           pull(U: own_unit): point = (away_from(centre(mr_cover(U)), mr_threat(U), bar.mr_behind_elmos)
+                  if mr_threat(U) != none and count(mr_cover(U)) > 0
+                     and dist(centre(mr_cover(U)), mr_threat(U)) > bar.mr_same_elmos;
+              toward(pos(U), my_start(self), bar.mr_pull_elmos)  otherwise)
+           mr_threat(U: own_unit): point tier seen =
+             enemy_mean(pos(U), type_of(U).ground_range + bar.mr_reach_elmos + bar.mr_scan_elmos)
+
+-- A unit out of a fight below its type's mt_mend looks every mr_search_s for a free repairer near and goes to it.
+rule mr_mend "a hurt unit out of a fight goes to a free repairer near it, to be repaired before the next fight"
+  do       micro_stamp(unit: U, as: mc_mend_try) for U in mr_units if mr_mend_due(U);
+           micro_hold(unit: U, to: mr_meet(U, mr_pick(U)), repairer: mr_pick(U), cause: mc_mend,
+                      per: bar.mr_per_repairer)
+             for U in mr_units if mr_mend_due(U) and mr_pick(U) != none
+
+-- A unit no hold has steps across the line of a slow enemy shot that would hit it, at most once in mr_dodge_gap_s.
+rule mr_dodge "a micro unit steps across the line of a slow enemy shot that would hit it soon, and goes on with its orders"
+  do       micro_step(unit: U, to: dodge_to(U, mr_shot(U), bar.mr_dodge_step_elmos)) for U in mr_units if mr_dodges(U);
+           micro_stamp(unit: U, as: mc_dodge) for U in mr_units if mr_dodges(U)
+
+-- Where a patient waits for its repairer: the first safe one of three places on the way to it (rp_meet_1 to 3), else at
+-- the repairer; for a nano turret within its build range.
+query mr_meet(U: own_unit, R: own_unit): point =
+    pos(R)                                     if type_of(R).speed <= 0 and dist(pos(U), pos(R)) < bar.mr_same_elmos;
+    toward(pos(R), pos(U), min(dist(pos(U), pos(R)), type_of(R).build_range * bar.mr_static_meet))
+                                               if type_of(R).speed <= 0;
+    rows 1 .. 3: mr_way(bar.rp_meet_#) if mr_rep_safe(mr_way(bar.rp_meet_#));
+    pos(R)                                     otherwise
+  -- The point that share of the way from the patient to its repairer.
+  with     mr_way(F: 1): point = toward(pos(U), pos(R), dist(pos(U), pos(R)) * F)
+query mr_hurt_held: set(own_unit) = {U in mr_held : mr_under(U, bar.mr_high)}
+query mr_tended: set(own_unit) = {U in mr_hurt_held : micro_repairer(U) != none}
+
+-- Without a repairer, or losing it in this tick: it looks for another at once.
+query mr_alone: set(own_unit) =
+    {U in mr_hurt_held : micro_repairer(U) = none or mr_lost(U) or not mr_rep_safe(pos(micro_repairer(U)))}
+
+query mr_search_due(U: own_unit): bool = min(micro_held_s(U), micro_stamp_s(U, mc_search)) >= bar.mr_search_s
+
+query mr_enemy_near(U: own_unit): bool tier seen =
+    count({E in enemies_near(pos(U), bar.mr_near_elmos) : in_view(E)}) > 0
+query mr_finds(U: own_unit): bool = mr_search_due(U) and mr_pick(U) != none
+
+-- The repairer for U: mr_best's, but where that is a constructor and U a unit constructors do not repair (rep_skip), the
+-- nearest of the others.
+query mr_pick(U: own_unit): own_unit =
+    mr_best(pos(U))  if mr_best(pos(U)) = none or rep_may(mr_best(pos(U)), U);
+    argmin over R in {R in repairers() : rep_may(R, U) and dist(pos(U), pos(R)) < bar.mr_repair_dist_elmos
+                                         and rp_cand(R, pos(U)) and not hurt_trails(R)}
+      of dist(pos(U), pos(R)) otherwise

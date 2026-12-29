@@ -1,0 +1,227 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+-- Made from the unit definitions of Beyond All Reason (GPL-2.0-or-later)
+--
+-- The unit and infrastructure classes of the BAR binding (Taclang's taxonomy), generated from the Armada unit
+-- classification and data/kinds.toml; do not edit by hand. Armada's kinds only; a Cortex kind is unclassified. The host
+-- loads it unless `--compat 0.21`; every class here then needs an owner (checks 72, 74). Behind each line: the
+-- definition, and whether its class follows from the definition by the taxonomy's tests (`test`) or was judged by hand
+-- (`judgement`).
+
+binding bar {
+  taxonomy    domains ground, surface, subsurface, low_air, high_air;
+  classify    abductor: unit low_air stealthy transport, controller with multi_role, stealthy, terrain_free;  -- armdfly, test + judgement
+  classify    advanced_aircraft_plant_armaap: infrastructure ground production;  -- armaap, test
+  classify    advanced_aircraft_plant_armhaapuw: infrastructure ground production;  -- armhaapuw, test
+  classify    advanced_construction_turret_armnanotc2plat: infrastructure ground construction;  -- armnanotc2plat, test
+  classify    advanced_construction_turret_armnanotct2: infrastructure ground construction;  -- armnanotct2, test
+  classify    advanced_geothermal_powerplant_armageo: infrastructure ground economy with resource_spot;  -- armageo, test
+  classify    advanced_geothermal_powerplant_armuwageo: infrastructure ground economy with resource_spot;  -- armuwageo, test
+  classify    ambassador: unit ground stealthy fire_support with stealthy;  -- armmerl, test
+  classify    anemone: infrastructure surface defence with hardened, specialist(subsurface);  -- armdl, test
+  classify    arbalest: infrastructure ground defence with specialist(air);  -- armflak, test
+  classify    archangel: unit ground line with specialist(air);  -- armaak, test
+  classify    armada_advanced_bot_lab: infrastructure ground production with exposed;  -- armalab, test
+  classify    armada_advanced_construction_aircraft: unit low_air worker with terrain_free;  -- armaca, test
+  classify    armada_advanced_construction_bot: unit ground worker;  -- armack, test
+  classify    armada_advanced_construction_sub: unit subsurface stealthy worker with stealthy;  -- armacsub, test
+  classify    armada_advanced_construction_vehicle: unit ground worker;  -- armacv, test
+  classify    armada_advanced_energy_converter: infrastructure ground economy with exposed;  -- armmmkr, test
+  classify    armada_advanced_fusion_reactor: infrastructure ground economy with exposed, elite;  -- armafus, test
+  classify    armada_advanced_metal_extractor: infrastructure ground economy with upkeep, resource_spot;  -- armmoho, test
+  classify    armada_advanced_radar_tower: infrastructure ground sensor with exposed;  -- armarad, test
+  classify    armada_advanced_shipyard: infrastructure surface production with exposed;  -- armasy, test
+  classify    armada_advanced_solar_collector: infrastructure ground economy;  -- armadvsol, test
+  classify    armada_advanced_sonar_station: infrastructure surface sensor with hardened;  -- armason, test
+  classify    armada_advanced_vehicle_plant: infrastructure ground production;  -- armavp, test
+  classify    armada_aircraft_plant: infrastructure ground production;  -- armap, test
+  classify    armada_amphibious_complex: infrastructure surface production;  -- armamsub, test
+  classify    armada_attack_drone: unit low_air line with terrain_free, spawned, temporary;  -- armdrone, test + judgement
+  classify    armada_beholder: infrastructure ground stealthy sensor with hardened, upkeep, modal, stealthy;  -- armeyes, judgement
+  classify    armada_bot_lab: infrastructure ground production with hardened;  -- armlab, test
+  classify    armada_commander: unit ground stealthy key_piece, worker, line with elite, multi_role, stealthy, modal, terrain_free;  -- armcom, test
+  classify    armada_construction_aircraft: unit low_air worker with terrain_free;  -- armca, test
+  classify    armada_construction_bot: unit ground worker;  -- armck, test
+  classify    armada_construction_hovercraft: unit ground worker with terrain_free;  -- armch, test
+  classify    armada_construction_seaplane: unit low_air worker with terrain_free;  -- armcsa, test
+  classify    armada_construction_ship: unit surface worker;  -- armcs, test
+  classify    armada_construction_turret: infrastructure ground construction;  -- armnanotc, test
+  classify    armada_construction_vehicle: unit ground worker;  -- armcv, test
+  classify    armada_decoy_commander: unit ground stealthy covert, line, worker with elite, multi_role, stealthy, modal, terrain_free, decoy, disguised;  -- armdecom, judgement
+  classify    armada_depth_charge_drone: unit low_air line with specialist(subsurface), terrain_free, spawned, temporary;  -- armtdrone, test + judgement
+  classify    armada_dragons_teeth: infrastructure ground barrier;  -- armdrag, judgement
+  classify    armada_energy_converter: infrastructure ground economy;  -- armmakr, test
+  classify    armada_energy_storage: infrastructure ground capacity with hardened;  -- armestor, test
+  classify    armada_experimental_aircraft_plant: infrastructure ground production with elite;  -- armhaap, test
+  classify    armada_experimental_bot_lab: infrastructure ground production with elite;  -- armhalab, test
+  classify    armada_experimental_construction_aircraft: unit low_air worker with terrain_free;  -- armhaca, test
+  classify    armada_experimental_shipyard: infrastructure surface production with elite;  -- armhasy, test
+  classify    armada_experimental_vehicle_plant: infrastructure ground production with elite;  -- armhavp, test
+  classify    armada_fortification_wall: infrastructure ground barrier with hardened;  -- armfort, judgement
+  classify    armada_fusion_reactor: infrastructure ground economy with exposed;  -- armfus, test
+  classify    armada_geothermal_powerplant: infrastructure ground economy with resource_spot;  -- armgeo, test
+  classify    armada_gun_platform: infrastructure surface defence;  -- armgplat, test
+  classify    armada_hardened_energy_storage: infrastructure surface capacity with hardened;  -- armuwadves, test
+  classify    armada_hardened_metal_storage: infrastructure surface capacity with hardened;  -- armuwadvms, test
+  classify    armada_hovercraft_platform: infrastructure ground production with hardened;  -- armhp, test
+  classify    armada_juno: infrastructure ground stealthy strategic with stealthy, stockpile;  -- armjuno, judgement
+  classify    armada_light_mine: infrastructure ground stealthy defence with modal, stealthy, area_denial, consumed;  -- armmine1, judgement
+  classify    armada_medium_mine: infrastructure ground stealthy defence with exposed, modal, stealthy, area_denial, consumed;  -- armmine2, judgement
+  classify    armada_metal_extractor: infrastructure ground economy with hardened, upkeep, resource_spot;  -- armmex, test
+  classify    armada_metal_storage: infrastructure ground capacity with hardened;  -- armmstor, test
+  classify    armada_naval_advanced_energy_converter: infrastructure surface economy with exposed;  -- armuwmmm, test
+  classify    armada_naval_advanced_metal_extractor: infrastructure surface economy with upkeep, resource_spot;  -- armuwmme, test
+  classify    armada_naval_construction_turret: infrastructure surface construction;  -- armnanotcplat, test
+  classify    armada_naval_energy_converter: infrastructure surface economy;  -- armfmkr, test
+  classify    armada_naval_energy_storage: infrastructure surface capacity with hardened;  -- armuwes, test
+  classify    armada_naval_fusion_reactor: infrastructure surface economy with exposed, elite;  -- armuwfus, test
+  classify    armada_naval_hovercraft_platform: infrastructure surface production;  -- armfhp, test
+  classify    armada_naval_metal_storage: infrastructure surface capacity with hardened;  -- armuwms, test
+  classify    armada_naval_pinpointer: infrastructure surface sensor with exposed, upkeep;  -- armfatf, judgement
+  classify    armada_naval_radar_sonar_tower: infrastructure surface sensor with exposed;  -- armfrad, test
+  classify    armada_offshore_geothermal_powerplant: infrastructure surface economy with resource_spot;  -- armuwgeo, test
+  classify    armada_pinpointer: infrastructure ground sensor with upkeep;  -- armtarg, judgement
+  classify    armada_radar_tower: infrastructure ground sensor;  -- armrad, test
+  classify    armada_seaplane_platform: infrastructure surface production with exposed;  -- armplat, test
+  classify    armada_sharks_teeth: infrastructure surface barrier;  -- armfdrag, judgement
+  classify    armada_shipyard: infrastructure surface production with hardened;  -- armsy, test
+  classify    armada_solar_collector: infrastructure ground economy;  -- armsolar, test
+  classify    armada_sonar_station: infrastructure surface sensor;  -- armsonar, test
+  classify    armada_tidal_generator: infrastructure surface economy;  -- armtide, judgement
+  classify    armada_vehicle_plant: infrastructure ground production with hardened;  -- armvp, test
+  classify    armada_wind_turbine: infrastructure ground economy;  -- armwin, test
+  classify    armageddon: infrastructure ground strategic with exposed, consumed, stockpile, elite;  -- armsilo, test
+  classify    aurora: infrastructure surface protection with exposed, upkeep, elite;  -- armfgate, judgement
+  classify    banshee: unit low_air line with terrain_free;  -- armkam, test
+  classify    barracuda: unit subsurface stealthy line with specialist(subsurface), stealthy;  -- armsubk, test
+  classify    basilica: infrastructure ground strategic with exposed, long_reach;  -- armbrtha, test
+  classify    beamer: infrastructure ground defence with hardened;  -- armbeamer, test
+  classify    beaver: unit ground worker;  -- armbeaver, test
+  classify    bermuda: unit surface support;  -- armsjam, test
+  classify    blink: unit high_air scout with terrain_free;  -- armpeep, test
+  classify    blitz: unit ground line with raider;  -- armflash, test
+  classify    blizzard: unit high_air strike with terrain_free;  -- armpnix, test
+  classify    bull: unit ground line with tank;  -- armbull, test
+  classify    butler_armfark: unit ground worker;  -- armfark, test
+  classify    butler_armhack: unit ground worker;  -- armhack, test
+  classify    cauteriser: infrastructure surface defence with long_reach;  -- armnavaldefturret, test
+  classify    centurion: unit ground line with tank;  -- armwar, test
+  classify    chainsaw: infrastructure ground defence with hardened, specialist(air);  -- armcir, test
+  classify    citadel: infrastructure ground protection with stockpile;  -- armamd, judgement
+  classify    cloakable_fusion_reactor: infrastructure ground stealthy economy with exposed, modal, stealthy;  -- armckfus, test
+  classify    compass: unit ground support;  -- armmark, test
+  classify    consul_armconsul: unit ground worker;  -- armconsul, test
+  classify    consul_armhacv: unit ground worker;  -- armhacv, test
+  classify    cormorant: unit high_air strike with tank, specialist(subsurface), terrain_free;  -- armlance, test
+  classify    corsair: unit surface fire_support;  -- armroy, test
+  classify    crocodile: unit ground line with tank, terrain_free;  -- armanac, test
+  classify    crossbow: unit ground line with specialist(air);  -- armjeth, test
+  classify    cyclone: unit high_air line with specialist(air), terrain_free;  -- armsfig, test
+  classify    decoy_fusion_reactor: infrastructure ground decoy with hardened, disguised;  -- armdf, judgement
+  classify    dolphin: unit surface line with raider;  -- armdecade, test
+  classify    dragons_claw: infrastructure ground stealthy defence with stealthy;  -- armclaw, test
+  classify    dragonslayer: unit surface line with tank, specialist(air);  -- armaas, test
+  classify    dreadnought: unit surface line with committed, elite;  -- armbats, test
+  classify    eel: unit subsurface stealthy line with specialist(subsurface), stealthy;  -- armsub, test
+  classify    ellysaw: unit surface line with tank;  -- armpship, test
+  classify    epoch: unit surface fire_support with committed, elite;  -- armepoch, test
+  classify    excalibur: unit subsurface stealthy line with stealthy;  -- armexcalibur, test
+  classify    experimental_gantry_armshltx: infrastructure ground production with elite;  -- armshltx, test
+  classify    experimental_gantry_armshltxuw: infrastructure ground production with elite;  -- armshltxuw, test
+  classify    falcon: unit high_air line with specialist(air), terrain_free;  -- armfig, test
+  classify    fatboy: unit ground line with tank;  -- armfboy, test
+  classify    ferret: infrastructure ground stealthy defence with modal, stealthy, specialist(air);  -- armferret, test
+  classify    gauntlet: infrastructure ground defence with long_reach;  -- armguard, test
+  classify    ghost: unit ground stealthy covert, worker with multi_role, stealthy, modal;  -- armspy, judgement
+  classify    gorgon: infrastructure surface defence;  -- armkraken, test
+  classify    gremlin: unit ground stealthy line with stealthy, modal;  -- armgremlin, test
+  classify    grim_reaper: unit subsurface stealthy worker, support with multi_role, stealthy;  -- armrecl, test + judgement
+  classify    groundhog: unit ground stealthy worker with stealthy, area_denial;  -- armmlv, test + judgement
+  classify    gunslinger: unit ground line with microable;  -- armmav, test
+  classify    harpoon: infrastructure surface defence with hardened, specialist(subsurface);  -- armtl, test
+  classify    haven_armantiship: unit surface support, worker, transport with elite, multi_role, spawner;  -- armantiship, judgement
+  classify    haven_armcarry: unit surface support, worker, transport with elite, multi_role, spawner;  -- armcarry, judgement
+  classify    heavy_mine_armfmine3: infrastructure ground stealthy defence with exposed, modal, stealthy, area_denial, consumed;  -- armfmine3, judgement
+  classify    heavy_mine_armmine3: infrastructure ground stealthy defence with exposed, modal, stealthy, area_denial, consumed;  -- armmine3, judgement
+  classify    highwind: unit high_air stealthy line with specialist(air), stealthy, terrain_free;  -- armhawk, test
+  classify    horizon: unit high_air scout with terrain_free;  -- armsehak, test
+  classify    hornet: unit low_air line with terrain_free;  -- armblade, test
+  classify    hound: unit ground line;  -- armfido, test
+  classify    jaguar: unit ground line with microable, raider;  -- armlatnk, test
+  classify    janus: unit ground line;  -- armjanus, test
+  classify    keeper: infrastructure ground protection with exposed, upkeep;  -- armgate, judgement
+  classify    lazarus: unit ground stealthy worker, support with multi_role, stealthy;  -- armrectr, test + judgement
+  classify    liche: unit high_air strike with elite, terrain_free;  -- armliche, test
+  classify    longbow: unit surface fire_support;  -- armmship, test
+  classify    lunkhead: unit ground line with tank, committed, terrain_free;  -- armlun, test
+  classify    mace: unit ground line;  -- armham, test
+  classify    maelstrom: unit surface line with raider;  -- armlship, test
+  classify    manta: infrastructure surface defence with hardened, long_reach;  -- armfhlt, test
+  classify    marauder: unit ground line with raider, tank;  -- armmar, test
+  classify    mauser: unit ground fire_support with committed;  -- armmart, test
+  classify    mercury: infrastructure ground defence with exposed, specialist(air), long_reach;  -- armmercury, test
+  classify    moray: infrastructure surface defence with specialist(subsurface);  -- armatl, test
+  classify    naval_arbalest: infrastructure surface defence with specialist(air);  -- armfflak, test
+  classify    naval_nettle: infrastructure surface defence with specialist(air);  -- armfrt, test
+  classify    nettle: infrastructure ground defence with specialist(air);  -- armrl, test
+  classify    nexus: unit surface support, line with committed, multi_role, specialist(air);  -- armdronecarry, judgement
+  classify    oracle: unit high_air scout with terrain_free;  -- armawac, test
+  classify    osprey: unit low_air transport with terrain_free;  -- armhvytrans, test
+  classify    overwatch: infrastructure ground defence with hardened;  -- armhlt, test
+  classify    paladin: unit surface line with tank;  -- armcrus, test
+  classify    paralyzer: infrastructure ground strategic with consumed, stockpile;  -- armemp, judgement
+  classify    pawn: unit ground line;  -- armpw, test
+  classify    pincer_unit: unit ground line with tank, terrain_free;  -- armpincer, test
+  classify    pit_bull: infrastructure ground stealthy defence with modal, stealthy;  -- armpb, test
+  classify    platypus: unit ground line with microable, raider;  -- armamph, test
+  classify    possum: unit ground fire_support with terrain_free;  -- armmh, test
+  classify    prophet: unit ground support;  -- armseer, test
+  classify    prude: infrastructure ground economy with hardened;  -- armgmm, test
+  classify    puffin: unit low_air line with tank, specialist(subsurface), terrain_free;  -- armseap, test
+  classify    pulsar: infrastructure ground defence with exposed, long_reach;  -- armanni, test
+  classify    ragnarok: infrastructure ground strategic with exposed, long_reach, elite;  -- armvulc, test
+  classify    rattlesnake: infrastructure ground stealthy defence with exposed, modal, stealthy, long_reach;  -- armamb, test
+  classify    razorback: unit ground line with elite;  -- armraz, test
+  classify    recluse: unit ground line with terrain_free;  -- armsptk, test + judgement
+  classify    rocketeer: unit ground line;  -- armrock, test
+  classify    roughneck: unit low_air line with tank, terrain_free;  -- armbrawl, test
+  classify    rover: unit ground scout with raider, fragile;  -- armfav, test
+  classify    sabre: unit low_air line with terrain_free;  -- armsaber, test
+  classify    scumbag: infrastructure surface defence with specialist(air);  -- armfrock, test
+  classify    seadragon: unit subsurface stealthy strike with elite, stealthy, consumed;  -- armseadragon, test
+  classify    seeker: unit ground scout with microable, raider, terrain_free;  -- armsh, test
+  classify    sentry: infrastructure ground defence with hardened;  -- armllt, test
+  classify    serpent: unit subsurface stealthy line with specialist(subsurface), stealthy;  -- armserp, test
+  classify    sharpshooter: unit ground stealthy fire_support with microable, stealthy, modal;  -- armsnipe, test
+  classify    shellshocker: unit ground fire_support;  -- armart, test
+  classify    shockwave: infrastructure ground stealthy economy, defence with upkeep, resource_spot, modal, stealthy, multi_role;  -- armshockwave, test + judgement
+  classify    shredder: unit ground line with tank, specialist(air);  -- armyork, test
+  classify    skater: unit surface stealthy scout, line with raider, multi_role, stealthy;  -- armpt, test + judgement
+  classify    smuggler: unit ground support;  -- armaser, test
+  classify    sneaky_pete: infrastructure ground sensor with upkeep, jammer;  -- armjamt, test
+  classify    sprinter: unit ground line with microable, raider;  -- armfast, test
+  classify    starlight: unit ground fire_support with committed;  -- armmanni, test
+  classify    stiletto: unit high_air stealthy controller, strike with multi_role, stealthy, terrain_free;  -- armstil, judgement
+  classify    stork: unit low_air transport with terrain_free;  -- armatlas, test
+  classify    stormbringer: unit high_air strike with terrain_free;  -- armthund, test
+  classify    stout: unit ground line with tank;  -- armstump, test
+  classify    sweeper: unit ground line with specialist(air), terrain_free;  -- armah, test
+  classify    thor: unit ground line, controller with tank, committed, elite, multi_role;  -- armthor, test
+  classify    tick: unit ground scout with raider, fragile;  -- armflea, test
+  classify    titan: unit ground line with tank, elite;  -- armbanth, test
+  classify    torpedo_ship: unit surface line with specialist(subsurface);  -- armtorps, test
+  classify    tracer: infrastructure ground sensor with upkeep, detector;  -- armsd, judgement
+  classify    trident: unit surface line with committed, specialist(subsurface);  -- armtrident, test
+  classify    tsunami: unit high_air strike with tank, terrain_free;  -- armsb, test
+  classify    tumbleweed: unit ground line with raider, consumed;  -- armvader, test + judgement
+  classify    turtle: unit ground line with microable, tank, terrain_free;  -- armcroc, test
+  classify    twilight: infrastructure ground stealthy economy with hardened, upkeep, resource_spot, modal, stealthy;  -- armamex, test
+  classify    umbra: unit ground support;  -- armjam, test
+  classify    umbrella: unit ground support;  -- armscab, judgement
+  classify    vanguard: unit ground fire_support with committed, elite;  -- armvang, test
+  classify    veil: infrastructure ground sensor with hardened, upkeep, jammer;  -- armveil, test
+  classify    voyager_armhacs: unit surface worker;  -- armhacs, test
+  classify    voyager_armmls: unit surface worker;  -- armmls, test
+  classify    webber: unit ground stealthy controller, worker with multi_role, stealthy, terrain_free;  -- armspid, judgement
+  classify    welder: unit ground line with tank;  -- armzeus, test
+  classify    whistler: unit ground line;  -- armsam, test
+}

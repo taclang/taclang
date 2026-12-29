@@ -1,0 +1,1427 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Made from the unit definitions of Beyond All Reason (GPL-2.0-or-later)
+# The counter table of the BAR host: which unit types answer which, and how strongly.
+#
+# Made for Beyond All Reason test-32368-452d1d6 on the Recoil engine 2026.09.03; another BAR version may rename, add or
+# rebalance units. Land units of Armada and Cortex up to the second tier, towers, the basic aircraft and anti-air, the
+# navy of Armada and Cortex up to the second tier (the shipyards' and advanced shipyards' ships and submarines, the
+# hovercraft, the amphibious units, the naval towers and the seaplanes), and Legion's units of the same sorts, by their
+# definitions ([units]). No third tier (it falls back to a role by its definition).
+#
+# How it reads: every unit type has a role ([units]); [vs.X] says how strongly X (one of our roles or unit types)
+# answers each enemy role or unit type, from 0 (no answer) to 3 (a hard counter, cost for cost). The most specific entry
+# wins: unit against unit, unit against role, role against unit, role against role; none of them is 0. The host's
+# queries `counter`, `counter_value` and `counter_for` read it.
+#
+# Sources (public): the official unit pages https://www.beyondallreason.info/unit/<name> (each
+# unit's own text on what it is strong and weak against), the official counter charts
+# https://www.beyondallreason.info/armada-unit-chart-2 and https://www.beyondallreason.info/cortex-unit-chart ("destroy
+# this with this"), and the official guides https://www.beyondallreason.info/guide/important-knowledge-on-advanced-mechanics
+# and https://www.beyondallreason.info/guide/basics-of-air-warfare. A strength marked (inferred) in a comment follows
+# from a unit's stated role, not from a sentence of a source. No game or AI code was read for the land rows.
+#
+# Measured entries (marked "measured", 40 unit-against-unit entries of Armada's first tier): value-trade duels in a
+# headless BAR game on the version test-31908, both sides of equal metal (3,000; for the dearest unit, 11 of them), spawned 800
+# elmos apart on flat ground, both on attack-move, scored by the metal each side has left, health-weighted, from -1 (the
+# answer loses everything) to +1 (it wins untouched). The 15 land combat units of the Armada vehicle plant, bot lab and
+# hovercraft played every pair once; every pair whose measured level differed from this table's entry by two or more was
+# played 5 more times on fresh seeds. An entry was written where the difference held in all 6 rounds: the mean's level
+# is still two or more away from the table's, at both ends of its 95 % interval (round-to-round sd 0.10). The value is
+# the mean's level: 3 at a score of +0.6 or more, 2 at +0.3, 1 at +0.1, else 0. What it measures is a head-on fight at
+# equal metal. A raider's role entry against artillery and skirmishers also stands for raids on unguarded units, which
+# these duels do not measure; where a duel contradicts a role entry, the unit entry below says what a straight fight
+# gives and the role entry keeps answering every pair that was not measured. Seven further differences were measured
+# but closed in the repeats; they were not written.
+#
+# Water. The naval roles and their rows are judgements, not measured. What can hit what decides most of them, read from the game's
+# unit files (the weapons' onlyTargetCategory, waterweapon and weapon type; the categories of gamedata/alldefs_post.lua)
+# and the engine (rts/Sim/Weapons/Weapon.cpp and TorpedoLauncher.cpp TestTarget), and confirmed by the official guide
+# https://www.beyondallreason.info/guide/basics-on-sea-warfare:
+# - a weapon that is no water weapon, fired from above the water, cannot target a unit under water: no land, hover,
+#   ship or air weapon hits a submarine or a submerged amphibious unit ("They can only be seen with sonar and targeted
+#   by torpedoes, depth charges, or the Commander laser"); so every role but the torpedo ones answers the submarine
+#   roles with 0;
+# - torpedoes (TorpedoLauncher, onlyTargetCategory NOTHOVER) hit only units in the water and never hovercraft: ships,
+#   submarines, floating towers, amphibious units in the water; never a land unit on land, a hovercraft (also over the
+#   water: "Hovercraft hover above the sea surface, meaning they cannot be targeted by torpedoes and depth charges"), an
+#   aircraft or a building on land (the coastal launchers Anemone and Jellyfish are "immune to torpedoes"); so the
+#   torpedo roles (tower_torpedo, submarine, battle_sub, sub_hunter, air_torpedo) answer every land role with 0;
+# - depth charges (the destroyers' and cruisers' TorpedoLauncher, onlyTargetCategory CANBEUW UNDERWATER) hit only
+#   submarines, underwater buildings and amphibious units, not surface ships;
+# - submarines carry torpedoes only: they cannot hit land, hovercraft or aircraft;
+# - amphibious units walk under the water where it is deep; there only torpedoes, depth charges and the commander's
+#   laser reach them, and only the commanders and the Duck fire from under the water (the guide);
+# - bombs (AircraftBomb, NOTSUB) and the vertical rockets (SURFACE) do not hit submarines.
+# The land roles answer no ship (they cannot go to sea; a fight at the coast is left out): the hovercraft, which take
+# land roles (raider, assault, artillery, heavy_assault, aa), have unit rows against the naval roles. Every entry of the
+# naval rows is "(inferred)" unless its comment quotes a page.
+
+# The entries were made on test-31908 and checked against test-32235 and test-32368: no unit they name was renamed or removed (the
+# removed techsplit units are not named here); the measured ones were measured on test-31908.
+[table]
+bar = "test-32368-452d1d6"
+engine = "2026.09.03"
+max = 3
+
+[roles]
+scout = "fast, nearly unarmed: sees, raids lone builders, fights nothing"
+raider = "fast and light: hunts builders, artillery and skirmishers, loses a stand-up fight"
+assault = "medium front-liner (light and medium tanks, plasma bots): pushes light defences, beats light units"
+riot = "short-range area or anti-swarm weapon: shreds packs of light units, outranged by skirmishers and artillery"
+skirmisher = "outranges light towers and riot units (rocket bots, missile trucks, mortar and spider bots)"
+anti_heavy = "slow, heavy single shots: kills tanks and heavy units, wastes its shots on fast light ones"
+artillery = "long range, indirect: breaks towers and slow groups, helpless when caught close or flanked"
+heavy_assault = "second-tier heavy and main battle tanks and armoured bots: beat most first-tier units"
+aa = "mobile anti-air: answers aircraft, little or nothing against the ground"
+bomb = "crawling bomb: blows up in grouped units"
+support = "no damage of its own (EMP spiders and similar): the table answers nothing with it"
+air_scout = "scout plane"
+fighter = "fighter: hunts aircraft only"
+bomber = "bomber: structures, slow targets, groups"
+gunship = "gunship: hovers and strafes ground units that cannot shoot up"
+tower_light = "light tower (light lasers, beam lasers, pop-up flame and lightning turrets): stops raiders"
+tower_heavy = "heavy tower (heavy lasers, gauss, tachyon): stops skirmishers and tanks, outranged by artillery"
+tower_artillery = "artillery battery: shells from far, weak against what reaches it"
+tower_aa = "anti-air tower"
+# Water. Hovercraft and amphibious units take the land roles above; ships, submarines, naval towers and
+# torpedo aircraft take these.
+ship_patrol = "patrol boat: light anti-air and sonar, harasses builders, hopeless against combat ships and submarines"
+ship_raider = "fast light gunboat or raider ship: overruns destroyers and missile ships, loses to cruisers, cannot hit submarines"
+ship_frigate = "assault frigate: answers destroyers, no weapon against submarines"
+ship_destroyer = "destroyer: outranges light ships and torpedo launchers, depth charges against submarines, overrun by light ships"
+ship_cruiser = "cruiser: beats the first tier and hovercraft, torpedoes against submarines, defenceless against aircraft"
+ship_artillery = "missile ship: vertical rockets far inland against buildings, weak against what reaches it"
+ship_heavy = "battleship or flagship: heavy guns against ships and the coast, no weapon against submarines"
+ship_aa = "anti-air ship: answers aircraft, nothing against ships or the ground"
+submarine = "submarine: torpedoes against ships, submarines and floating buildings; hit only by torpedoes and depth charges"
+battle_sub = "long-range battle submarine: kills ships in a few torpedoes, loses to submarine hunters and advanced torpedo launchers"
+sub_hunter = "fast assault submarine that hunts submarines, battle submarines most of all"
+tower_torpedo = "torpedo or depth-charge launcher: hits ships and submarines, never land units, hovercraft or aircraft"
+tower_naval = "floating gun tower: light and heavy lasers, plasma and gauss on the water; hit by torpedoes too"
+tower_naval_aa = "floating anti-air tower"
+air_torpedo = "torpedo aircraft: hits ships, submarines and amphibious units in the water, nothing on land or hovering"
+
+[fallback]
+air = "gunship"
+defence = "tower_light"
+combat = "assault"
+
+[units]
+# Armada, bot lab and advanced bot lab.
+armflea = "scout"          # Tick
+armpw = "raider"           # Pawn
+armrock = "skirmisher"     # Rocketeer
+armham = "assault"         # Mace, light plasma bot
+armwar = "riot"            # Centurion, anti-swarm bot
+armjeth = "aa"             # Crossbow
+armfast = "raider"         # Sprinter
+armzeus = "riot"           # Welder, lightning assault bot
+armmav = "skirmisher"      # Gunslinger
+armfido = "skirmisher"     # Hound, mortar/skirmish bot
+armsptk = "skirmisher"     # Recluse, rocket spider
+armsnipe = "anti_heavy"    # Sharpshooter
+armaak = "aa"              # Archangel
+armspid = "support"        # Webber, EMP spider
+armvader = "bomb"          # Tumbleweed
+# Armada, vehicle plant and advanced vehicle plant.
+armfav = "scout"           # Rover
+armflash = "raider"        # Blitz
+armstump = "assault"       # Stout
+armjanus = "anti_heavy"    # Janus
+armart = "artillery"       # Shellshocker
+armsam = "skirmisher"      # Whistler, missile truck with light AA
+armpincer = "assault"      # Pincer, amphibious light tank
+armanac = "assault"        # Crocodile, hover tank
+armbull = "heavy_assault"  # Bull
+armlatnk = "raider"        # Jaguar, lightning raider tank with light AA
+armmanni = "anti_heavy"    # Starlight
+armmart = "artillery"      # Mauser
+armmerl = "artillery"      # Ambassador, vertical rockets
+armyork = "aa"             # Shredder, flak
+armgremlin = "scout"       # Gremlin, cloaked: "useless as a direct combat unit"
+armcroc = "heavy_assault"  # Turtle, amphibious heavy tank
+# Armada hovercraft (first tier). The Seeker is the site's "Fast Attack Hovercraft" (a short beam laser, cheap and
+# fast, "Great for evading a defensive line", "Watch out for light laser turrets!"), a raider; the Possum is the
+# "Hovercraft Rocket Launcher" (vertical rockets at 710 that prefer buildings, "Good for taking out defensive structures",
+# "Keep them at a distance"), artillery. Where the role contradicts a measured duel by two levels the unit rows below
+# write the duel's value (6 rounds each).
+armsh = "raider"           # Seeker, fast attack hovercraft with a beam laser
+armmh = "artillery"        # Possum, hovercraft rocket launcher
+armah = "aa"               # Sweeper, anti-air hovercraft
+armamph = "raider"         # Platypus, very fast amphibious bot with a laser and anti-air; swims like a hovercraft
+# Cortex hovercraft and amphibious units (the Garpike, Salamander are above).
+corsh = "raider"           # Goon, fast attack hovercraft
+corsnap = "assault"        # Cayman, hovertank (the Crocodile's cannon)
+cormh = "artillery"        # Mangonel, hovercraft rocket launcher
+corah = "aa"               # Birdeater, anti-air hovercraft
+corhal = "heavy_assault"   # Halberd, assault hovertank: "laying waste to lighter units and seriously threatening T2"
+coramph = "assault"        # Duck, amphibious bot with a laser and a torpedo launcher (fires under the water)
+corseal = "assault"        # Alligator, amphibious tank
+corparrow = "heavy_assault" # Poison Arrow, heavy amphibious tank
+# Armada ships (shipyard, advanced shipyard). Builders, jammers and resurrection subs are unarmed: no role.
+armpt = "ship_patrol"      # Skater, patrol boat, light anti-air, sonar
+armdecade = "ship_raider"  # Dolphin, fast assault corvette
+armlship = "ship_raider"   # Maelstrom, fast raider ship with light anti-air
+armpship = "ship_frigate"  # Ellysaw, assault frigate
+armroy = "ship_destroyer"  # Corsair, destroyer
+armcrus = "ship_cruiser"   # Paladin, cruiser
+armmship = "ship_artillery" # Longbow, missile cruiser
+armbats = "ship_heavy"     # Dreadnought, battleship
+armepoch = "ship_heavy"    # Epoch, flagship
+armaas = "ship_aa"         # Dragonslayer, anti-air ship
+armsub = "submarine"       # Eel
+armserp = "battle_sub"     # Serpent, long-range battle submarine
+armsubk = "sub_hunter"     # Barracuda, fast assault submarine
+armantiship = "support"    # Haven, mobile anti-nuke (its one weapon intercepts missiles)
+armcarry = "support"       # Haven (carrier variant)
+# Cortex ships.
+corpt = "ship_patrol"      # Herring, missile corvette, light anti-air, sonar
+coresupp = "ship_raider"   # Supporter, light gun boat
+corfship = "ship_raider"   # Brimstone, anti-swarm ship with light anti-air
+corpship = "ship_frigate"  # Riptide, assault frigate
+corroy = "ship_destroyer"  # Oppressor, destroyer
+corcrus = "ship_cruiser"   # Buccaneer, cruiser
+cormship = "ship_artillery" # Messenger, cruise missile ship
+corbats = "ship_heavy"     # Despot, battleship
+corblackhy = "ship_heavy"  # Black Hydra, flagship
+corarch = "ship_aa"        # Arrow Storm, anti-air ship
+corsub = "submarine"       # Orca
+corssub = "battle_sub"     # Kraken, long-range battle submarine
+corshark = "sub_hunter"    # Predator, fast assault submarine
+corantiship = "support"    # Oasis, mobile anti-nuke
+corcarry = "support"       # Oasis (carrier variant)
+# Naval towers of both factions.
+armtl = "tower_torpedo"    # Harpoon, offshore torpedo launcher
+armatl = "tower_torpedo"   # Moray, advanced torpedo launcher (tracking)
+armdl = "tower_torpedo"    # Anemone, coastal depth-charge launcher (on land)
+cortl = "tower_torpedo"    # Urchin
+coratl = "tower_torpedo"   # Lamprey
+cordl = "tower_torpedo"    # Jellyfish
+armgplat = "tower_naval"   # Gun Platform, light plasma
+armfhlt = "tower_naval"    # Manta, floating heavy laser
+armnavaldefturret = "tower_naval" # Cauteriser, gauss
+armkraken = "tower_naval"  # Gorgon, rapid plasma (second tier)
+armanavaldefturret = "tower_naval" # Liquifier, tachyon and gauss (second tier)
+corgplat = "tower_naval"   # Gun Platform
+corfhlt = "tower_naval"    # Coral, floating heavy laser
+cornavaldefturret = "tower_naval" # Cyclops, heavy plasma
+corfdoom = "tower_naval"   # Devastator (second tier)
+coranavaldefturret = "tower_naval" # Orthrus (second tier)
+armfrt = "tower_naval_aa"  # Naval Nettle
+armfrock = "tower_naval_aa" # Scumbag
+armfflak = "tower_naval_aa" # Naval Arbalest, flak
+corfrt = "tower_naval_aa"  # Slingshot
+corfrock = "tower_naval_aa" # Janitor
+corenaa = "tower_naval_aa" # Naval Birdshot, flak
+# Seaplanes (seaplane platforms) and the torpedo bombers of the advanced aircraft plants.
+armsfig = "fighter"        # Cyclone
+armsb = "bomber"           # Tsunami, seaplane bomber
+armsaber = "gunship"       # Sabre
+armsehak = "air_scout"     # Horizon
+armseap = "air_torpedo"    # Puffin, torpedo gunship
+armlance = "air_torpedo"   # Cormorant, torpedo bomber
+corsfig = "fighter"        # Bat
+corsb = "bomber"           # Dam Buster
+corcut = "gunship"         # Cutlass
+corhunt = "air_scout"      # Watcher
+corseap = "air_torpedo"    # Monsoon, torpedo gunship
+cortitan = "air_torpedo"   # Angler, torpedo bomber
+# Armada towers.
+armllt = "tower_light"     # Sentry
+armbeamer = "tower_light"  # Beamer
+armclaw = "tower_light"    # Dragon's Claw, pop-up lightning
+armhlt = "tower_heavy"     # Overwatch
+armpb = "tower_heavy"      # Pit Bull, gauss
+armanni = "tower_heavy"    # Pulsar, tachyon
+armguard = "tower_artillery" # Gauntlet, plasma battery
+armamb = "tower_artillery" # Rattlesnake, pop-up artillery
+armrl = "tower_aa"         # Nettle
+armferret = "tower_aa"     # Ferret
+armcir = "tower_aa"        # Chainsaw
+armflak = "tower_aa"       # Arbalest, flak
+# Armada aircraft.
+armpeep = "air_scout"      # Blink
+armfig = "fighter"         # Falcon
+armhawk = "fighter"        # Highwind
+armthund = "bomber"        # Stormbringer
+armpnix = "bomber"         # Blizzard
+armkam = "gunship"         # Banshee, light gunship
+armbrawl = "gunship"       # Roughneck
+armblade = "gunship"       # Hornet
+# Cortex, bot lab and advanced bot lab.
+corak = "raider"           # Grunt
+corstorm = "skirmisher"    # Aggravator
+corthud = "assault"        # Thug, light plasma bot
+corcrash = "aa"            # Trasher
+corpyro = "raider"         # Fiend, flamethrower raider
+corcan = "heavy_assault"   # Sumo, armoured laser bot
+corsumo = "heavy_assault"  # Mammoth
+cormort = "artillery"      # Sheldon, mortar bot
+corhrk = "artillery"       # Arbiter, vertical rockets
+coraak = "aa"              # Manticore
+corroach = "bomb"          # Bedbug
+corsktl = "bomb"           # Skuttle
+cortermite = "riot"        # Termite, heat-ray spider against light units
+# Cortex, vehicle plant and advanced vehicle plant.
+corfav = "scout"           # Rascal
+corgator = "raider"        # Incisor, light tank
+corraid = "assault"        # Brute
+corlevlr = "riot"          # Pounder
+corwolv = "artillery"      # Wolverine
+cormist = "skirmisher"     # Lasher, missile truck with light AA
+corgarp = "assault"        # Garpike, amphibious light tank
+correap = "heavy_assault"  # Tiger
+corgol = "heavy_assault"   # Tzar
+corsala = "raider"         # Salamander, amphibious beam raider
+corban = "anti_heavy"      # Banisher, heavy missile tank with AA
+cormart = "artillery"      # Quaker
+cortrem = "artillery"      # Tremor
+corvroc = "artillery"      # Negotiator, vertical rockets
+corsent = "aa"             # Fury, flak
+# Cortex towers.
+corllt = "tower_light"     # Guard
+corhllt = "tower_light"    # Twin Guard
+cormaw = "tower_light"     # Dragon's Maw, pop-up flamethrower
+corhlt = "tower_heavy"     # Warden
+corvipe = "tower_heavy"    # Scorpion
+cordoom = "tower_heavy"    # Bulwark
+corpun = "tower_artillery" # Agitator
+cortoast = "tower_artillery" # Persecutor, pop-up artillery
+corrl = "tower_aa"         # Thistle
+cormadsam = "tower_aa"     # SAM
+corerad = "tower_aa"       # Eradicator
+corflak = "tower_aa"       # Birdshot, flak
+# Cortex aircraft.
+corfink = "air_scout"      # Finch
+corveng = "fighter"        # Valiant
+corvamp = "fighter"        # Nighthawk
+corshad = "bomber"         # Whirlwind
+corhurc = "bomber"         # Hailstorm
+corbw = "gunship"          # Shuriken, EMP drone (its own row below)
+corape = "gunship"         # Wasp
+# Legion (the units in its commander's build lists, BAR test-32235-f9206a9 with experimentallegionfaction = 1).
+# The roles come from the unit definitions (weapons, range, speed, health, cost) by rules read off the Armada and Cortex
+# units above: they give 171 of those 174 their role. No entry is measured, and no [vs] row names a Legion unit: the
+# role rows answer them.
+# Legion/Air
+legcib = "bomber"          # Blindfold, Drops a Juno Bomb to Remove Mines, Scouts, Radars, and Jammers (by hand: drops a Juno bomb; its weapon is a missile)
+legfig = "fighter"         # Noctua, Fighter / Scout Drone
+legkam = "bomber"          # Martyr, Self-destructs to deal explosive damage to target area
+legmos = "gunship"         # Mosquito, Light Gunship with Stockpiling Rockets
+# Legion/Air/T2 Air
+legafigdef = "fighter"     # Ajax, Defensive Air-Superiority Fighter
+legatorpbomber = "air_torpedo" # Aesacus, Torpedo Bomber
+legfort = "gunship"        # Tyrannus, Flying Kinetic Multi-Weapon Fortress
+legmineb = "bomber"        # Harbinger, Linear Minelayer Bomber
+legphoenix = "bomber"      # Phoenix, Heavy Assault Heatray Bomber
+legstronghold = "gunship"  # Stronghold, Hybrid Heavy Transport Gunship
+legvenator = "fighter"     # Venator, Rapid-Response Flak Interceptor Fighter
+# Legion/Bots
+legaabot = "aa"            # Toxotai, Amphibious Anti-Air Bot
+legbal = "skirmisher"      # Ballista, Medium Rocket Bot
+legcen = "raider"          # Phobos, Fast Assault Bot
+leggob = "raider"          # Goblin, Light Skirmish Bot
+legkark = "assault"        # Karkinos, Medium Dual-Weapon Infantry Bot
+leglob = "assault"         # Satyr, Light Plasma Bot
+# Legion/Bots/T2 Bots
+legadvaabot = "aa"         # Aquilon, Heavy Amphibious Anti-Air Bot
+legamph = "assault"        # Telchine, Advanced Amphibious Assault Bot/Coast Guard
+legbart = "skirmisher"     # Belcher, Napalm / Skirmish Bot
+leghrk = "artillery"       # Thanatos, Salvo Rocket Bot
+leginc = "heavy_assault"   # Incinerator, (barely) Mobile Heavy Heat Ray
+leginfestor = "riot"       # Infestor, Infesting All-Terrain Spider Assault Bot
+legshot = "riot"           # Phalanx, Shielded Riot Defence Bot
+legsnapper = "bomb"        # Snapper, Amphibious Screwdrive Bomb
+legsrail = "anti_heavy"    # Arquebus, All-Terrain Heavy Railgun
+legstr = "raider"          # Hoplite, Fast Raider Bot
+# Legion/Defenses
+legacluster = "tower_artillery" # Eviscerator, Pop-up Cluster Plasma Artillery
+legapopupdef = "tower_heavy" # Chimera, Pop-Up Multi-Weapon Defence Turret
+legbastion = "tower_heavy" # Bastion, Energy Weapon Defence
+legcluster = "tower_artillery" # Amputator, Area Control Cluster Artillery
+legdtr = "tower_light"     # Dragon's Jaw, Pop-up Riot Cannon Turret
+legflak = "tower_aa"       # Pluto, Anti-Air Minigun
+leghive = "tower_light"    # Hive, Carries 6 Drones (costs 15m 500E each) (by hand: its drones shoot, near it; the weapon's range is theirs)
+leglht = "tower_light"     # Pharos, Light Heat Ray Tower
+leglraa = "tower_aa"       # Xyston, Long-Range Anti-Air Rail Accelerator
+leglupara = "tower_aa"     # Lupara, Bomb-Resistant Medium-Range Anti-Air Flak Battery
+legmg = "tower_heavy"      # Cacophony, Heavy Land/Air Gatling Gun Turret
+legrhapsis = "tower_aa"    # Rhapsis, Salvo Anti-Air Missile Battery
+legrl = "tower_aa"         # Bramble, Light Anti-Air Tower
+# Legion/Hovercraft
+legah = "aa"               # Alpheus, Anti-Air Hovercraft
+legcar = "heavy_assault"   # Cardea, Shotgun Hovertank
+legmh = "artillery"        # Salacia, Hovercraft Rocket Launcher
+legner = "assault"         # Nereus, Hovertank
+legsh = "raider"           # Glaucus, Fast Attack Hovercraft
+# Legion/SeaDefenses
+legctl = "tower_torpedo"   # Euryale, Coastal Torpedo Launcher
+legfhive = "tower_naval"   # Naval Hive, Carries 6 Drones (costs 15m 500E each)
+legfmg = "tower_naval"     # Gelasma, Heavy Land/Air Floating Gatling Gun Turret
+legfrl = "tower_naval_aa"  # Polybolos, Floating Anti-Air Turret
+legtl = "tower_torpedo"    # Stheno, Offshore Torpedo Launcher
+# Legion/SeaDefenses/T2
+leganavalaaturret = "tower_naval_aa" # Fulmen, Advanced Anti-Air Floating Gatling Turret
+leganavaldefturret = "tower_naval" # Ionia, Hybrid Anti-Ship Machine Gun/Shotgun Turret
+leganavaltorpturret = "tower_torpedo" # Delphinus, Advanced Offshore Torpedo Launcher
+# Legion/SeaPlanes
+legspbomber = "bomber"     # Pyrphoros, Seaplane Bomber
+legspcarrier = "gunship"   # Hecatoncheir, Airborne Drone Carrier
+legspfighter = "fighter"   # Astrapios, Seaplane Fighter
+legspradarsonarplane = "air_scout" # Okeanos, Radar/Sonar Seaplane
+legspsurfacegunship = "gunship" # Enyo, Riot Cannon Seaplane Gunship
+legsptorpgunship = "air_torpedo" # Ladon, Torpedo Seaplane Gunship
+# Legion/Ships
+legnavyaaship = "ship_aa"  # Iapetus, Anti-Air & Radar Support Ship
+legnavyartyship = "ship_artillery" # Octeres, Long-Range Cluster Artillery Vessel
+legnavydestro = "ship_destroyer" # Syracusia, Hybrid Heatray-Drone Carrier Destroyer
+legnavyfrigate = "ship_frigate" # Argonaut, Torpedo Launcher Frigate
+legnavyscout = "ship_raider" # Hippocampus, Light Assault Corvette
+legnavysub = "submarine"   # Ketea, Combat Submarine
+# Legion/Ships/T2
+leganavyaaship = "ship_aa" # Notus, Advanced Anti-Air Gatling Flak Ship
+leganavyantinukecarrier = "support" # Hecate, Anti-nuke Drone Carrier Support Ship
+leganavyantiswarm = "ship_raider" # Leocampus, Anti-Swarm Ship
+leganavyartyship = "ship_heavy" # Corinth, Long Range Cluster Plasma Bombardment Vessel
+leganavybattleship = "ship_heavy" # Scylla, Hybrid Cross-Terrain Battleship
+leganavybattlesub = "sub_hunter" # Architeuthis, Fast Assault Submarine
+leganavycruiser = "ship_cruiser" # Thalassa, Gatling Gun Cruiser
+leganavyflagship = "ship_heavy" # Neptune, Naval Combat Flagship
+leganavyheavysub = "battle_sub" # Sphyrna, Long-Range Battle Submarine
+leganavymissileship = "ship_artillery" # Ultor, Missile Cruiser
+# Legion/Vehicles
+legamphtank = "assault"    # Cetus, Light Amphibious Tank
+legbar = "artillery"       # Barrage, Napalm Artillery (by hand: its own text: Napalm Artillery; the range alone reads as a skirmisher's)
+leggat = "assault"         # Decurion, Armored Assault Tank
+leghades = "raider"        # Alaris, Fast Assault Tank
+leghelios = "raider"       # Helios, Skirmisher Tank
+legrail = "skirmisher"     # Lance, Long-range Skirmisher / Anti-Air
+legscout = "scout"         # Wheelie, Light Scout Vehicle
+# Legion/Vehicles/T2 Vehicles
+legaheattank = "heavy_assault" # Prometheus, Heavy Assault Heatray Tank
+legamcluster = "artillery" # Cleaver, Mobile Cluster Artillery Vehicle
+legaskirmtank = "skirmisher" # Gladiator, Medium Burst-Fire Skirmisher Tank
+legavroc = "artillery"     # Boreas, Stealthy Mobile Rocket Launcher
+legfloat = "heavy_assault" # Triton, Heavy Convertible Tank/Boat
+leginf = "artillery"       # Inferno, Long-Range Burst-Fire Napalm Artillery Vehicle
+legmed = "artillery"       # Medusa, Heavy Long-Range Salvo Rocket Tank
+legmrv = "raider"          # Quickshot, Fast Burst-Fire Raiding Vehicle
+legvcarry = "artillery"    # Mantis, Mobile Drone Carrier Truck (Drones cost 15m 500E each)
+legvflak = "aa"            # Charon, Anti-Air Minigun Truck
+
+# Role against role ----------------------------------------------------------------------------------------------------
+
+[vs.raider]
+scout = 3            # chart: Tick -> Grunt, Incisor
+raider = 2           # even, cost for cost
+artillery = 3        # Pawn, Grunt and Sprinter pages: artillery is their prey; Sheldon "very weak against" Pawns
+skirmisher = 3       # chart: Aggravator, Lasher -> Pawn, Blitz
+anti_heavy = 3       # Rascal page: counters Sharpshooters and Starlights; Janus page: long reload
+aa = 3               # (inferred) anti-air has little or no ground weapon
+assault = 1          # chart: Thug -> Pawn, Blitz; but Grunt and Blitz pages: weak against light and heavier tanks
+riot = 0             # Pawn page: "especially vulnerable to riot tanks"; Blitz page: to Pounders
+heavy_assault = 0    # Sprinter page: "in a stand-up fight, Sprinters lose badly"
+tower_light = 0      # Pawn page: weak against heavier defences; Incisor page: against towers
+tower_heavy = 0
+tower_artillery = 1  # (inferred) a battery's slow shells against fast units, and nothing guards it close
+tower_aa = 3         # (inferred) an anti-air tower cannot shoot the ground
+bomb = 2             # (inferred) outruns and shoots a crawling bomb before it arrives
+tower_torpedo = 3    # site: hovercraft are "good for clearing out defensive torpedo launchers", which cannot hit them
+tower_naval_aa = 3   # (inferred) as tower_aa, for the hovercraft of the role
+tower_naval = 0      # Seeker and Goon pages: "Watch out for light laser turrets!"
+
+[vs.assault]
+scout = 2
+raider = 3           # Blitz page: "melt in the face of heavy combat"; Grunt page: weak against light tanks
+riot = 2             # Pounder page: medium tanks "outrange and outclass" it; chart: Pounder -> Stout
+skirmisher = 2       # chart: Aggravator, Thug, Lasher -> Stout
+assault = 1
+artillery = 2        # artillery pages: helpless in close combat
+anti_heavy = 0       # Janus page: made for medium tanks
+heavy_assault = 0
+aa = 3
+bomb = 0             # Tumbleweed page: made for grouped tanks
+tower_light = 2      # Stout and Brute pages: lighter defences; chart: Guard -> Mace, Stout
+tower_heavy = 1      # chart: Warden -> Shellshocker, Stout
+tower_artillery = 1
+tower_aa = 3
+tower_torpedo = 3    # (inferred) the hovertanks of the role; a torpedo launcher cannot hit them
+tower_naval_aa = 3
+tower_naval = 0      # Manta and Coral pages: the floating heavy laser "excels vs. ... hovertanks"
+
+[vs.riot]
+scout = 3
+raider = 3           # chart: Rascal, Incisor, Grunt -> Centurion; Pawn, Blitz -> Pounder
+bomb = 2             # (inferred) area damage against a crawling swarm
+assault = 1          # Centurion page: outmanoeuvred by plasma bots and medium tanks
+riot = 1
+anti_heavy = 1
+skirmisher = 0       # Centurion and Pounder pages: rocket bots and skirmishers
+artillery = 0        # Pounder page: artillery
+heavy_assault = 0
+aa = 3
+tower_light = 1
+tower_heavy = 0
+tower_artillery = 0
+tower_aa = 3
+tower_torpedo = 2    # (inferred) only the coastal launchers on land and those within reach of the shore
+tower_naval_aa = 1
+
+[vs.skirmisher]
+tower_light = 3      # Rocketeer and Aggravator pages: outrange the Sentry and the Guard; chart: Guard -> Rocketeer, Whistler
+riot = 3             # Centurion and Pounder pages; chart: Centurion, Janus -> Aggravator
+anti_heavy = 2       # chart: Janus -> Aggravator
+assault = 1
+heavy_assault = 1
+artillery = 1
+skirmisher = 1
+scout = 1
+raider = 0           # chart: Aggravator, Lasher -> Pawn, Blitz; Lasher page: weak against Blitz
+tower_heavy = 0      # Overwatch and Warden pages: they "especially counter" rocket bots and missile trucks
+tower_artillery = 1
+aa = 3
+bomb = 1
+tower_aa = 3
+tower_torpedo = 2    # (inferred) only the coastal launchers and those within reach of the shore
+tower_naval_aa = 2
+
+[vs.anti_heavy]
+assault = 3          # Janus page: high-health units, medium tanks; chart: Pounder, Brute -> Janus
+heavy_assault = 3    # Starlight page: tank destroyer; Bull page: pair it with Starlights against tanks
+riot = 2             # chart: Pounder -> Janus
+tower_light = 1
+tower_heavy = 1
+skirmisher = 1
+artillery = 1
+anti_heavy = 1
+raider = 0           # Janus page: long reload, baited; Rascal page: counters Starlights and snipers
+scout = 0
+bomb = 0
+tower_artillery = 0
+aa = 3
+tower_aa = 3
+tower_torpedo = 2    # (inferred) only the coastal launchers and those within reach of the shore
+tower_naval_aa = 1
+
+[vs.artillery]
+tower_light = 3      # Shellshocker page: outranges every first-tier tower but the Agitator
+tower_heavy = 3      # chart: Warden -> Shellshocker; Wolverine page: heavy laser towers
+armanni = 1          # (inferred) the Pulsar's range (1400) beyond first- and most second-tier guns
+cordoom = 1          # Bulwark page: outranges the Mauser
+tower_artillery = 0  # Wolverine page: the Gauntlet outranges it; Persecutor and Rattlesnake pages: anti-artillery
+riot = 2             # Pounder page: artillery
+anti_heavy = 1
+assault = 1
+heavy_assault = 1
+skirmisher = 1
+artillery = 1
+raider = 0           # artillery pages: helpless in close combat and when flanked
+scout = 0
+bomb = 1
+aa = 3
+tower_aa = 3
+tower_naval = 3      # Possum and Mangonel pages: "Good for taking out defensive structures"; 700-710 outrange the floating heavy laser's 630
+tower_torpedo = 3    # (inferred) outranges it, and it cannot hit what stands on land or hovers
+tower_naval_aa = 3
+
+[vs.heavy_assault]
+scout = 3
+raider = 3
+assault = 3          # Tzar page: first-tier units; Turtle page: most of the first tier
+riot = 2
+skirmisher = 2       # Turtle page: rocket and plasma bots
+artillery = 2
+anti_heavy = 1       # Bull and Banisher pages: tank destroyers are made for them
+heavy_assault = 1
+bomb = 0
+tower_light = 3      # Tzar page: defences; Tiger page: breaking fortifications
+tower_heavy = 2
+tower_artillery = 1
+aa = 3
+tower_aa = 3
+tower_torpedo = 3    # (inferred) the Halberd; a torpedo launcher cannot hit what stands on land or hovers
+tower_naval_aa = 3
+tower_naval = 1      # Halberd page: "soften up defenses"
+
+[vs.bomb]
+heavy_assault = 1    # Tumbleweed page: grouped units such as tanks
+assault = 1
+
+[vs.aa]
+air_scout = 3
+fighter = 2
+bomber = 3
+gunship = 3          # air guide: flak is "especially good vs. gunships"
+air_torpedo = 3      # (inferred) a torpedo aircraft flies low and has no anti-air
+
+[vs.fighter]
+air_scout = 3
+fighter = 1
+bomber = 3           # air guide: fighter walls against bomber raids
+gunship = 3          # Banshee page: fighters
+air_torpedo = 3      # (inferred) as against bombers
+
+[vs.bomber]
+tower_light = 2
+tower_heavy = 3      # Stormbringer and Blizzard pages: structures
+tower_artillery = 3
+artillery = 3        # Stormbringer page: slow targets, groups
+anti_heavy = 2
+heavy_assault = 2
+assault = 2
+riot = 2
+skirmisher = 2
+bomb = 1
+raider = 1
+# Water: Tsunami and Dam Buster pages: "designed to hit slow-moving ships and static naval structures"; bombs do not hit
+# submarines (NOTSUB).
+ship_frigate = 3     # Ellysaw and Riptide pages: "vulnerability to air units"
+ship_destroyer = 3
+ship_cruiser = 3     # Paladin and Buccaneer pages: "completely defenseless vs. air units!"
+ship_artillery = 3
+ship_heavy = 3       # guide: battleships "lack protection against subs or air units"
+ship_raider = 1      # (inferred) fast, and the second-tier raiders carry light anti-air
+ship_patrol = 1      # (inferred) light anti-air
+tower_naval = 3
+tower_torpedo = 3
+
+[vs.gunship]
+scout = 3
+raider = 2           # air guide: gunships catch leaking raiders
+artillery = 3        # Roughneck page: skirmishers, artillery
+skirmisher = 3
+anti_heavy = 3       # Janus page: cannot hit air
+riot = 2
+assault = 2
+heavy_assault = 1    # Roughneck page: tough units
+bomb = 2
+tower_light = 2
+tower_heavy = 1
+tower_artillery = 2
+# Water: gunship weapons do not reach under the water (no submarine entry).
+ship_frigate = 3     # Ellysaw and Riptide pages: "vulnerability to air units"
+ship_destroyer = 3
+ship_cruiser = 3     # Paladin and Buccaneer pages: "completely defenseless vs. air units!"
+ship_heavy = 3       # guide: battleships "lack protection against subs or air units"
+ship_artillery = 2   # (inferred) a light anti-air missile
+ship_raider = 1      # (inferred) the second-tier raiders' light anti-air: "fending off drones and seaplanes"
+ship_patrol = 0      # Skater and Herring pages: they protect fleets "from EMP drones and gunships"
+tower_naval = 2
+tower_torpedo = 3    # torpedo launchers cannot hit aircraft (their pages)
+
+[vs.tower_light]
+scout = 3
+raider = 3           # chart: Rascal, Incisor, Grunt -> Sentry, Beamer; Pawn, Blitz -> Twin Guard
+bomb = 2
+assault = 1
+riot = 1
+anti_heavy = 1
+skirmisher = 0       # Rocketeer and Aggravator pages: outrange light towers
+artillery = 0
+heavy_assault = 0
+ship_patrol = 2      # (inferred) a land tower answers ships only on the coast
+ship_raider = 2
+
+[vs.tower_heavy]
+scout = 3
+raider = 3
+skirmisher = 3       # Overwatch and Warden pages; chart: Rocketeer, Whistler -> Warden; Aggravator, Lasher -> Overwatch
+assault = 2
+riot = 2
+heavy_assault = 2
+anti_heavy = 2
+bomb = 2
+artillery = 0        # Overwatch and Warden pages: outranged by artillery
+ship_patrol = 3      # (inferred) a land tower answers ships only on the coast; as the floating heavy laser does
+ship_raider = 2
+ship_frigate = 2
+
+[vs.tower_artillery]
+assault = 2
+riot = 2
+heavy_assault = 2
+skirmisher = 2
+artillery = 2
+anti_heavy = 2
+bomb = 1
+raider = 0
+scout = 0
+ship_frigate = 1     # (inferred) a coastal battery against ships that come within its range
+ship_destroyer = 1
+ship_cruiser = 1
+ship_heavy = 1
+
+[vs.tower_aa]
+air_scout = 3
+fighter = 2
+bomber = 3
+gunship = 3
+air_torpedo = 3
+
+# Water rows: the naval roles against every role (see the header, "Water"). The land roles' columns are
+# the hovercraft and amphibious units at sea, and land units on the coast. Absent entries are 0: no torpedo role
+# answers a land role, no role but the torpedo ones answers a submarine role. -----------------------------------------
+
+[vs.ship_patrol]       # Skater, Herring
+scout = 2
+aa = 3               # (inferred) as for every armed role: anti-air units cannot shoot the surface
+tower_torpedo = 1    # Herring page: "They outrange torpedo launchers" (its unit row); the Skater's laser does not
+tower_aa = 3
+tower_naval_aa = 3
+ship_artillery = 1
+ship_aa = 3          # (inferred) an anti-air ship has no surface weapon
+air_scout = 3
+gunship = 2          # Skater and Herring pages: "protection against EMP drones and gunships"
+air_torpedo = 2
+bomber = 1           # Skater page: its anti-air "won't stand a chance against more advanced aircraft"
+fighter = 1
+
+[vs.ship_raider]       # Dolphin, Supporter, Maelstrom, Brimstone
+scout = 3
+raider = 2
+assault = 1
+riot = 0
+skirmisher = 2
+anti_heavy = 2
+artillery = 3        # Possum and Mangonel pages: "Keep them at a distance"
+heavy_assault = 0    # Halberd page: "It can reliably kill Dolphins in 4 shots"
+aa = 3
+tower_light = 1
+tower_artillery = 1
+tower_aa = 3
+tower_torpedo = 0    # the launchers' 500 outrange the gunboats' 280-450
+tower_naval = 0      # Manta and Coral pages: "It excels vs. corvettes"
+tower_naval_aa = 3
+ship_patrol = 3      # Herring page: "hopeless vs. direct combat ships like Dolphins"
+ship_raider = 2
+ship_frigate = 1
+ship_destroyer = 3   # Corsair and Oppressor pages: "they can get easily overrun by lighter ships"
+ship_cruiser = 0     # Maelstrom and Brimstone pages: "They also struggle to defeat Cruisers"
+ship_artillery = 3   # Maelstrom and Brimstone pages: "hunt down high-value ships, such as cruise missile boats"
+ship_heavy = 1       # Dolphin page: "In higher numbers they can overpower heavier ships"
+ship_aa = 3
+# submarines: 0 (guide: "The Dolphin ... is defenseless vs. subs"; Maelstrom page: "their only defense vs. submarines
+# is to outrun them")
+
+[vs.ship_frigate]      # Ellysaw, Riptide
+scout = 3
+raider = 3
+assault = 2
+riot = 2
+skirmisher = 2
+anti_heavy = 1
+artillery = 2
+heavy_assault = 1
+aa = 3
+bomb = 1
+tower_light = 2
+tower_heavy = 1
+tower_artillery = 1
+tower_aa = 3
+tower_torpedo = 1    # 470-480 against the launcher's 500
+tower_naval = 0      # Manta and Coral pages: "It excels vs. corvettes, frigates and hovertanks"
+tower_naval_aa = 3
+ship_patrol = 3
+ship_raider = 2
+ship_frigate = 1
+ship_destroyer = 3   # Ellysaw and Riptide pages: "Their main use is defending against destroyers"; two for one
+ship_cruiser = 1
+ship_artillery = 2
+ship_heavy = 1
+ship_aa = 3
+# submarines: 0 (Ellysaw page: "they get easily destroyed by submarines, against which they have no weapon")
+
+[vs.ship_destroyer]    # Corsair, Oppressor
+scout = 2
+raider = 1
+assault = 2
+riot = 2
+skirmisher = 2
+anti_heavy = 1
+artillery = 2
+heavy_assault = 1
+aa = 3
+bomb = 1
+tower_light = 3
+tower_heavy = 2
+tower_artillery = 1
+tower_aa = 3
+tower_torpedo = 3    # Corsair and Oppressor pages: they "outrange all ships and torpedo launchers"
+tower_naval = 2      # guide: floating heavy lasers "are outranged by destroyers"
+tower_naval_aa = 3
+ship_patrol = 2
+ship_raider = 0      # "they can get easily overrun by lighter ships"
+ship_frigate = 0     # frigates are made against destroyers
+ship_destroyer = 1
+ship_cruiser = 1
+ship_artillery = 2
+ship_heavy = 0
+ship_aa = 3
+submarine = 3        # Corsair and Oppressor pages: "a good counter against submarines" (depth charges)
+battle_sub = 1       # guide: a battle sub kills "a destroyer in 3 shots", from 800 against the depth charge's 400
+sub_hunter = 1
+coramph = 2          # (inferred) depth charges hit amphibious units in the water
+
+[vs.ship_cruiser]      # Paladin, Buccaneer
+scout = 3
+raider = 3
+assault = 3          # Paladin page: "very good protection against hovercraft in particular"
+riot = 3
+skirmisher = 2
+anti_heavy = 2
+artillery = 3
+heavy_assault = 2
+aa = 3
+bomb = 1
+tower_light = 3
+tower_heavy = 2
+tower_artillery = 1
+tower_aa = 3
+tower_torpedo = 2
+tower_naval = 1
+tower_naval_aa = 3
+ship_patrol = 3      # Paladin page: "They can easily take out any T1 units"
+ship_raider = 3      # Maelstrom page: "They also struggle to defeat Cruisers"
+ship_frigate = 3
+ship_destroyer = 2
+ship_cruiser = 1
+ship_artillery = 2
+ship_heavy = 0
+ship_aa = 3
+submarine = 2        # torpedoes and depth charges: "Can target Ships and Submarines"
+battle_sub = 1       # guide: a battle sub kills "a cruiser in 4 shots"
+sub_hunter = 1
+coramph = 2
+
+[vs.ship_artillery]    # Longbow, Messenger: vertical rockets at 1550 that prefer buildings
+tower_light = 3      # Messenger page: "their range exceeds all land-based defence structures"
+tower_heavy = 3
+tower_artillery = 3
+tower_aa = 3
+tower_torpedo = 3
+tower_naval = 3
+tower_naval_aa = 3
+assault = 1
+riot = 1
+skirmisher = 1
+anti_heavy = 1
+artillery = 1
+heavy_assault = 1
+bomb = 1
+aa = 3
+ship_frigate = 1
+ship_destroyer = 1
+ship_cruiser = 1
+ship_artillery = 1
+ship_heavy = 1
+ship_aa = 3
+air_scout = 2        # (inferred) a light anti-air missile
+gunship = 1
+air_torpedo = 1
+
+[vs.ship_heavy]        # Dreadnought, Despot, Epoch, Black Hydra
+scout = 2
+raider = 2
+assault = 3
+riot = 3
+skirmisher = 3
+anti_heavy = 3
+artillery = 3
+heavy_assault = 3
+aa = 3
+bomb = 1
+tower_light = 3      # Dreadnought page: "excel at bombarding areas far inland from the coast"
+tower_heavy = 3
+tower_artillery = 2
+tower_aa = 3
+tower_torpedo = 3
+tower_naval = 3
+tower_naval_aa = 3
+ship_patrol = 3
+ship_raider = 2
+ship_frigate = 3
+ship_destroyer = 3   # Despot page: "masters of ship to ship warfare"
+ship_cruiser = 3
+ship_artillery = 3
+ship_heavy = 1
+ship_aa = 3
+# submarines: 0 (Despot page: "it cannot target the underwater vessel"; guide: flagships "have no anti-sub weapons")
+
+[vs.ship_aa]           # Dragonslayer, Arrow Storm
+air_scout = 3
+fighter = 2
+bomber = 3
+gunship = 3          # Dragonslayer page: "Even just one of these can neutralize an entire fleet of lighter aircraft"
+air_torpedo = 3
+
+[vs.submarine]         # Eel, Orca: torpedoes at 500 (no land, hovercraft or air)
+ship_patrol = 3      # Herring page: "hopeless vs. ... submarines"
+ship_raider = 3      # guide: "The Dolphin ... is defenseless vs. subs"
+ship_frigate = 3     # Ellysaw page: "easily destroyed by submarines, against which they have no weapon"
+ship_destroyer = 0   # Corsair page: "a good counter against submarines"
+ship_cruiser = 1
+ship_artillery = 3   # (inferred) no weapon against submarines
+ship_heavy = 3       # guide: battleships "lack protection against subs"
+ship_aa = 3
+submarine = 1
+battle_sub = 0       # guide: "A battle-sub can destroy a T1 sub in 1 shot"
+sub_hunter = 0
+tower_torpedo = 1    # guide: "The basic torpedo launcher will trade evenly with the Cortex sub"
+armdl = 0            # Anemone and Jellyfish stand on land: "immune to torpedoes"
+cordl = 0
+tower_naval = 3      # Manta and Coral pages: "useless vs. subs"
+tower_naval_aa = 3
+coramph = 1
+
+[vs.battle_sub]        # Serpent, Kraken: tracking torpedoes at 800-850
+ship_patrol = 2
+ship_raider = 2      # (inferred) fast boats close in, but cannot hit it
+ship_frigate = 3     # guide: "a frigate in 2 shots"
+ship_destroyer = 2   # guide: "a destroyer in 3 shots"
+ship_cruiser = 2     # guide: "a cruiser in 4 shots"
+ship_artillery = 3
+ship_heavy = 3       # Despot page: "Battle submarines are the natural enemy of the Despot"; Dreadnought page: they "can easily turn them into shreds"
+ship_aa = 3
+submarine = 3        # guide: "A battle-sub can destroy a T1 sub in 1 shot"
+battle_sub = 1
+sub_hunter = 0       # Serpent page: "easily destroyed by submarine killers"
+tower_torpedo = 2    # outranges the first-tier launchers (500)
+armatl = 0           # Serpent page: "they will fail in a clash with advanced torpedo launchers"
+coratl = 0
+armdl = 0
+cordl = 0
+tower_naval = 3      # Gorgon page: "It remains vulnerable to subs"
+tower_naval_aa = 3
+coramph = 2
+
+[vs.sub_hunter]        # Barracuda, Predator: torpedoes at 400
+ship_patrol = 2
+ship_raider = 2
+ship_frigate = 2
+ship_destroyer = 1
+ship_cruiser = 1
+ship_artillery = 3
+ship_heavy = 3
+ship_aa = 3
+submarine = 2
+battle_sub = 3       # Barracuda page: "used to hunt other submarines, especially T2 battle submarines"; Predator: "unmatched lethality against battle submarines"
+sub_hunter = 1
+tower_torpedo = 1
+armdl = 0
+cordl = 0
+tower_naval = 3
+tower_naval_aa = 3
+coramph = 2
+
+[vs.tower_torpedo]     # Harpoon, Urchin (500), Anemone, Jellyfish (600, on land), Moray, Lamprey (890-915, tracking)
+# "It cannot attack land and air units, including hovercraft" (Anemone page): no land role, no air role.
+ship_patrol = 1      # Herring page: "They outrange torpedo launchers"
+ship_raider = 3
+ship_frigate = 2
+ship_destroyer = 0   # Corsair page: they "outrange all ships and torpedo launchers"
+ship_cruiser = 1
+ship_artillery = 0
+ship_heavy = 0
+ship_aa = 3
+submarine = 1        # guide: "The basic torpedo launcher will trade evenly with the Cortex sub"
+battle_sub = 0
+sub_hunter = 1
+coramph = 2
+
+[vs.tower_naval]       # floating gun towers
+scout = 3
+raider = 3           # Seeker page: "Watch out for light laser turrets!"
+assault = 3          # Manta page: "It excels vs. corvettes, frigates and hovertanks"
+riot = 2
+skirmisher = 2
+anti_heavy = 2
+heavy_assault = 2
+bomb = 2
+artillery = 0        # Possum and Mangonel outrange it
+ship_patrol = 3
+ship_raider = 3
+ship_frigate = 3
+ship_destroyer = 0   # guide: floating heavy lasers "are outranged by destroyers"
+ship_cruiser = 1
+ship_artillery = 0
+ship_heavy = 0
+# submarines: 0 (Manta page: "useless vs. subs")
+
+[vs.tower_naval_aa]
+air_scout = 3
+fighter = 2
+bomber = 3
+gunship = 3
+air_torpedo = 3
+
+[vs.air_torpedo]       # Puffin, Monsoon, Cormorant, Angler
+ship_patrol = 1
+ship_raider = 2
+ship_frigate = 3
+ship_destroyer = 3
+ship_cruiser = 3     # Paladin page: "completely defenseless vs. air units!"
+ship_artillery = 3
+ship_heavy = 3
+submarine = 3        # Puffin page: "take out those pesky submarines without sacrificing your ships"
+battle_sub = 3
+sub_hunter = 3
+tower_torpedo = 2
+armdl = 0            # on land
+cordl = 0
+tower_naval = 2
+coramph = 3          # guide: "Seaplane torpedo gunships effectively deal with subs and amphibious targets"
+
+# Unit rows: where a unit differs from its role ---------------------------------------------------------------------
+
+[vs.armwar]            # Centurion
+assault = 2            # chart: Pounder, Thug, Brute -> Centurion
+armflash = 0           # measured: +0.08 against the Blitz (the role rows give 3)
+armrock = 2            # measured: +0.50 against the Rocketeer (the role rows give 0)
+armham = 0             # measured: -0.45 against the Mace (the role rows give 2)
+armsam = 2             # measured: +0.39 against the Whistler (the role rows give 0)
+armpincer = 0          # measured: -0.43 against the Pincer (the role rows give 2)
+armstump = 0           # measured: -0.37 against the Stout (the role rows give 2)
+
+[vs.armzeus]           # Welder
+assault = 2            # 3500 health for 350 metal; lightning chains through groups
+heavy_assault = 1
+
+[vs.armlatnk]          # Jaguar
+raider = 3             # Jaguar page: swarms of fast units
+gunship = 1            # its light AA (air guide: answers the Shuriken)
+
+[vs.corpyro]           # Fiend
+raider = 3             # (inferred) a flamethrower's area against light units; Fiend page: weak or slow units
+artillery = 3
+
+[vs.corgator]          # Incisor
+raider = 3             # Incisor page: fast light units such as the Pawn; accurate while moving
+
+[vs.armmav]            # Gunslinger
+raider = 2             # Gunslinger page: most of the first tier
+heavy_assault = 0      # Gunslinger page: "heavily outclassed by most T2 units"
+
+[vs.armfido]           # Hound
+assault = 2            # Hound page: "not much in T1 can compete"
+riot = 3
+
+[vs.armsptk]           # Recluse
+heavy_assault = 2      # Recluse page: slow units and structures
+raider = 0             # Recluse page: fast-moving targets
+
+[vs.armsam]            # Whistler: light AA besides its missiles
+air_scout = 3
+gunship = 2
+bomber = 1
+fighter = 1
+armwar = 0             # measured: -0.39 against the Centurion (the role rows give 3)
+armjanus = 0           # measured: -0.48 against the Janus (the role rows give 2)
+armsh = 2              # measured: +0.38 against the Seeker (6 rounds; skirmisher against raider gives 0)
+
+[vs.cormist]           # Lasher: light AA besides its missiles
+air_scout = 3
+gunship = 2
+bomber = 1
+fighter = 1
+
+[vs.armpincer]         # Pincer
+raider = 3             # Pincer page: its high-velocity cannon against quick units
+
+# Measured unit rows (see the header: head-on duels at equal metal, 6 rounds, the difference held) -------------------
+
+[vs.armpw]             # Pawn
+armart = 0             # measured: +0.03 against the Shellshocker (the role rows give 3)
+armsam = 0             # measured: -0.17 against the Whistler (the role rows give 3)
+armjanus = 0           # measured: -0.51 against the Janus (the role rows give 3)
+armflash = 0           # measured: -0.16 against the Blitz (the role rows give 2)
+armrock = 1            # measured: +0.11 against the Rocketeer (the role rows give 3)
+armmh = 1              # measured: +0.27 against the Possum (6 rounds; the raider role against artillery gives 3)
+
+[vs.armsh]             # Seeker
+armpw = 0              # measured: -0.25 against the Pawn (the role rows give 3)
+armflash = 0           # measured: -0.45 against the Blitz (the role rows give 3)
+armrock = 0            # measured: -0.19 against the Rocketeer (the role rows give 2)
+armsam = 0             # measured: -0.38 against the Whistler (the role rows give 2)
+armwar = 0             # measured: -0.67 against the Centurion (the role rows give 2)
+# The raider role would give 3, the duels (6 rounds each) gave these.
+armflea = 0            # measured: +0.07 against the Tick (raider role: 3)
+armfav = 1             # measured: +0.22 against the Rover (the Rover's duel, -0.22; raider role: 3)
+armart = 1             # measured: +0.20 against the Shellshocker (raider role: 3)
+armmh = 1              # measured: +0.20 against the Possum (raider role against artillery: 3)
+armjanus = 0           # measured: -0.55 against the Janus (raider role: 3)
+# Water (inferred): a beam laser at 230, fast, 290 health.
+ship_patrol = 2
+ship_raider = 1
+ship_frigate = 0
+ship_destroyer = 1
+ship_cruiser = 0       # Paladin page: "very good protection against hovercraft"
+ship_artillery = 3
+ship_heavy = 1
+ship_aa = 3
+
+[vs.armflash]          # Blitz
+armjanus = 0           # measured: -0.59 against the Janus (the role rows give 3)
+armrock = 1            # measured: +0.22 against the Rocketeer (the role rows give 3)
+
+[vs.armrock]           # Rocketeer
+armwar = 0             # measured: -0.50 against the Centurion (the role rows give 3)
+armjanus = 0           # measured: -0.61 against the Janus (the role rows give 2)
+
+[vs.armmh]             # Possum
+armpw = 0              # measured: -0.27 against the Pawn (the role rows give 3)
+armflash = 0           # measured: -0.47 against the Blitz (the role rows give 3)
+armflea = 0            # measured: -0.03 against the Tick (the role rows give 2)
+armfav = 0             # measured: +0.00 against the Rover (the role rows give 2)
+armrock = 0            # measured: -0.12 against the Rocketeer (the role rows give 2)
+armsam = 0             # measured: -0.21 against the Whistler (the role rows give 2)
+armwar = 0             # measured: -0.19 against the Centurion (the role rows give 2)
+# Water (inferred): vertical rockets at 710 that prefer buildings ("bad target: mobile").
+ship_frigate = 1
+ship_destroyer = 1
+ship_cruiser = 1
+ship_artillery = 1
+ship_heavy = 1
+ship_aa = 2
+
+[vs.armjanus]          # Janus
+armpw = 2              # measured: +0.51 against the Pawn (the role rows give 0)
+armflash = 2           # measured: +0.59 against the Blitz (the role rows give 0)
+armfav = 2             # measured: +0.48 against the Rover (the role rows give 0)
+armmh = 0              # measured: -0.02 against the Possum (the role rows give 3)
+armsh = 2              # measured: +0.55 against the Seeker (6 rounds; anti_heavy against raider gives 0)
+
+[vs.armanac]           # Crocodile
+armpw = 1              # measured: +0.12 against the Pawn (the role rows give 3)
+armflash = 0           # measured: -0.18 against the Blitz (the role rows give 3)
+armart = 0             # measured: -0.20 against the Shellshocker (the role rows give 2)
+armwar = 0             # measured: -0.23 against the Centurion (the role rows give 2)
+armmh = 1              # one round measured it below +0.1 (level 0) and was not repeated; assault against artillery would give 2
+# Water (inferred): a plasma cannon at 370, 1530 health.
+ship_patrol = 3
+ship_raider = 2
+ship_frigate = 1
+ship_destroyer = 1
+ship_cruiser = 0       # Paladin page: "very good protection against hovercraft"
+ship_artillery = 3
+ship_heavy = 1
+ship_aa = 3
+
+[vs.armham]            # Mace
+armanac = 3            # measured: +0.65 against the Crocodile (the role rows give 1)
+
+[vs.armstump]          # Stout
+armflash = 1           # measured: +0.21 against the Blitz (the role rows give 3)
+armart = 0             # measured: -0.06 against the Shellshocker (the role rows give 2)
+
+[vs.corban]            # Banisher
+armfido = 3            # Banisher page and chart: "a good hard-counter for the Hound"
+armsptk = 3            # chart: Hound, Recluse -> Banisher
+armlatnk = 2           # Banisher page
+gunship = 2            # Banisher page: Roughneck; its AA
+bomber = 1
+
+[vs.armmanni]          # Starlight
+tower_heavy = 2        # Starlight page: outranges defences
+
+[vs.armsnipe]          # Sharpshooter
+assault = 1            # one 2500-damage shot every 10 s is wasted on medium units
+heavy_assault = 3
+
+[vs.armmerl]           # Ambassador
+tower_artillery = 2    # Ambassador page: defences behind walls and cliffs, range 1300
+armanni = 2
+cordoom = 2
+
+[vs.corvroc]           # Negotiator
+tower_artillery = 2
+armanni = 3            # chart: Pulsar -> Negotiator
+cordoom = 2
+
+[vs.corhrk]            # Arbiter
+tower_artillery = 2    # range 1210
+armanni = 2
+cordoom = 2
+
+[vs.cortrem]           # Tremor
+armsnipe = 3           # Tremor page: Sharpshooters, Mausers, light hordes
+armmart = 3
+raider = 2
+
+[vs.armcroc]           # Turtle: AA besides its gun
+gunship = 1
+
+[vs.armyork]           # Shredder, flak
+fighter = 3
+
+[vs.corsent]           # Fury, flak
+fighter = 3
+
+[vs.armjeth]           # Crossbow: light air
+bomber = 2
+
+[vs.corcrash]          # Trasher: light air
+bomber = 2
+
+[vs.armkam]            # Banshee: "terrible combat unit"; extractors, radar, scouts
+raider = 1
+assault = 0
+heavy_assault = 0
+riot = 1
+tower_light = 1
+tower_heavy = 0
+tower_artillery = 1
+
+[vs.corbw]             # Shuriken: EMP drone, no damage of its own
+anti_heavy = 3         # Shuriken page and chart: counters the Janus
+assault = 2            # chart: Stout, Mace -> Shuriken
+heavy_assault = 1
+raider = 0
+skirmisher = 1
+artillery = 1
+riot = 1
+scout = 0
+bomb = 0
+tower_light = 0
+tower_heavy = 0
+tower_artillery = 0
+
+[vs.armbeamer]         # Beamer
+skirmisher = 2         # Beamer page: outranges rocket bots
+
+[vs.corhllt]           # Twin Guard
+skirmisher = 2         # Twin Guard page: outranges rocket bots
+
+[vs.armclaw]           # Dragon's Claw
+assault = 3            # Brute page: pop-up lightning turrets; Claw page: swarms and tanks
+heavy_assault = 1
+artillery = 1          # Claw page: artillery cannot dislodge it while it is popped down
+
+[vs.cormaw]            # Dragon's Maw
+assault = 3            # Stout page; chart: Stout, Mace -> Dragon's Maw
+heavy_assault = 1
+
+[vs.armpb]             # Pit Bull
+skirmisher = 0         # Pit Bull page: vulnerable to ranged units and skirmishers
+
+[vs.armanni]           # Pulsar
+heavy_assault = 3      # Pulsar page: the heaviest units
+artillery = 1
+
+[vs.cordoom]           # Bulwark
+heavy_assault = 3
+artillery = 1          # Bulwark page: outranges the Mauser and the Sharpshooter
+anti_heavy = 3
+
+[vs.armamb]            # Rattlesnake
+artillery = 3          # Rattlesnake page: enemy artillery
+
+[vs.cortoast]          # Persecutor
+artillery = 3          # Persecutor page: anti-artillery (not vertical launchers)
+
+[vs.armrl]             # Nettle
+bomber = 1             # Nettle page: weak against swarms, bombers, heavier gunships
+gunship = 2
+
+[vs.corrl]             # Thistle
+bomber = 1
+gunship = 2
+
+[vs.cormadsam]         # SAM
+bomber = 3             # SAM page: "excel at rapidly killing bombers"
+
+# Water unit rows: where a hovercraft, amphibious unit, ship or naval tower differs from its role; inferred
+# unless the comment quotes a page. ------------------------------------------------------------------------------------
+
+[vs.corsh]             # Goon: the Seeker's beam laser
+ship_patrol = 2
+ship_raider = 1
+ship_frigate = 0
+ship_destroyer = 1
+ship_cruiser = 0       # Buccaneer page: "especially good at countering hovercraft"
+ship_artillery = 3
+ship_heavy = 1
+ship_aa = 3
+
+[vs.armamph]           # Platypus: a laser at 275 and anti-air missiles; on the water it swims like a hovercraft
+ship_patrol = 3
+ship_raider = 1
+ship_frigate = 0
+ship_destroyer = 1
+ship_cruiser = 0
+ship_artillery = 3
+ship_heavy = 1
+ship_aa = 3
+air_scout = 3          # Platypus page: "vs. fast units and light aircraft—especially EMP drones"
+gunship = 1
+corbw = 3
+
+[vs.corsnap]           # Cayman: the Crocodile's cannon, 1720 health
+ship_patrol = 3
+ship_raider = 2
+ship_frigate = 1
+ship_destroyer = 1
+ship_cruiser = 0       # Buccaneer page: "especially good at countering hovercraft"
+ship_artillery = 3
+ship_heavy = 1
+ship_aa = 3
+
+[vs.corhal]            # Halberd: a heavy beam laser at 300, 4350 health
+ship_patrol = 3
+ship_raider = 3        # Halberd page: "It can reliably kill Dolphins in 4 shots"
+ship_frigate = 2
+ship_destroyer = 2
+ship_cruiser = 1
+ship_artillery = 3
+ship_heavy = 1
+ship_aa = 3
+
+[vs.cormh]             # Mangonel: vertical rockets at 700 that prefer buildings
+ship_frigate = 1
+ship_destroyer = 1
+ship_cruiser = 1
+ship_artillery = 1
+ship_heavy = 1
+ship_aa = 2
+
+[vs.armah]             # Sweeper: light anti-air hovercraft ("not the strongest for its role")
+bomber = 2
+fighter = 1
+corbw = 3              # Sweeper page: "especially vs. the dreaded Shuriken"
+
+[vs.corah]             # Birdeater
+bomber = 2
+fighter = 1
+
+[vs.coramph]           # Duck: a laser at 300 and a torpedo launcher at 400 that fires from under the water
+ship_patrol = 2        # Duck page: "In masses they can turn the tides of a naval battle"
+ship_raider = 2
+ship_frigate = 2
+ship_destroyer = 1     # depth charges reach it
+ship_cruiser = 1
+ship_artillery = 3
+ship_heavy = 3
+ship_aa = 3
+submarine = 1
+tower_torpedo = 1
+tower_naval = 2
+
+[vs.armpt]             # Skater: a beam laser at 300
+tower_torpedo = 0      # outranged by the launchers' 500
+
+[vs.corpt]             # Herring: surface missiles at 650
+tower_torpedo = 3      # Herring page: "They outrange torpedo launchers, and harass expanding constructors very well"
+
+[vs.armlship]          # Maelstrom: light anti-air
+air_scout = 3          # Maelstrom page: "light AA for fending off drones and seaplanes"
+gunship = 2
+air_torpedo = 2
+bomber = 1
+fighter = 1
+ship_frigate = 2       # (inferred) second tier against the first
+corbw = 3
+
+[vs.corfship]          # Brimstone: flamethrower, light anti-air
+air_scout = 3          # Brimstone page: "light AA for fending off drones and seaplanes"
+gunship = 2
+air_torpedo = 2
+bomber = 1
+fighter = 1
+ship_frigate = 2
+corbw = 3
+
+[vs.armepoch]          # Epoch: anti-air missiles besides its plasma
+air_scout = 3
+gunship = 2
+bomber = 2
+air_torpedo = 2
+fighter = 1
+
+[vs.corblackhy]        # Black Hydra
+air_scout = 3
+gunship = 2
+bomber = 2
+air_torpedo = 2
+fighter = 1
+
+[vs.armatl]            # Moray: tracking torpedoes at 915
+ship_patrol = 3
+ship_frigate = 3
+ship_destroyer = 3     # 915 against the destroyers' 700
+ship_cruiser = 3
+ship_heavy = 2         # 915 against 880-950
+battle_sub = 3         # Serpent page: "they will fail in a clash with advanced torpedo launchers"
+sub_hunter = 2
+submarine = 3
+
+[vs.coratl]            # Lamprey: tracking torpedoes at 890
+ship_patrol = 3
+ship_frigate = 3
+ship_destroyer = 3
+ship_cruiser = 3
+ship_heavy = 2
+battle_sub = 3         # Kraken page: "vulnerable to both submarine killers and torpedo launchers"
+sub_hunter = 2
+submarine = 3
+
+[vs.armdl]             # Anemone: depth charges at 600 from land, itself immune to torpedoes
+submarine = 3          # guide: "depth charge launchers being more effective but only buildable on land"
+sub_hunter = 3
+battle_sub = 1         # (inferred) neither reaches the other beyond 600
+ship_patrol = 2
+ship_frigate = 3
+ship_destroyer = 1     # the destroyers' 700 outrange it
+
+[vs.cordl]             # Jellyfish: "while being immune to torpedoes itself"
+submarine = 3
+sub_hunter = 3
+battle_sub = 1
+ship_patrol = 2
+ship_frigate = 3
+ship_destroyer = 1
+
+[vs.armgplat]          # Gun Platform: light plasma at 520, 110 metal
+ship_frigate = 2       # 520 against the frigates' 470
+assault = 2
+
+[vs.corgplat]          # Gun Platform
+ship_frigate = 2
+assault = 2
+
+[vs.armnavaldefturret] # Cauteriser: gauss at 730
+ship_destroyer = 2     # 730 against the destroyers' 700
+
+[vs.cornavaldefturret] # Cyclops: heavy plasma at 720
+ship_destroyer = 2
+
+[vs.armkraken]         # Gorgon: rapid plasma at 800
+ship_destroyer = 3     # Gorgon page: "It outranges anything up to Destroyers"
+ship_cruiser = 2       # Gorgon page: "highly effective vs. any close-ranged combat ships and hovercraft"
+ship_heavy = 0         # Gorgon page: "It remains vulnerable to subs and long-range ships"
+
+[vs.corfdoom]          # Devastator: plasma at 900 and lasers
+ship_destroyer = 3     # Devastator page: "lays waste to surface vessels and hovercraft"
+ship_cruiser = 3       # guide: "highly effective against surface ships, especially T1 fleets and cruisers"
+ship_heavy = 1
+artillery = 2          # 900 against the hover rocket launchers' 700-710
+
+[vs.armanavaldefturret] # Liquifier: tachyon at 950 and gauss
+ship_destroyer = 3
+ship_cruiser = 3
+ship_heavy = 2         # 950 against the battleships' 880-950
+artillery = 2
+heavy_assault = 3
+
+[vs.coranavaldefturret] # Orthrus: energy blaster at 950 and heavy plasma
+ship_destroyer = 3
+ship_cruiser = 3
+ship_heavy = 2
+artillery = 2
+heavy_assault = 3
+
+[vs.armfrt]            # Naval Nettle
+bomber = 1             # Naval Nettle page: "vulnerable to swarms when unassisted"
+gunship = 2
+
+[vs.corfrt]            # Slingshot
+bomber = 1
+gunship = 2

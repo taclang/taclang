@@ -1,0 +1,147 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- A small micro rule set for BAR: a starting point, not tuned; every number is in micro/params.toml.
+--
+-- The tactic `micro` has a cycle shorter than the step (bar.micro_s = 0.1 s), so the host runs it at every micro tick,
+-- ten times a game second, on the bridge's micro state (our fighters in or near combat and the enemies near them), and
+-- once in every full think. Its forms see the binding's sensing: who is engaged, an enemy's type (its ground range,
+-- speed), its health, the time our engaged fighters need to destroy it, the hits on our units (the `damaged` event).
+--
+-- Who: only the micro-able units (the kinds' capability `micro_able`: the land units of tech 1 and 2 that gain most
+-- from control), never the commander. Every other unit fights as the 1-second rules send it. Ranges are ground ranges
+-- (`type_of(U).ground_range`): a Whistler's anti-air missile reaches 700, its ground missile 550, and kiting by the
+-- longer one holds every enemy outside its own reach.
+--
+-- To use it, a version copies this file into its texts, adds micro/params.toml's keys to its parameters, and spawns the
+-- tactic from the campaign that serves `fight` (`spawn tactic micro for self`). Nothing in its 1-second rules needs to
+-- change: no unit rests (BAR units barely heal: a resting mark would keep a hurt unit out of the fight for minutes), and
+-- the host's micro hold keeps the 1-second forms off a unit for host.micro_hold_s after each step only (a set-target
+-- changes no queue and holds nothing).
+--
+-- The orders: BAR's units fire while they move, so kiting is one `step_to` (a move put at the front of the unit's
+-- queue: the unit walks back, keeps firing at what is in range, and afterwards goes on with its attack-move), and focus
+-- fire is one `target` (the game's set-target, kept while the unit moves; the host sends it once and again only after
+-- the target was gone from sight).
+
+binding bar {
+  fact outranged(own_unit);   -- hit lately by an attacker beyond its own reach (note_outranged, in observe)
+  fact charging(own_unit);    -- closing in on an enemy that outranges it (close_in)
+  fact kited(point);          -- at our start position: many of our fighters in combat are outranged (kited_alarm)
+}
+
+tactic micro "the micro-management loop of the micro-able units: step the hurt and the outranged out of reach, kite, focus fire, answer being kited; ten times a second"
+  scope    any
+  cycle    bar.micro_s
+  serves   fight
+  runs     pull_back, escape, kite, focus_fire
+  observe
+    record whole, fight every think keep bar.micro_record_s
+  orient   {}
+  decide   {}
+  act      {}
+  assess   {}
+
+-- Who and how far.
+
+-- A unit the micro rules control: micro-able, never the commander.
+query micro_unit(U: own_unit): bool = unit_is(U, micro_able) and class_of(type_of(U)) != commander
+
+-- The engaged micro units (engaged(): an enemy in sight within the fighter's range against it plus the host's reach).
+query micro_engaged: set(own_unit) = {U in engaged() : micro_unit(U)}
+
+-- How far our unit's weapons reach an enemy: the air range against an aircraft, the ground range otherwise.
+query reach_of(U: own_unit, E: enemy): elmos =
+    type_of(U).air_range     if enemy_type(E, remembered) != none and enemy_type(E, remembered).air;
+    type_of(U).ground_range  otherwise
+
+-- Observe: the sensing of being kited. A hit by an enemy standing beyond the unit's reach marks it outranged; a unit
+-- faster than that enemy charges it at once (an attack-move to where it stood), a slower one is left to escape. The
+-- attacker is the engine's last attacker of the unit; an attacker out of sight raises no event.
+
+reaction note_outranged
+  on       damaged(U, E) at P
+  when     micro_unit(U) and dist(pos(U), P) > reach_of(U, E) + bar.outranged_slack_elmos
+  do       mark outranged(U) for bar.outranged_s
+  within   1 thinks
+  priority P2
+
+reaction close_in
+  on       damaged(U, E) at P
+  when     micro_unit(U) and dist(pos(U), P) > reach_of(U, E) + bar.outranged_slack_elmos and outruns(U, E)
+  do       fight_to(unit: U, to: P);
+           mark charging(U) for bar.charge_s
+  within   1 thinks
+  priority P1
+
+-- The shared quantities.
+
+-- The nearest enemy in sight that can hit our unit, within its ground range plus the watch distance (none: no such
+-- enemy). nearest_armed counts only an enemy with a weapon for our unit's layer.
+query threat_to(U: own_unit): enemy = nearest_armed(U, type_of(U).ground_range + bar.kite_watch_elmos, seen)
+
+-- Our unit outranges (ground range against ground range) or outruns the enemy (its type known).
+query outclasses(U: own_unit, E: enemy): bool =
+    enemy_type(E, seen) != none
+    and (enemy_type(E, seen).ground_range < type_of(U).ground_range or enemy_type(E, seen).speed < type_of(U).speed)
+
+-- Our unit is faster than the enemy (its type known at any tier: the attacker of a hit may be out of the micro state).
+query outruns(U: own_unit, E: enemy): bool =
+    enemy_type(E, remembered) != none and enemy_type(E, remembered).speed < type_of(U).speed
+
+-- The enemy a unit kites: its threat, when our unit outclasses it and has it closer than its ground range less the
+-- margin. A tower (it never moves, so it is always outrun) only while our unit stands inside the tower's reach plus the
+-- tower margin: outside it our unit stays and fires.
+query kite_from(U: own_unit): enemy =
+    threat_to(U)   if threat_to(U) != none and outclasses(U, threat_to(U))
+                      and dist(pos(U), enemy_pos(threat_to(U), seen)) < type_of(U).ground_range - bar.kite_margin_elmos
+                      and (enemy_class(threat_to(U), seen) != defence
+                           or dist(pos(U), enemy_pos(threat_to(U), seen))
+                              < enemy_type(threat_to(U), seen).ground_range + bar.tower_margin_elmos);
+    none           otherwise
+query kites(U: own_unit): bool = kite_from(U) != none
+
+-- The armed enemy of known type within the unit's reach that our engaged fighters destroy soonest (none: nothing armed
+-- in reach; an extractor or a radar blip is never the focus).
+query focus_of(U: own_unit): enemy =
+    argmin over E in {E in enemies_near(pos(U), type_of(U).ground_range, seen) :
+                      enemy_type(E, seen) != none and enemy_armed(E, seen) and in_range(U, E, seen)}
+    of kill_time(E, seen)
+query has_focus(U: own_unit): bool = focus_of(U) != none
+
+-- A unit below the pull-back share that an enemy reaches (or that was hit from beyond its reach lately).
+query hurt(U: own_unit): bool = hp_share(U) < bar.pull_back_share
+query under_fire(U: own_unit): bool =
+    outranged(U) or (threat_to(U) != none and reaches(threat_to(U), U, seen))
+
+-- Decide (the micro loop's forms, ten times a second).
+
+rule pull_back "a hurt micro unit under fire steps back toward home, out of the enemy's reach and focus, and keeps firing (it does not rest: BAR units barely heal)"
+  scope    any
+  do       step_to(unit: U, to: toward(pos(U), my_start(self), bar.pull_back_elmos))
+             for U in micro_engaged if hurt(U) and under_fire(U)
+  priority P1
+
+rule escape "an outranged micro unit that does not charge steps back toward home, out of the reach of what hits it (the attacker may stand beyond the engaged reach)"
+  scope    any
+  do       step_to(unit: U, to: toward(pos(U), my_start(self), bar.kite_step_elmos))
+             for U in own(combat) if outranged(U) and not charging(U) and micro_unit(U)
+  priority P1
+
+rule kite "an engaged micro unit that outranges or outruns its nearest threat, and has it closer than its ground range less a margin, steps away from it (it keeps firing while it moves)"
+  scope    any
+  do       step_to(unit: U, to: away_from(pos(U), enemy_pos(kite_from(U), seen), bar.kite_step_elmos))
+             for U in micro_engaged if not charging(U) and kites(U)
+  priority P1
+
+rule focus_fire "an engaged micro unit fires first at the armed enemy within its reach that our engaged fighters destroy soonest"
+  scope    any
+  do       target(unit: U, target: focus_of(U)) for U in micro_engaged if has_focus(U)
+  priority P1
+
+-- Orient's reading at the 1-second level: when the share of our fighters in combat that are outranged stays above the
+-- set share, the start position is marked kited for a while (a production rule may then build longer-ranged units).
+
+rule kited_alarm "while more than the set share of our fighters in combat is outranged, our start position is marked kited"
+  scope    any
+  when     outranged_share(situation(self), self) > bar.kited_share_max
+  do       mark kited(my_start(self)) for bar.kited_s
+  priority P2

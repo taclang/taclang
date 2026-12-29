@@ -1,0 +1,10 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The facts v0 marks and reads. The host keeps any declared fact as a mark with an end time; a fact holds while a mark
+-- of it has not run out.
+
+binding bar {
+  fact        spot_taken(point);               -- a builder is on its way to build there, or a build there was refused
+  fact        in_wave(own_unit);               -- the unit was sent with an attack wave
+  fact        defending(own_unit);             -- the unit was sent against intruders near the base
+  fact        retreating(own_unit);            -- the commander was sent home to safety
+}

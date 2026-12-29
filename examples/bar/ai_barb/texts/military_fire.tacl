@@ -1,0 +1,750 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > fire_unit, one a fire-support gun: it fires, holds, relocates and withdraws. military > gun_spotter: a
+-- scout keeps its target seen. military > fire_support: the far static guns and the units that follow the army.
+
+-- One set of rules for every fire support unit on land (fs_class), whatever its type and range: the distances are
+-- shares of the unit's own range.
+-- fs_last: where it last had a target; gpo_place: the gun's held place on our line; gpo_reloc_at: the firing post it
+-- relocated to
+enum        fs_note { fs_last, gpo_place, gpo_reloc_at };
+
+-- Each fire-support gun is its own task's only member, whatever its health (a hurt gun is unit safety's to take); fs_go
+-- orders it. Its spotter is a second task on the same gun, gun_spotter.
+tactic fire_unit(A: own_unit) "one fire-support gun: it fires at what it sees or remembers in range and withdraws only from a threat no screen of ours holds off"
+  grouped
+  priority P0
+  wants    watch_post: 1 own_unit as: own_fs
+  give by  dist(pos(U), pos(A)) if U = A
+  continue while A in fire_keys(self)
+
+-- One gun's choice a think: the first line of the block that holds gives its order, and that line's marks go with it.
+-- Withdraw, follow the call, stop and fire, siege, assist a friend, relocate, follow, face, step back, shore station.
+-- The marks above the block are set every think.
+-- fs_gfe: our ground fire at this remembered building's place goes on
+-- fs_gf_dead: its ground fire went unconfirmed too long: no target till seen
+-- fs_bdm: it was ordered to attack the building in view lately
+-- fs_fc: it was turned to face its likely target lately
+-- gpo_off: the gun front lies gpo_shift_share of its range or more from the gun's held place
+-- gpo_there: the gun stands at the firing post it relocated to
+rule fs_go "a fire-support gun stays where it can fire: it withdraws only from a threat with no screen of ours before it, and relocates only without a target"
+  do       mark lrs_held(U) for bar.fs_hold_s for U in mine;  -- held by fire support or the long-range rule
+           micro_note(unit: U, as: fs_last, at: pos(U)) for U in mine if fs_has(U);
+           mark fs_gfe(fs_known(U)) for bar.fs_gf_mark_s for U in mine if fs_gf_on(U);
+           mark fs_gf_dead(fs_known(U)) for bar.fs_gf_drop_s for U in mine if gf_futile(U);
+           mark lr_back(U) for bar.lr_quiet_s for U in mine if lr_back_due(U);  -- the unit stepped back lately (quiet hold)
+           mark gpo_off(U) for bar.sc_mark_s for U in mine if gpo_far(U);
+           micro_note(unit: U, as: gpo_place, at: gpo_front(U)) for U in mine if gpo_new(U);
+           mark gpo_there(U) for bar.sc_mark_s for U in mine if gpo_at_reloc(U);
+           move_to(unit: U, to: fs_back_to(U)) for U in fs_backing if m_due(U, fs_back_to(U));
+           micro_note(unit: U, as: gpo_place, at: atk_back_pt(fs_lost)) for U in fs_backing;  -- its held place too, else it walks forward again
+           first for U in mine {
+             move_to(unit: U, to: fs_away(U)), mark fs_wd(U) for bar.fs_wd_s if fs_flee_due(U);  -- it withdraws: one committed step
+             move_to(unit: U, to: fs_call_go(U)) if call_due(U);
+             stop(unit: U) if fs_stop(U);
+             attack(unit: U, target: fs_seen(U)) if fs_switch(U);
+             attack_at(unit: U, at: bd_at(U)), mark fs_bdm(U) for bar.fs_gf_s if fs_bd_due(U);
+             attack_at(unit: U, at: gf_at(U)), mark fs_gfe(fs_known(U)) for bar.fs_gf_mark_s if fs_gf_due(U);
+             stop(unit: U) if gf_end_due(U);
+             stop(unit: U) if fs_hit_stop(U);
+             attack(unit: U, target: fs_blip(U)) if fs_bl_due(U);
+             attack_at(unit: U, at: sg_at(U)) if sg_fire_due(U);
+             move_to(unit: U, to: sg_post(U, sg_tower(U))) if sg_walk_due(U);
+             move_to(unit: U, to: fs_as_post(U)),
+               mark fs_rl(U) for bar.fs_relocate_max_s,  -- it relocates to a post chosen once
+               mark rlt_tgt(U, fs_ax(fs_ally(U))) for bar.fs_relocate_max_s,  -- the target the relocation post was chosen for
+               mark rlt_tgtm(U) for bar.fs_relocate_max_s if fs_as_due(U);  -- a relocation hold with a noted target
+             move_to(unit: U, to: fs_post(U)),
+               mark fs_rl(U) for bar.fs_relocate_max_s,
+               mark rlt_tgt(U, fs_next(U)) for bar.fs_relocate_max_s,
+               mark rlt_tgtm(U) for bar.fs_relocate_max_s,
+               micro_note(unit: U, as: gpo_reloc_at, at: fs_post(U)) if rl_due(U);
+             move_to(unit: U, to: gpo_post(U)) if fs_follow_due(U);
+             move_to(unit: U, to: fs_face_to(U)), mark fs_fc(U) for bar.fs_face_every_s if face_due(U);
+             move_to(unit: U, to: lr_back_pt(U)) if lr_back_due(U);
+             move_to(unit: U, to: lwn_stn(U)) if mv_due(U) }
+  priority P0
+  with     mine: set(own_unit) = {U in fs_units : U = A and not fs_goes_back(U)}
+           fs_backing: set(own_unit) = {U in fs_units : U = A and fs_goes_back(U)}
+           -- It shelled that building for so long and nothing confirmed the building meanwhile.
+           gf_futile(U: own_unit) tier remembered = fs_gf_on(U) and gf_futile_at(U, fs_known(U))
+           -- The called gun walks; not while it withdraws, steps back or shells from the shore.
+           call_due(U: own_unit) = fs_cld(U) and not fs_wd(U) and not lwn_bu(U) and not lr_back(U) and not lr_back_due(U)
+             and m_due(U, fs_call_go(U))
+           bd_at(U: own_unit): point tier seen = enemy_pos(fs_seen(U))
+           gf_at(U: own_unit): point tier remembered = enemy_pos(fs_known(U))
+           -- An attack order with no target left is stopped, so the gun does not go on shelling an empty place.
+           gf_end_due(U: own_unit) tier remembered = not fs_flee(U) and not fs_wd(U) and fs_seen(U) = none and fs_known(U) = none
+             and fs_blip(U) = none and current_command(U) = task_attack
+             and not sg_holds(U)  -- the siege holds its fire
+           -- Relocate: no target, it stood long enough, and there is a covered post for a new one.
+           -- Only to a post within gpo_reloc_share of its range of its held post.
+           rl_due(U: own_unit) = fs_free_now(U) and not fs_stays(U) and not rlt_held(U) and fs_post_ok(U) and m_due(U, fs_post(U))
+             and dist(fs_post(U), gpo_post(U)) <= type_of(U).ground_range * bar.gpo_reloc_share
+             and not lr_back(U) and not lr_back_due(U)
+             and not fs_cld(U)
+           -- Face: idle with nothing to do and not turned lately, it turns by a small step toward the likeliest enemy.
+           face_due(U: own_unit) = fs_free_now(U) and U.idle and not fs_fc(U) and not rlt_held(U)
+             and fs_safe(fs_face_to(U))
+             and not lr_back(U) and not lr_back_due(U)
+           -- A gun that bombards from the shore (lwn) walks to its station, unless it flees or has a target. Read only
+           -- this and lwn's facts here: with deeper reads fs_go would pass the step limit.
+           mv_due(U: own_unit) tier remembered =
+             lwn_act and lwn_bu(U) and lwn_stn(U) != none and not lwn_at(U) and not fs_flee(U) and not fs_wd(U)
+             and fs_seen(U) = none and fs_known(U) = none
+             and due_by(U, lwn_stn(U), bar.aal_arrive_elmos, bar.aal_reorder_elmos)
+           lwn_at(U: own_unit) = lwn_stn(U) != none and dist(pos(U), lwn_stn(U)) <= bar.aal_arrive_elmos
+
+-- A gun that only remembers its target gets an eye: the nearest fit scout, one new spotter a think, at most fs_sp_max; the
+-- gun nearest its target comes first. The task ends when the spotter's charge (fs_sp_of) lapses.
+tactic gun_spotter(A: own_unit) "the spotter of one blind fire-support gun: a scout stands short of the gun's target, so the target stays seen"
+  grouped
+  priority P1
+  score    fsp_rank
+  wants    scout: 1 own_unit as: own_sp2
+  give by  dist(pos(U), pos(A)) if sp_fit(U)
+  pick     1
+  leaves   when not fs_sp_kept(U, A)
+  continue while A in fsp_keys(self)
+  with     fsp_rank: elmos tier remembered = (-dist(pos(A), enemy_pos(fs_known(A))) if fs_known(A) != none; 0 otherwise)
+           sp_fit(G: own_unit) = fs_sp_kept(G, A) and unit_within(G, pos(A), bar.fs_sp_reach_elmos)
+
+-- The spotter walks to its post, a little short of the gun's target. A post in a tower's reach is not walked to, and the
+-- gun gets no spotter for trk_sp_wait_s.
+-- trk_sp_no: a gun that gets no spotter: the spotter's post lies in a tower's reach
+rule fsp_walk "the gun's spotter stands short of its target; a post in a tower's reach bars the gun's spotter for a while"
+  when     count(task_units(my_task())) > 0
+  do       move_to(unit: G, to: fs_sp_post(G)) for G in task_units(my_task())
+             if fs_sp_charge(G) = A and sp_due(G) and not trk_sp_bad(G);
+           mark trk_sp_no(A) for bar.trk_sp_wait_s for G in task_units(my_task()) if fs_sp_charge(G) = A and trk_sp_bad(G)
+  tier     remembered
+  priority P1
+  with     sp_due(G: own_unit) = due_by(G, fs_sp_post(G), bar.mil_arrive_elmos, bar.fs_sp_reorder_elmos)
+
+-- The spotter is charged to its gun while the gun has a target for it; the charge lapses fs_sp_hold_s later, which ends the
+-- task. Apart from fsp_walk: a firing's marks are dropped when all its orders are refused.
+-- fs_sp_of: a spotter (the first) for a fire-support unit (the second)
+rule fsp_mark "the spotter's charge: its gun, kept while the gun has a target for it"
+  when     count(task_units(my_task())) > 0
+  do       mark fs_sp_of(G, A) for bar.fs_sp_hold_s for G in task_units(my_task()) if fs_sp_charge(G) = none;
+           mark fs_sp_of(G, A) for bar.fs_sp_hold_s for G in task_units(my_task())
+             if fs_sp_charge(G) = A and fs_sp_target(A) != none and not trk_sp_bad(G)
+  tier     remembered
+  priority P3
+
+-- What supports the army without a task of its own: the far static guns' fire, the Seers and the other support units
+-- behind the army, the artillery task.
+tactic fire_support"the far static guns, the Seers and support units with the army, free artillery"
+  rules    P3
+  runs     lrt_fire, gtw_note, asg_go, m_support_follow, m_arty_task
+
+-- gtw: a tower that outreaches our tanks and stands in the way: the first target of every gun that outranges it, and of
+-- the bombers
+-- gtw_on: this gun has such a tower in range and nothing armed close to it (both are marked for the next think, which
+-- saves steps)
+rule gtw_note "the strongest tower in the way of an attack is the first target of the guns that outrange it"
+  when     count(lt_tws) > 0
+  do       mark gtw(T) for bar.sc_mark_s for T in {T in lt_tws : enemy_type(T).ground_range >= bar.gtw_reach_elmos and not dmf_dead(T) and not ast_shut(T)
+                                                                  and (on_way(T) or at_front(T))};
+           mark gtw_on(U) for bar.think_s + bar.think_s for U in fs_units if gtw_in(U) != none and gtw_close(U) = none
+  tier     remembered
+  with     on_way(T: enemy) tier remembered =
+             some S in live_keys(pd_push) + live_keys(conquest_task) :
+               not cq_sea(S) and m_seg_dist(enemy_pos(T), cq_stage0(S), cq_site_pt(S)) <= bar.cq_def_elmos
+           -- it reaches a strong place of our line, or nearly
+           at_front(T: enemy) tier remembered =
+             some O in gpo_line : in_reach(pos(O), T, bar.gtw_front_elmos) and gpo_strength(O) >= bar.gtw_strong_metal
+
+-- The nearest armed enemy within lr_near_share of the gun's range: it comes before the tower in the way and any far
+-- target.
+query gtw_close(U: own_unit): enemy tier remembered =
+    argmin over E in {E in enemies_near(pos(U), type_of(U).ground_range * bar.lr_near_share) :
+                        armed_mover(E) and not m_air(E) and last_seen_s(E) <= bar.fs_blip_s
+                        and hit_lets(U, E)} of dist(enemy_pos(E), pos(U))
+
+query gtw_beats(U: own_unit, T: enemy): bool tier remembered =
+    gtw(T) and not fs_gf_gone(T) and type_of(U).ground_range >= enemy_type(T).ground_range + bar.gtw_margin_elmos
+query gtw_in(U: own_unit): enemy tier remembered =
+    argmax over T in {T in lt_tws : gtw_beats(U, T) and dist(enemy_pos(T), pos(U)) <= type_of(U).ground_range - bar.gtw_in_elmos} of enemy_cost(T)
+
+-- The army carries its own radar: every finished Seer follows it, a little behind the middle of the army in the field, so
+-- its radar covers the towers that reach the army.
+rule asg_go "a Seer goes with the army, a little behind it, its radar over the army's front"
+  do       move_to(unit: S, to: asg_post) for S in seers if due(S);
+           mark asg_sent(S) for bar.asg_every_s for S in seers if due(S)  -- this Seer was sent lately
+  priority P2
+  with     seers: set(own_unit) = {S in own_kind(prophet) : S.done}
+           due(S: own_unit) = asg_post != none and not asg_sent(S) and not unit_within(S, asg_post, bar.asg_slack_elmos)
+
+-- Left to itself the engine changes a far gun's target every few frames and the slow turret only swings. So the gun
+-- holds fire (m_unit_states) and gets its order from here alone, by the other guns' target rules: a building first,
+-- only one its shell gets to, in view or out of view by the ground fire's rule (fs_known_set, fs_gf_dead); a moving
+-- target only when no building is left and the shell cannot miss it; with none it stops.
+-- A building is ordered at its place, never at the unit (the order at a unit is mute once it is out of view), the
+-- dearest first, kept while it may be fired at, and shelled unseen for lrt_blind_s.
+-- lrt_sent: the order at this target was sent to this far gun lately
+-- lrt_noway: the shell does not get from this far gun to this building (ground between; remembered: both stand still)
+-- lrt_on: since when this gun, ordered at the building, has watched its health
+-- lrt_dud: the gun's order at it took nothing off it in lrt_nodmg_s: not this gun's target for a while (another may try)
+rule lrt_fire "a far static gun fires at a building its shell gets to, else at a slow enemy near, else not at all"
+  tier     remembered
+  do       mark fs_gfe(lrt_tgt(U)) for bar.fs_gf_mark_s for U in lrt_guns if lrt_shelling(U);
+           mark fs_gf_dead(lrt_tgt(U)) for bar.fs_gf_drop_s for U in lrt_guns if lrt_shelling(U) and gf_futile_at(U, lrt_tgt(U));
+           mark lrt_noway(U, lrt_hid(U)) for bar.forever_s for U in lrt_guns if lrt_hid(U) != none;  -- one a think
+           mark lrt_on(U, lrt_tgt(U)) for bar.lrt_sent_s for U in lrt_guns if lrt_watch(U);
+           mark lrt_dud(U, lrt_tgt(U)) for bar.fs_gf_drop_s for U in lrt_guns if lrt_dud_now(U);
+           attack(unit: U, target: lrt_tgt(U)) for U in lrt_guns if due(U) and lrt_at_unit(lrt_tgt(U));
+           attack_at(unit: U, at: enemy_pos(lrt_tgt(U))) for U in lrt_guns if due(U) and not lrt_at_unit(lrt_tgt(U));
+           mark lrt_sent(U, lrt_tgt(U)) for bar.lrt_sent_s for U in lrt_guns if due(U);
+           stop(unit: U) for U in lrt_guns if lrt_tgt(U) = none and current_command(U) = task_attack
+  priority P0
+  with     due(U: own_unit) tier remembered =
+             lrt_tgt(U) != none and not gun_on(U, lrt_tgt(U))
+             and (current_command(U) = task_attack or not lrt_sent(U, lrt_tgt(U)))
+           -- ordered at the unit: a mover
+           lrt_at_unit(E: enemy): bool tier remembered =
+             enemy_type(E).speed > 0
+           -- it shells the place of a building it does not see
+           lrt_shelling(U: own_unit) tier remembered =
+             lrt_tgt(U) != none and not in_view(lrt_tgt(U)) and gun_on(U, lrt_tgt(U))
+           lrt_hid(U: own_unit): enemy tier remembered =
+             argmin over E in {E in lrt_cands(U) : not lrt_noway(U, E) and not lrt_free(U, E)} of dist(pos(U), enemy_pos(E))
+           -- its order stands on a building we see and whose health is being read (the micro states alone carry it: they
+           -- come while a fighter of ours is engaged), and it shoots: the watch begins with a shot (turned, loaded, the
+           -- energy there) and ends when the shots stop
+           lrt_watch(U: own_unit) tier remembered =
+             lrt_tgt(U) != none and in_view(lrt_tgt(U)) and gun_on(U, lrt_tgt(U))
+             and enemy_type(lrt_tgt(U)).speed <= 0 and count(engaged()) > 0 and lrt_sees(lrt_tgt(U))
+             and fired_s(U) <= (bar.lrt_gap_s if lrt_on(U, lrt_tgt(U)); bar.lrt_sent_s otherwise)
+           -- watched that long with no drop of its health seen (the host's record of the damage dealt)
+           lrt_dud_now(U: own_unit) tier remembered =
+             lrt_watch(U) and lrt_on(U, lrt_tgt(U)) and since(lrt_on(U, lrt_tgt(U))) >= bar.lrt_nodmg_s
+             and dealt_near(enemy_pos(lrt_tgt(U)), bar.lrt_hit_elmos, bar.lrt_nodmg_s) <= 0
+
+-- Units of the support kind (m_kind_of) stay with the army, as near as their type gets to it.
+rule m_support_follow "a support unit follows the army's strongest squad"
+  do       move_to(unit: U, to: rch_pt(U, m_army_point)) for U in supports if m_merge_due(U, rch_pt(U, m_army_point))
+  owns     class support
+  with     supports: set(own_unit) = {U in own(combat) : U.done and m_support(U) and not aal_mob(type_of(U))}
+
+-- Land artillery no other task holds goes with the army and fires at what it meets, as near as its type gets to it.
+rule m_arty_task "free artillery stays with the army and fires at what it meets"
+  do       fight_to(unit: U, to: rch_pt(U, m_army_point)) for U in artys if m_order_due(U, rch_pt(U, m_army_point))
+  owns     class fire_support
+  with     artys: set(own_unit) = {U in own(combat) : U.done and m_arty(U) and not mg_ship(type_of(U))}
+
+-- ---- a gun's fire, its target and its way out -----------------------------------------------------------------------
+
+-- The guns fire support orders: not one under an order from outside (model_posture), held by unit safety (rescued) or
+-- by the micro.
+query fs_units: set(own_unit) =
+    {U in own(combat) : fs_class(U) and model_posture(U) < 1 and not rescued(U) and not micro_held(U)}
+
+query fs_has(U: own_unit): bool = fs_seen(U) != none or fs_known(U) != none or fs_blip(U) != none
+
+query fs_threat(U: own_unit): enemy tier seen =
+    argmin over E in threats of dist(enemy_pos(E), pos(U))
+  -- The armed enemy mobiles in view that could soon have the gun in their reach. A ship the gun outranges is none: the gun
+  -- stays and fires at it.
+  with     threats: set(enemy) tier seen = {E in enemies_near(pos(U), bar.fs_look_elmos) :
+                in_view(E) and enemy_type(E) != none and enemy_type(E).speed > 0 and enemy_type(E).dps > 0
+                and not enemy_type(E).air
+                and dist(enemy_pos(E), pos(U))
+                    <= enemy_type(E).ground_range + enemy_type(E).speed * bar.fs_react_s + bar.fs_fear_elmos
+                and not (sea_type(enemy_type(E)) and type_of(U).ground_range > reach_against(enemy_type(E), type_of(U)))}
+
+-- The gun's screen: our line units, commander and towers standing between it and the enemy.
+query fs_screen_units(U: own_unit, E: enemy): set(own_unit) tier seen =
+    {O in own(combat) : O.done and O != U and not fs_class(O) and unit_is(O, armed_mobile) and not m_scout(O)
+                        and not type_of(O).air and is_between(O, enemy_pos(E))}
+    + {C in own(commander) : C.done and is_between(C, enemy_pos(E))}
+    + {D in own(defence) : D.done and is_between(D, enemy_pos(E))}
+  with     is_between(O: own_unit, P: point) =
+             dist(pos(O), P) < dist(pos(U), P) and m_seg_dist(pos(O), P, pos(U)) <= bar.fs_screen_width_elmos
+
+-- The gun withdraws only from a threat with no screen before it: one step straight away (fs_away), far enough
+-- that the threat does not have it in reach again at once.
+query fs_flee(U: own_unit): bool tier seen = fs_threat(U) != none and not screened
+  -- Screened: enough of ours stand between, by number or by metal against the enemy's pack.
+  with     screened tier seen = count(fs_screen_units(U, fs_threat(U))) >= bar.fs_screen_min_n
+             or screen(fs_threat(U)) >= bar.fs_screen_beat * pack(fs_threat(U))
+           screen(E: enemy): metal tier seen = sum over O in fs_screen_units(U, E) of type_of(O).cost * hp_share(O)
+           -- The armed force the enemy comes with.
+           pack(E: enemy): metal tier seen = enemy_force_near(enemy_pos(E), bar.fs_pack_elmos, seen)
+query fs_away(U: own_unit): point tier seen =
+    cmf_go(U, away_from(pos(U), enemy_pos(fs_threat(U)),
+              max(enemy_type(fs_threat(U)).ground_range + enemy_type(fs_threat(U)).speed * bar.fs_react_s
+                  + bar.fs_fear_elmos - dist(enemy_pos(fs_threat(U)), pos(U)) + bar.fs_step_elmos,
+                  bar.fs_step_elmos)))
+
+query fs_flee_due(U: own_unit): bool =
+    fs_flee(U) and (not fs_wd(U) or U.idle) and (not lr_back(U) or lr_close(U)) and not lr_back_due(U)
+
+-- An attack is beaten and falls back, and the gun stands nearer to the lost spot than the place it falls back to: it
+-- goes back with it, a little behind that place (atk_back_pt).
+query fs_lost: point = argmin over S in {S in metal_spots() : cq_fbk(S) and not cq_sea(S)} of dist(S, my_start(self))
+query fs_goes_back(U: own_unit): bool =
+    fs_lost != none and dist(pos(U), fs_lost) < dist(atk_back_pt(fs_lost), fs_lost)
+    and not fs_flee(U) and not fs_wd(U) and not lwn_bu(U)
+query fs_back_to(U: own_unit): point =
+    cmf_go(U, toward(fs_lost, atk_back_pt(fs_lost), dist(atk_back_pt(fs_lost), fs_lost) + type_of(U).ground_range * bar.fs_call_behind_share))
+
+-- It has a target in view and stands to fire at it.
+query fs_fires(U: own_unit): bool = not fs_flee(U) and not fs_wd(U) and fs_seen(U) != none and not fs_cld(U)
+
+-- The rest of a walk is stopped, so the gun fires, or because it stands as far forward as it may (fs_ends); a step back
+-- under fire is not (lr_back, lr_back_due).
+query fs_stop(U: own_unit): bool tier seen =
+    (fs_fires(U) and not edge_walk or fs_ends)
+    and (current_command(U) = task_move or current_command(U) = task_fight)
+    and command_at(U) != none and dist(command_at(U), pos(U)) > bar.fs_stop_elmos
+    and not lr_back(U) and not lr_back_due(U)
+  -- A mobile at the edge of its range does not stop the walk: it would soon be out of reach again.
+  with     edge_walk tier seen = enemy_type(fs_seen(U)).speed > 0
+             and dist(enemy_pos(fs_seen(U)), pos(U)) > type_of(U).ground_range * bar.fs_edge_share
+           -- It walks toward the group's spot and stands as far forward as it may; not on its way to a siege.
+           fs_ends = fs_hld(U) and not sg_unit(U) and not fs_cld(U) and not fs_wd(U) and not lwn_bu(U)
+             and cq_gm_spot != none and command_at(U) != none and dist(command_at(U), cq_gm_spot) < dist(pos(U), cq_gm_spot)
+
+-- What it sees is a building.
+query fs_seen_bd(U: own_unit): bool tier seen = enemy_type(fs_seen(U)).speed <= 0
+
+-- A mobile is in view while its attack order stands elsewhere: the order is turned onto it.
+query fs_switch(U: own_unit): bool tier seen =
+    fs_fires(U) and not fs_seen_bd(U)
+    and current_command(U) = task_attack
+    and (command_at(U) = none or dist(command_at(U), enemy_pos(fs_seen(U))) > bar.fs_retarget_elmos)
+    and not lr_walk(U)
+    and not sg_holds(U)  -- the siege holds its fire
+
+-- A building in view is fired at by order, renewed now and then, and not left to the engine's own choice.
+query fs_bd_due(U: own_unit): bool tier seen =
+    fs_fires(U) and fs_seen_bd(U) and not fs_bdm(U)
+    and (current_command(U) != task_attack or command_at(U) = none
+         or dist(command_at(U), enemy_pos(fs_seen(U))) > bar.one_elmos)  -- a building stands still: a neighbour of a dead one is not it
+    and not lr_walk(U)
+    and not sg_holds(U)  -- the siege holds its fire
+
+-- Nothing in view: it shells the place of a remembered building in range.
+query fs_gf_due(U: own_unit): bool tier remembered =
+    not fs_flee(U) and not fs_wd(U) and fs_seen(U) = none and fs_known(U) != none
+    and (current_command(U) != task_attack or command_at(U) = none
+         or dist(command_at(U), enemy_pos(fs_known(U))) > bar.one_elmos)  -- a building: see fs_bd_due
+    and not lr_walk(U)
+    and not sg_holds(U)  -- the siege holds its fire
+    and not fs_cld(U)
+
+-- It shells its known building's place now.
+query fs_gf_on(U: own_unit): bool tier remembered =
+    fs_seen(U) = none and fs_known(U) != none and gun_on(U, fs_known(U))
+
+-- The gun's attack order stands at E: any gun, the far static ones too.
+query gun_on(U: own_unit, E: enemy): bool tier remembered =
+    current_command(U) = task_attack and command_at(U) != none
+    and dist(command_at(U), enemy_pos(E)) <= bar.fs_retarget_elmos
+-- It shelled E for its window and nothing confirmed the building meanwhile.
+query gf_futile_at(U: own_unit, E: enemy): bool tier remembered =
+    fs_gfe(E) and since(fs_gfe(E)) >= gf_win(U) and last_seen_s(E) >= gf_win(U)
+-- How long it may shell without a confirmation: a fixed time, or a few of its own volleys where they take longer; a far
+-- gun lrt_blind_s (about five shots; the first may leave it many seconds after the order).
+query gf_win(U: own_unit): s =
+    bar.gtw_volleys * type_of(U).reload_time                               if gtw_on(U);
+    bar.lrt_blind_s                                                        if lrt_gun(U);
+    max(bar.fs_gf_blind_s, bar.fs_gf_volleys * type_of(U).reload_time)     otherwise
+
+-- A radar contact to fire at (fs_blip), when its order does not stand there already.
+query fs_bl_due(U: own_unit): bool tier remembered =
+    not fs_flee(U) and not fs_wd(U) and fs_seen(U) = none and fs_known(U) = none and fs_blip(U) != none
+    and (current_command(U) != task_attack or command_at(U) = none
+         or dist(command_at(U), enemy_pos(fs_blip(U))) > bar.fs_retarget_elmos)
+    and not lr_walk(U)
+    and not sg_holds(U)  -- the siege holds its fire
+    and not fs_cld(U)
+
+-- A threat in sight: a known armed enemy on the ground or at sea, seen or on radar now, within the distance a gun looks for
+-- its next target.
+query fs_sees_foe(U: own_unit): bool tier remembered =
+    some E in enemies_near(pos(U), bar.fs_seek_elmos) : last_seen_s(E) <= bar.fs_blip_s and armed_foe(E)
+
+-- It has no target and waits, fs_wait_s at most: not with a threat in sight, and not once its group has moved on.
+query fs_waits(U: own_unit): bool =
+    noted(U, fs_last) != none and noted_s(U, fs_last) <= bar.fs_wait_s and not fs_left(U) and not fs_sees_foe(U)
+query fs_left(U: own_unit): bool = dist(pos(U), fs_lead_pt(U)) > type_of(U).ground_range * bar.fs_follow_share
+query fs_stays(U: own_unit): bool = fs_has(U) or fs_waits(U)
+
+query fs_free_now(U: own_unit): bool = not fs_flee(U) and not fs_wd(U) and not fs_has(U) and not fs_hld(U)
+                                       and not lwn_bu(U)  -- a unit bombarding from the shore neither relocates, follows nor faces
+
+query fs_call_go(U: own_unit): point = cmf_go(U, fs_call_pt(U))
+
+-- The post to fire at E from.
+query fs_post_at(U: own_unit, E: enemy): point tier remembered = post_at(U, enemy_pos(E), bar.fs_post_share)
+
+-- Out of every known tower's reach.
+query fs_safe(P: point): bool tier remembered =
+    count({T in enemies_near(P, bar.fs_look_elmos) :
+             foe_tower(T) and in_reach(P, T, bar.fs_fear_elmos)}) = 0
+
+-- The target to walk to: the most valuable known one within a walk whose post is safe; a gun with free shots also takes a
+-- contact without a type, below every typed target.
+-- U takes E as a target: a ground enemy known well enough, or one of no known type that it may shell.
+query fs_takes(U: own_unit, E: enemy): bool tier remembered =
+    enemy_type(E) != none and not enemy_type(E).air
+    and (enemy_type(E).speed <= 0 and last_seen_s(E) <= bar.fs_known_s or last_seen_s(E) <= bar.fs_seen_s)
+    or fs_rc_free(U) and enemy_type(E) = none and last_seen_s(E) <= bar.fs_seen_s and fs_rc_ok(E)
+query fs_next(U: own_unit): enemy tier remembered =
+    argmax over E in ({E in enemies_near(pos(U), bar.fs_seek_elmos) : fs_takes(U, E) and fs_safe(fs_post_at(U, E))}
+                      - hit_cant(U))
+      of next_v(E)
+  with     next_v(E: enemy): metal tier remembered = (fs_value(E)                            if enemy_type(E) != none;
+              fs_rc_n(E) * bar.fs_rc_contact_metal   otherwise)
+query fs_post(U: own_unit): point tier remembered = cmf_go(U, fs_post_at(U, fs_next(U)))
+
+-- Our line units stand there in some strength.
+query fs_covered(P: point, M: metal): bool =
+    (sum over O in {O in own(combat) : O.done and not fs_class(O) and unit_is(O, armed_mobile)
+                                       and not type_of(O).air and unit_within(O, P, bar.fs_lead_elmos)}
+       of type_of(O).cost) >= M
+-- A gun goes to a post of its own only where the cover is worth the gun.
+query fs_post_ok(U: own_unit): bool = fs_next(U) != none
+    and fs_covered(fs_post(U), max(bar.fs_cover_metal, type_of(U).cost))
+
+-- The point a gun follows: its attack's spot once it has gone in, its stage while it gathers, else its held place on our
+-- line.
+query fs_lead_pt(U: own_unit): point = cq_gm_lead else gpo_held(U)
+query cq_gm_lead: point tier remembered =
+    cq_gm_spot              if cq_gm_spot != none and cq_fli(cq_gm_spot);
+    cq_stage_k(cq_gm_spot)  if cq_gm_spot != none
+
+-- Follow: no target, no post to take, and the point it follows is far. Not while an attack group has a spot: then the call
+-- decides. It walks back to its held post, never into a known tower's reach.
+query fs_follow_due(U: own_unit): bool =
+    fs_free_now(U) and not rlt_held(U)
+    and (lines_up or not fs_waits(U)) and fs_safe(gpo_post(U)) and not gpo_out(U)
+    and m_merge_due(U, gpo_post(U))
+    and not lr_back(U) and not lr_back_due(U)
+    and not fs_cld(U)
+    and (cq_gm_spot = none)
+    and fnt_lets(U, gpo_post(U))  -- never behind itself
+  -- While it waits it lines up: it walks to its place behind the group when that is somewhat off.
+  with     lines_up = dist(pos(U), fs_lead_pt(U)) > type_of(U).ground_range * bar.fs_line_share and fs_waits(U)
+
+-- ---- the guns' place behind the group's front -----------------------------------------------------------------------
+
+-- Our finished line units (no gun, ship or aircraft).
+query gpo_line: set(own_unit) =
+    {O in own(combat) : O.done and not fs_class(O) and unit_is(O, armed_mobile) and not type_of(O).air
+                        and not sea_type(type_of(O))}
+query gpo_strength(O: own_unit): metal =
+    sum over X in {X in gpo_line : unit_within(X, pos(O), bar.fs_lead_elmos)} of type_of(X).cost
+-- The gun front: at the head of our line (gpo_head) the foremost of it that has a gun's price in line metal around it;
+-- before there is a front, the army's point.
+query gpo_lead(M: metal): own_unit tier remembered = gpo_lead_at(gpo_head, M)
+query gpo_lead_at(H: own_unit, M: metal): own_unit tier remembered =
+    argmin over O in {O in gpo_line : unit_within(O, pos(H), bar.fnt_ring_elmos) and gpo_strength(O) >= M} of fnt_uw(O)
+        if H != none
+-- A second fight: another part of our line as strong as a head must be, with an armed enemy in sight, too far
+-- from the head for one gun to cover both. The guns nearest to it, gpo_two_share of all, have their front there.
+query gpo_two: own_unit kept tier remembered =
+    argmin over O in {O in gpo_line : not unit_within(O, pos(gpo_head), bar.gpo_two_elmos) and unit_within(O, pos(gpo_head), bar.gpo_two_far_elmos)
+                                      and gpo_mass(O) >= max(bar.fnt_go_share * gpo_line_metal, bar.fnt_min_metal) and fs_sees_foe(O)} of fnt_uw(O)
+        if gpo_head != none
+query gpo_guns_n: 1 kept tier remembered = count(fs_units)
+query gpo_second(U: own_unit): bool kept tier remembered =
+    gpo_two != none
+    and count({G in fs_units : dist(pos(G), pos(gpo_two)) < dist(pos(U), pos(gpo_two))}) + 1 <= bar.gpo_two_share * gpo_guns_n
+-- The head of our line alone, by the front's own measure (fnt_go_share): the guns count nothing, or a heap of them
+-- would be the head itself and have no front to go to.
+query gpo_line_metal: metal kept tier remembered = sum over X in gpo_line of type_of(X).cost
+query gpo_mass(O: own_unit): metal kept tier remembered =
+    sum over X in {X in gpo_line : unit_within(X, pos(O), bar.fnt_ring_elmos)} of type_of(X).cost
+query gpo_head: own_unit kept tier remembered =
+    argmin over O in {O in gpo_line : gpo_mass(O) >= max(bar.fnt_go_share * gpo_line_metal, bar.fnt_min_metal)} of fnt_uw(O)
+query gpo_cover(U: own_unit): metal = max(bar.fs_cover_metal, type_of(U).cost)
+-- ... and of an attack: the foremost such unit among its own members
+query gpo_of(S: point, M: metal): own_unit tier remembered =
+    argmin over O in {O in tv_units(S) : O in gpo_line and gpo_strength(O) >= M} of dist(pos(O), S)
+-- Whom a gun with an attack (cq_gm_spot) stands behind: that attack's own front, the army's while it has none.
+query gpo_ahead(U: own_unit): own_unit = gpo_of(cq_gm_spot, gpo_cover(U)) else gpo_lead(gpo_cover(U))
+-- The held place is taken from the army's front, attack or not.
+query gpo_front(U: own_unit): point tier remembered =
+    pos(gpo_lead_at(gpo_two, gpo_cover(U))) if gpo_second(U) and gpo_lead_at(gpo_two, gpo_cover(U)) != none;
+    pos(gpo_lead(gpo_cover(U))) if gpo_lead(gpo_cover(U)) != none;
+    m_army_point                if gpo_head = none
+-- The held place: a new one counts only when the gun front lay gpo_shift_share of the gun's range from it for gpo_shift_s
+-- without a break.
+query gpo_far(U: own_unit): bool tier remembered =
+    noted(U, gpo_place) != none and gpo_front(U) != none and dist(gpo_front(U), noted(U, gpo_place)) >= type_of(U).ground_range * bar.gpo_shift_share
+query gpo_new(U: own_unit): bool tier remembered =
+    gpo_front(U) != none
+    and (noted(U, gpo_place) = none
+         or gpo_far(U) and gpo_off(U) and since(gpo_off(U)) >= bar.gpo_shift_s and noted_s(U, gpo_place) >= bar.gpo_shift_s)
+query gpo_held(U: own_unit): point tier remembered = noted(U, gpo_place) else pos(U)
+-- The post: gpo_back_share of its range behind the held place on the way home; with no held place where it stands.
+query gpo_post(U: own_unit): point tier remembered =
+    cmf_go(U, toward(gpo_held(U), my_start(self), type_of(U).ground_range * bar.gpo_back_share)) if noted(U, gpo_place) != none;
+    pos(U)                                                                                       otherwise
+-- At the firing post it relocated to; it stays there until it has been there fs_wait_s and had no target for as long,
+-- then back to the held post. The target is asked, not the last shot: a slow gun takes seconds to reload.
+query gpo_at_reloc(U: own_unit): bool =
+    noted(U, gpo_reloc_at) != none and dist(pos(U), noted(U, gpo_reloc_at)) <= bar.mil_arrive_elmos
+query gpo_out(U: own_unit): bool =
+    gpo_at_reloc(U) and dist(noted(U, gpo_reloc_at), gpo_post(U)) <= type_of(U).ground_range * bar.gpo_reloc_share
+    and not (gpo_there(U) and since(gpo_there(U)) >= bar.fs_wait_s
+             and not (noted(U, fs_last) != none and noted_s(U, fs_last) <= bar.fs_wait_s))
+query fs_face_to(U: own_unit): point = toward(pos(U), face_pt, bar.fs_face_elmos)
+  with     face_pt: point tier remembered = (enemy_pos(face_foe) if face_foe != none; far_side                otherwise)
+           -- Where it faces: the nearest known armed enemy, else the enemy's side.
+           face_foe: enemy tier remembered = argmin over E in {E in enemies_near(pos(U), bar.fs_seek_elmos) :
+                                 armed_foe(E)}
+               of dist(enemy_pos(E), pos(U))
+
+-- ---- the spotter, and joining a friend's fire -----------------------------------------------------------------------
+
+-- The gun this spotter looks for.
+query fs_sp_charge(G: own_unit): own_unit =
+    argmin over A in {A in own(combat) : fs_sp_of(G, A) and not trk_sp_no(A)} of since(fs_sp_of(G, A))
+query fs_spotters: set(own_unit) =
+    {G in own(combat) : sendable(G) and fs_sp_charge(G) != none}
+query fs_sp_covered(A: own_unit): bool = count({G in fs_spotters : fs_sp_charge(G) = A}) > 0
+
+-- What the spotter looks at: the gun's remembered building, else what the gun sees.
+query fs_sp_target(A: own_unit): enemy tier remembered =
+    fs_known(A) else fs_seen(A)
+
+query fs_sp_aim(G: own_unit): enemy tier remembered = fs_sp_target(fs_sp_charge(G))
+query fs_sp_post(G: own_unit): point tier remembered =
+    toward(enemy_pos(fs_sp_aim(G)), pos(fs_sp_charge(G)), sp_dist)
+      if fs_sp_aim(G) != none;
+    pos(fs_sp_charge(G)) otherwise
+  -- How far from the target the spotter stands: out of its reach where the spotter's own sight allows, else at the edge of
+  -- its sight, never nearer than fs_sp_dist_elmos.
+  with     sp_dist: elmos tier remembered = (max(bar.fs_sp_dist_elmos,
+                  min(enemy_type(fs_sp_aim(G)).ground_range + bar.fs_sp_pad_elmos,
+                      type_of(G).sight - bar.fs_sp_edge_elmos))
+                if fs_sp_aim(G) != none
+                   and enemy_type(fs_sp_aim(G)) != none;
+              bar.fs_sp_dist_elmos otherwise)
+
+-- Fire support joins a friend's fire (fs_as_due): a unit with nothing to shoot takes a safe post on the line between the
+-- nearest firing friend and its target, where its own guns reach.
+query fs_ax(A: own_unit): enemy tier remembered =
+    argmin over E in {E in enemies_near(pos(A), type_of(A).ground_range) :
+                        last_seen_s(E) <= bar.fs_blip_s and (enemy_type(E) = none or not enemy_type(E).air)}
+      of dist(enemy_pos(E), pos(A))
+query fs_ally(U: own_unit): own_unit tier remembered =
+    argmin over A in {A in firers : A != U and unit_within(A, pos(U), bar.fs_assist_elmos)
+                                       and dist(enemy_pos(fs_ax(A)), pos(U)) > type_of(U).ground_range}
+      of dist(pos(A), pos(U))
+  with     firers: set(own_unit) = {A in own(combat) + own(defence) : A.done and type_of(A).dps > 0
+                                                and fired_s(A) <= bar.fs_assist_fire_s and fs_ax(A) != none}
+query fs_as_post(U: own_unit): point tier remembered =
+    cmf_go(U, toward(enemy_pos(fs_ax(fs_ally(U))), pos(fs_ally(U)),
+                     min(type_of(U).ground_range * bar.fs_post_share,
+                         dist(enemy_pos(fs_ax(fs_ally(U))), pos(fs_ally(U))))))
+query fs_as_due(U: own_unit): bool tier remembered =
+    fs_free_now(U) and not rlt_held(U) and fs_ally(U) != none
+    and fs_safe(fs_as_post(U))
+    and (dist(fs_as_post(U), pos(fs_ally(U))) <= bar.fs_assist_cover_elmos or fs_covered(fs_as_post(U), bar.fs_cover_metal))
+    and m_due(U, fs_as_post(U))
+    and not lr_back(U) and not lr_back_due(U)
+    and not fs_cld(U)
+
+-- ---- the step back of the long-range units --------------------------------------------------------------------------
+
+query lr_foe(U: own_unit): enemy tier remembered =
+    shooter else foe_near
+  -- The known enemy that hit the unit: armed, it hit ours lately, and its range reaches the unit.
+  with     shooter: enemy tier remembered = argmin over E in {E in enemies_near(pos(U), bar.uf_look_elmos) :
+                                 enemy_hit_s(E) <= bar.uf_win_s and armed_foe(E) and in_reach(pos(U), E, bar.uf_zone_elmos)}
+               of dist(pos(U), enemy_pos(E))
+           foe_near: enemy tier remembered = argmin over E in {E in enemies_near(pos(U), bar.uf_look_elmos) : armed_foe(E)}
+               of dist(pos(U), enemy_pos(E))
+query lr_back_pt(U: own_unit): point tier remembered =
+    cmf_go(U, away_from(pos(U), enemy_pos(lr_foe(U)), lr_step))
+  -- How far a hit gun steps back: a share of its own range; from a tower and from a foe of about equal range, out of that
+  -- foe's range.
+  with     lr_step: elmos tier remembered = (max(type_of(U).ground_range * bar.lr_step_share,
+                  enemy_type(lr_foe(U)).ground_range + bar.lr_out_pad_elmos - dist(pos(U), enemy_pos(lr_foe(U))))
+                if lr_foe(U) != none and enemy_type(lr_foe(U)) != none
+                   and (enemy_type(lr_foe(U)).ground_range >= bar.lr_eq_share * type_of(U).ground_range
+                        or enemy_type(lr_foe(U)).speed <= 0);
+              type_of(U).ground_range * bar.lr_step_share otherwise)
+
+-- A fire-support gun that is hit steps back from the shooter, else from the nearest armed enemy; each new hit steps it
+-- again. A foe at its feet is the withdrawal's case (fs_flee).
+query lr_back_due(U: own_unit): bool =
+    U in fs_units and m_hit_now(U) and lr_foe(U) != none
+    and lr_back_pt(U) != none and due_by(U, lr_back_pt(U), bar.one_elmos, bar.mil_reorder_elmos)
+    and not lr_close(U)
+
+-- For lr_quiet_s after a step the gun does not go forward again; a further step back is free.
+-- The gun still walks its step back: its attack orders wait.
+query lr_walk(U: own_unit): bool = lr_back(U) and current_command(U) = task_move
+
+-- A foe at the gun's feet: it withdraws (fs_flee) instead of stepping back. Not a tower: fs_flee looks only at what moves.
+query lr_close(U: own_unit): bool tier remembered =
+    lr_foe(U) != none and (enemy_type(lr_foe(U)) = none or enemy_type(lr_foe(U)).speed > 0)
+    and dist(pos(U), enemy_pos(lr_foe(U))) < type_of(U).ground_range * bar.lr_near_share
+
+-- ---- the siege of a tower -------------------------------------------------------------------------------------------
+
+-- The gun's post for a siege of the tower T: just inside its own range of it.
+query sg_post(U: own_unit, T: enemy): point tier remembered =
+    cmf_go(U, toward(enemy_pos(T), pos(U), type_of(U).ground_range * bar.sg_fs_share))
+
+-- The tower the gun sieges: the nearest known one it outranges and can damage, from a clear post our line covers.
+query sg_tower(U: own_unit): enemy tier remembered =
+    argmin over T in ({T in enemies_near(pos(U), bar.sg_fs_look_elmos) :
+                          built_tower(T) and last_seen_s(T) <= bar.sg_fs_seen_s
+                          and trk_outranges(U, T)
+                          and type_of(U).ground_range * bar.sg_fs_share
+                              >= enemy_type(T).ground_range + bar.lg_tw_outrange_elmos
+                          and sg_clear(T, sg_post(U, T))
+                          and fs_covered(sg_post(U, T), bar.fs_cover_metal)}
+                       - hit_cant(U))
+      of dist(pos(U), enemy_pos(T))
+  -- The post is out of every other tower's reach, and the root's tower keep-out would let the gun go there: a post it refuses
+  -- would be picked again every think.
+  with     sg_clear(T: enemy, P: point) tier remembered = P = none
+             or count({X in enemies_near(P, bar.sgl_scan_elmos) :
+                         X != T and built_tower(X) and in_reach(P, X, bar.trk_pad_elmos)
+                         and not trk_outranges(U, X)}) = 0
+                and not kout_bad(U, P)
+                and not kout_route_bad(U, P)
+query sg_unit(U: own_unit): bool tier remembered =
+    sg_tower(U) != none and not fs_flee(U) and not fs_wd(U)
+    and not lr_back(U) and not lr_back_due(U)
+query sg_at(U: own_unit): point tier remembered =
+    enemy_pos(sg_tower(U)) if sg_tower(U) != none
+query sg_in(U: own_unit): bool tier remembered =
+    sg_unit(U) and dist(pos(U), enemy_pos(sg_tower(U))) <= type_of(U).ground_range
+
+-- The siege holds fire only where the siege tower is the gun's own target (fs_seen/fs_known).
+query sg_holds(U: own_unit): bool tier remembered =
+    sg_in(U) and (sg_tower(U) = fs_seen(U) or sg_tower(U) = fs_known(U))
+query sg_fire_due(U: own_unit): bool tier remembered =
+    sg_in(U) and fgc_ok(U, sg_at(U))
+    and (fs_seen(U) = none or fs_seen(U) = sg_tower(U))
+    and (fs_known(U) = none or fs_known(U) = sg_tower(U))  -- another remembered building is the ground fire's (fs_gf_on)
+    and (current_command(U) != task_attack or command_at(U) = none
+         or dist(command_at(U), enemy_pos(sg_tower(U))) > bar.one_elmos)  -- a building: see fs_bd_due
+    and not fs_cld(U)
+query sg_walk_due(U: own_unit): bool tier remembered =
+    sg_unit(U) and not sg_in(U) and not fs_has(U) and not lwn_bu(U)
+    -- fs_hld does not hold it back: the post is clear and covered (sg_tower)
+    and m_due(U, sg_post(U, sg_tower(U)))
+    and not fs_cld(U)
+
+-- Its attack order stands at an enemy it cannot damage, and no radar contact takes the order over: fs_go stops it.
+query fs_hit_stop(U: own_unit): bool tier remembered =
+    current_command(U) = task_attack and command_at(U) != none
+    and cant_at(command_at(U))
+    and not fs_bl_due(U)
+  with     cant_at(P: point) tier remembered = some E in enemies_near(P, bar.fs_retarget_elmos) : not hit_ok(type_of(U), E)
+
+query asg_post: point =
+    toward(station, my_start(self), bar.asg_back_elmos) if station != none
+  with     station: point = (median_of(field) if count(field) >= bar.asg_army_n)
+           -- The army away from home (guards near our start would pull the median back).
+           field: set(own_unit) =
+             {U in own(combat) : ground_fighter(U) and texts_fit(U) and not fs_class(U) and not unit_is(U, tick)
+                                 and not unit_within(U, my_start(self), bar.asg_home_elmos)}
+
+-- ---- the far static guns --------------------------------------------------------------------------------------------
+
+-- A far static gun, told by its range.
+query lrt_gun(U: own_unit): bool =
+    U.done and type_of(U).speed <= 0 and type_of(U).dps > 0
+    and type_of(U).ground_range >= bar.lrt_min_range_elmos
+query lrt_guns: set(own_unit) = {U in own(defence) + own(combat) + own(other) : lrt_gun(U)}
+
+-- What it may fire at: known enemy buildings in range that it can damage and that are not taken as gone.
+query lrt_cands(U: own_unit): set(enemy) tier remembered =
+    {E in enemies_near(pos(U), type_of(U).ground_range) :
+        enemy_type(E) != none and enemy_type(E).speed <= 0 and not enemy_type(E).air
+        and (last_seen_s(E) <= bar.fs_known_s or lt_is(E)) and not dmf_dead(E)
+        and (enemy_class(E) = defence or enemy_class(E) = factory or enemy_class(E) = extractor
+             or enemy_class(E) = energy_maker or enemy_class(E) = other)}
+    - hit_cant(U)
+
+-- Its shell gets to E: no ground in the low arc.
+query lrt_free(U: own_unit, E: enemy): bool kept tier remembered =
+    not lrt_noway(U, E) and arc_clear(type_of(U), pos(U), enemy_pos(E))
+-- The buildings it may fire at now: it gets there, and it sees it or the ground fire's rule lets it shell the place; a long
+-- tower also when it was seen long ago.
+query lrt_static(U: own_unit): set(enemy) tier remembered = {E in lrt_cands(U) : lrt_may(U, E)}
+query lrt_may(U: own_unit, E: enemy): bool tier remembered =
+    (in_view(E) or E in fs_known_set(U) or lt_is(E) and not fs_gf_gone(E)) and lrt_free(U, E)
+    and not lrt_dud(U, E)
+-- One of ours sees the place (radar alone reads no health).
+query lrt_sees(E: enemy): bool tier remembered =
+    some V in own(combat) + own(constructor) + own(commander) + own(other) + own(defence) + own(factory) + own(extractor) + own(spy) :
+      V.done and unit_within(V, enemy_pos(E), bar.dmf_sight_share * type_of(V).sight)
+-- With no building left, a moving enemy the shell cannot miss: seen now, and it cannot leave the blast while the shell
+-- flies. No aircraft.
+query lrt_movers(U: own_unit): set(enemy) tier remembered =
+    {E in enemies_near(pos(U), type_of(U).ground_range) :
+        in_view(E) and enemy_type(E) != none and enemy_type(E).speed > 0 and not enemy_type(E).air
+        and type_of(U).shot_speed != none and type_of(U).shot_speed > 0
+        and enemy_type(E).speed * (dist(pos(U), enemy_pos(E)) / type_of(U).shot_speed) <= bar.lrt_blast_elmos
+        and arc_clear(type_of(U), pos(U), enemy_pos(E))}
+    - hit_cant(U)
+
+-- The dearest of the enemy's long towers (lt_is) among them.
+query lt_aim(U: own_unit): enemy tier remembered =
+    argmax over E in {E in lrt_static(U) : lt_is(E)} of enemy_cost(E)
+-- Its target: first what blocks our airlift (lfd_bld), then the dearest long tower, then the building it already fires
+-- at, so that the turret does not swing, then the dearest building; a moving target only when there is no building.
+query lrt_tgt(U: own_unit): enemy tier remembered =
+    (argmax over E in {E in lrt_static(U) : lfd_bld(E)} of enemy_cost(E))
+      else lt_aim(U) else lrt_cur(U)
+      else (argmax over E in lrt_static(U) of enemy_cost(E))
+      else (argmin over E in {E in lrt_movers(U) : gun_on(U, E)} of dist(command_at(U), enemy_pos(E)))
+      else (argmax over E in lrt_movers(U) of enemy_cost(E))
+query lrt_cur(U: own_unit): enemy tier remembered =
+    argmin over E in {E in lrt_static(U) : gun_on(U, E)} of dist(command_at(U), enemy_pos(E))
+
+-- ---- on the way to a post; the keys of the two tasks ----------------------------------------------------------------
+
+-- The gun is on its way to a post and neither relocates again, follows nor faces. The hold ends with the walk: a gun that
+-- stands idle has arrived, or its walk never began. It ends early when the post serves no more.
+query rlt_held(U: own_unit): bool =
+    fs_rl(U) and not U.idle and not stale
+  -- The hold no longer serves: its noted target is gone. A hold without a noted target is never stale.
+  with     stale tier remembered = fs_rl(U) and rlt_tgtm(U) and (tgt_of = none or not tgt_ok(tgt_of))
+           -- The most recently noted target of the unit's hold (the marks of an earlier post may still live).
+           tgt_of: enemy tier remembered = argmin over E in {E in enemies(remembered) : rlt_tgt(U, E)} of since(rlt_tgt(U, E))
+           -- The noted target still counts: not taken as gone, and known as fs_next asks of a new one.
+           tgt_ok(E: enemy) tier remembered = E != none and not dmf_dead(E) and fs_takes(U, E)
+
+-- The spotter's post is held by a tower: it is not walked to.
+query trk_sp_bad(G: own_unit): bool tier remembered =
+    (holds_x(G, fs_sp_post(G), sp_let) != none) or (sp_can and tzone_bad(G, fs_sp_post(G)))
+  -- A tower that holds P against U, leaving out X, the one the gun is to break.
+  with     holds_x(U: own_unit, P: point, X: enemy): enemy tier remembered =
+             argmin over T in {T in enemies_near(P, bar.trk_scan_elmos) : T != X and built_tower(T)
+                                                                        and in_reach(P, T, bar.trk_pad_elmos)
+                                                                        and not trk_outranges(U, T) and not trk_strong(T)}
+               of dist(enemy_pos(T), P)
+           -- The one tower whose reach does not forbid the spotter's post: the gun's own target, which the gun outranges.
+           sp_let: enemy tier remembered = (fs_sp_aim(G) if fs_sp_aim(G) != none
+                                               and trk_outranges(fs_sp_charge(G), fs_sp_aim(G)))
+           -- The gun's spotter could see its target from out of the target's reach.
+           sp_can tier remembered = fs_sp_aim(G) = none
+             or type_of(G).sight - bar.fs_sp_edge_elmos
+                >= enemy_type(fs_sp_aim(G)).ground_range + bar.tzone_pad_elmos
+
+query fire_keys(Pl: player): set(own_unit) = fs_units
+
+query fs_sp_kept(G: own_unit, A: own_unit): bool = sp_suit and (fs_sp_charge(G) = none or fs_sp_charge(G) = A)
+  -- A spotter: a Tick, a Rover or another cheap ground unit.
+  with     sp_suit = sendable(G) and not type_of(G).air and type_of(G).speed > 0 and not fs_class(G)
+             and (unit_is(G, tick) or unit_is(G, rover) or type_of(G).cost <= bar.fs_sp_max_metal)
+             and hp_share(G) >= bar.fs_sp_min_hp
+query fsp_keys(Pl: player): set(own_unit) =
+    {A in fire_keys(Pl) : fs_sp_covered(A) or fsp_wants(A) and (room or live(gun_spotter, A))}
+  -- It wants an eye: it is blind, has no spotter yet, and none was barred by a tower.
+  with     fsp_wants(A: own_unit) = blind(A) and not fs_sp_covered(A) and not trk_sp_no(A)
+           room = count(fs_spotters) < bar.fs_sp_max
+           -- A gun that needs an eye: a remembered building in range, nothing in view.
+           blind(A: own_unit) = fs_seen(A) = none and fs_known(A) != none

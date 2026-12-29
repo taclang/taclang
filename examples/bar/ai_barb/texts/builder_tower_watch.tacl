@@ -1,0 +1,38 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- builder > tower_watch: the two tower rules that belong to no single tower job: the gap kept between two builders
+-- walking to towers, and the second turret toward a mass at a guarded extractor.
+
+tactic tower_watch "towers outside the tower jobs' lives: the fence's gap between two walking builders, the second Sentry toward a mass at a guarded extractor"
+  runs     fnc_ord_stop, pr_tower
+
+-- Two builders ordered in the same think cannot see each other's order. When both walk to ground towers too near each
+-- other, the one farther from its place stops, before it has begun anything.
+rule fnc_ord_stop "of two builders walking to ground towers within the gap, the one farther from its place stops"
+  twin     com
+  do       stop(unit: B) for B in {RX in own(constructor) + own(commander) : not com_is(RX)} if ord_give(B)
+  priority P2
+  with     ord_give(B: own_unit) = now() >= bar.op_window_s and ord_walk(B)
+             and (some V in own(constructor) + own(commander) :
+                     V != B and ord_walk(V) and dist(command_at(V), command_at(B)) <= fnc_gap
+                     and (dist(pos(B), command_at(B)) > dist(pos(V), command_at(V))
+                          or dist(pos(B), command_at(B)) = dist(pos(V), command_at(V))
+                             and B = argmax over X in {X in own(constructor) + own(commander) : X = B or X = V} of dist(pos(X), command_at(X))))
+           ord_walk(B: own_unit) = B.done and not B.idle and current_command(B) = task_build and command_type(B) != none
+             and fnc_tower_t(command_type(B)) and command_at(B) != none and not in_build_range(B, command_at(B))
+
+-- While we answer a mass, the extractor with a tower nearest to it gets a Sentry on the mass's side, until
+-- pr_post_towers_n towers stand there.
+rule pr_tower "the extractor nearest an enemy mass gets one more Sentry"
+  when     tower_b != none
+  do       build(unit: tower_b, type: option_of(tower_b, sentry),
+                 at: toward(pos(pr_post_u), pr_ref, bar.pr_tower_step_elmos), search: bar.pr_tower_search_elmos)
+  priority P1
+  with     tower_b: own_unit =
+             (argmin over B in {B in ready_builders : option_of(B, sentry) != none and flc_job_ok(B, pos(pr_post_u))}
+                  of dist(pos(B), pos(pr_post_u))
+                  if tower_due)
+           tower_due = pr_live and pr_post_u != none and now() >= bar.pr_tower_from_s and post_towers < bar.pr_post_towers_n
+           post_towers: 1 =
+             (count({D in own(defence) : type_of(D).dps > 0 and unit_within(D, pos(pr_post_u), bar.bgd_tower_elmos)})
+                  if pr_post_u != none;
+              0 otherwise)

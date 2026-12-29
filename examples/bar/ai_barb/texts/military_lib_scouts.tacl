@@ -1,0 +1,198 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- Shared names of the military tasks: the scouts. Where they go, what is dangerous to them, their snipes and their
+-- answers at our economy.
+
+-- The snipe: a scout on its walk stops for an enemy extractor or constructor that it can kill within seconds.
+enum        ob_note { ob_pt };              -- an opening scout's patrol point, noted
+
+-- ---- the scouts' walk -----------------------------------------------------------------------------------------------
+
+define sc_now: bool = now() >= bar.sc_from_s
+
+query sc_points: set(point) = metal_spots() + {far_side} + pts
+  -- The sea scout's goals. Wet cells only: on a map without sea these cells are dry land, and a land scout must not gain
+  -- goals there.
+  with     pts: set(point) = {P in area_cells(mg_ship_type, mg_ship_site, bar.sea_cell_elmos) : wet_at(P)}
+
+query sc_danger(U: own_unit): bool = op_in_danger(U) or hit_s(U) <= bar.sc_hit_s
+
+-- The scouts follow the opening's rules (op_scout_flee, op_scout_go) until the later walk begins (sc_now).
+define op_scout_on: bool = op_opening and not sc_now
+
+-- E can kill the scout: a tower, the commander, or a unit strong enough against it.
+query op_kills(U: own_unit, E: enemy): bool tier seen =
+    enemy_type(E) != none and enemy_type(E).ground_range > 0
+    and (enemy_class(E) = commander or enemy_class(E) = defence
+         or enemy_power(E) >= power(U) * bar.op_scout_beat_share)
+query op_reach_of(U: own_unit, E: enemy): elmos tier seen =
+    min(type_of(U).sight, enemy_type(E).ground_range + bar.op_scout_margin_elmos)
+query op_dangers_at(U: own_unit, P: point): set(enemy) tier seen =
+    {E in enemies_near(P, type_of(U).sight) : op_kills(U, E) and dist(enemy_pos(E), P) <= op_reach_of(U, E)}
+query op_in_danger(U: own_unit): bool = count(op_dangers_at(U, pos(U))) > 0
+
+define op_scout_point: point = toward(far_side, my_start(self), bar.op_scout_short_elmos)  -- the first trip's goal, just short of the enemy's start
+
+-- The scout is on its first trip out: no enemy factory seen yet, its point not reached, not too late.
+query op_out(U: own_unit): bool =
+    not op_fac_seen(far_side) and not op_scout_been(U) and now() < bar.op_scout_out_until_s
+
+query ob_arc(S: elmos, D: 1): point =
+    toward(far_side, aside(toward(far_side, my_start(self), bar.ob_short_elmos), far_side, S, D), bar.ob_short_elmos)
+
+-- The scouts' patrol after the first trip: seven points on an arc before the enemy's base.
+define ob_points: set(point) =
+    {ob_arc(0, 1), ob_arc(bar.ob_step_elmos, 1), ob_arc(bar.ob_step_elmos, -1),
+     ob_arc(bar.ob_step_elmos + bar.ob_step_elmos, 1), ob_arc(bar.ob_step_elmos + bar.ob_step_elmos, -1),
+     ob_arc(bar.ob_step_elmos * bar.ob_far_steps, 1), ob_arc(bar.ob_step_elmos * bar.ob_far_steps, -1)}
+
+query ob_hot(P: point): bool tier remembered =
+    some T in enemies_near(P, bar.sn_look_elmos) :
+        foe_tower(T) and in_reach(P, T, bar.op_scout_margin_elmos)
+
+-- The next patrol point: long out of sight, near, out of towers' reach, no other scout's.
+query ob_goal(U: own_unit): point =
+    argmax over P in cands of ob_age(P) - dist(pos(U), P) / type_of(U).speed * bar.sc_walk_w
+  with     cands: set(point) = {P in ob_points : dist(P, pos(U)) > bar.sc_at_elmos and not ob_hot(P) and not ob_claimed(P)
+                               and reachable(type_of(U), pos(U), P)}
+           ob_age(P: point): s = (since(ob_unseen(P)) if ob_unseen(P); 0 otherwise)
+           ob_claimed(P: point) = some V in m_scouts : V != U and noted(V, ob_pt) != none and noted_s(V, ob_pt) <= bar.ob_keep_s
+                                   and dist(noted(V, ob_pt), P) <= bar.ob_claim_elmos
+query ob_keeps(U: own_unit): bool =
+    noted(U, ob_pt) != none and noted_s(U, ob_pt) <= bar.ob_keep_s and dist(pos(U), noted(U, ob_pt)) > bar.sc_at_elmos
+    and not ob_hot(noted(U, ob_pt))
+
+-- The scout whose turn it is to choose: one a think, so that no two choose the same point.
+query ob_first: own_unit =
+    argmax over V in {V in m_scouts : op_scout_on and not op_out(V) and op_scout_calm(V) and not ob_keeps(V)}
+    of (since(ob_tried(V)) else bar.forever_s)  -- one that never chose goes first
+query ob_new(U: own_unit): bool = U = ob_first and ob_goal(U) != none
+
+query op_scout_calm(U: own_unit): bool = not op_in_danger(U) and not op_scout_fled(U)
+
+-- ---- their snipes and their answers at our economy ------------------------------------------------------------------
+
+-- A unit in any task does not walk as a scout.
+query on_task(U: own_unit): bool =
+    task_of_unit(U) != none
+query sa_eco_near(P: point): 1 =
+    count({X in own(extractor) : X.done and dist(pos(X), P) <= bar.sa_watch_eco_elmos})
+    + count({X in own(energy_maker) : X.done and dist(pos(X), P) <= bar.sa_watch_eco_elmos})
+
+-- The raider a scout answers at our economy: one it outweighs, with no armed unit of ours nearer to it.
+query sa_watch_target(U: own_unit): enemy tier seen =
+    argmin over E in {E in enemies_near(pos(U), bar.sa_watch_elmos) :
+                        mr_armed(E) and enemy_class(E) = combat and sa_eco_near(enemy_pos(E)) > 0
+                        and power_of(type_of(U)) >= bar.sa_watch_beat * enemy_power(E)
+                        and count({O in own(combat) : O != U and O.done and type_of(O).dps > 0 and not m_scout(O)
+                                     and dist(pos(O), enemy_pos(E)) < dist(pos(U), enemy_pos(E))}) = 0}
+      of dist(enemy_pos(E), pos(U))
+
+query sa_sd_ok(U: own_unit): bool = type_of(U).speed > 0 and type_of(U).dps > 0 and type_of(U).ground_range > 0
+
+-- The scouts that may snipe: armed ones, free or already sniping, not just hit.
+query sn_units: set(own_unit) =
+    {U in own(combat) : sendable(U) and m_scout(U) and sa_sd_ok(U) and (free(U) or owned_by(U, own_sn))
+                        and hit_s(U) > bar.sc_hit_s}
+query sn_prey(E: enemy): bool tier seen =
+    enemy_type(E) != none and (enemy_class(E) = extractor or enemy_class(E) = constructor)
+
+-- Something armed of the enemy reaches the target: a finished armed building over it, or an armed mobile seen lately
+-- near it (its commander too).
+query sn_guarded(E: enemy): bool tier remembered =
+    some T in enemies_near(enemy_pos(E), bar.sn_look_elmos) :
+      T != E and enemy_type(T) != none and enemy_type(T).dps > 0 and enemy_type(T).ground_range > 0
+      and not enemy_type(T).air
+      and (enemy_type(T).speed = 0 and foe_built(T)
+             and in_reach(enemy_pos(E), T, bar.sn_tower_pad_elmos)
+           or enemy_type(T).speed > 0 and last_seen_s(T) <= bar.sn_foe_s
+             and dist(enemy_pos(T), enemy_pos(E)) <= bar.sn_safe_elmos)
+
+query sn_cands(U: own_unit): set(enemy) tier seen =
+    {E in enemies_near(pos(U), type_of(U).ground_range + bar.sn_reach_pad_elmos) :
+       sn_prey(E) and in_view(E) and not sn_quit(E) and not sn_guarded(E) and soon(E)
+       and hit_lets(U, E)}
+  with     soon(E: enemy) tier seen = (enemy_hp(E) <= bar.sn_kill_s * dps_on(E)         if enemy_class(E) = extractor;
+              enemy_hp(E) <= bar.sn_kill_builder_s * dps_on(E) otherwise)
+           -- The scouts' damage a second on it: every snipe-able scout within its reach of the target.
+           dps_on(E: enemy): health / s tier seen =
+             sum over V in {V in sn_units : dist(pos(V), enemy_pos(E)) <= type_of(V).ground_range + bar.sn_reach_pad_elmos}
+               of type_of(V).dps
+
+query sn_spot(U: own_unit, E: enemy): point tier remembered =
+    argmin over S in {S in spot_cands : spot_ok(S)} of dist(pos(U), S)
+  -- Eight spots on the circle round the target, every 45 degrees; more would cost over the think's budget.
+  with     spot_cands: set(point) tier remembered =
+             {toward(enemy_pos(E), pos(U), spot_r), away_from(enemy_pos(E), pos(U), spot_r),
+              aside(toward(enemy_pos(E), pos(U), spot_r * bar.sn_cos45), enemy_pos(E), spot_r * bar.sn_cos45, 1),
+              aside(toward(enemy_pos(E), pos(U), spot_r * bar.sn_cos45), enemy_pos(E), spot_r * bar.sn_cos45, -1),
+              aside(toward(enemy_pos(E), pos(U), bar.sn_tiny_elmos), enemy_pos(E), spot_r, 1),
+              aside(toward(enemy_pos(E), pos(U), bar.sn_tiny_elmos), enemy_pos(E), spot_r, -1),
+              aside(away_from(enemy_pos(E), pos(U), spot_r * bar.sn_cos45), enemy_pos(E), spot_r * bar.sn_cos45, 1),
+              aside(away_from(enemy_pos(E), pos(U), spot_r * bar.sn_cos45), enemy_pos(E), spot_r * bar.sn_cos45, -1)}
+           spot_ok(S: point) tier remembered =
+             S != none and threat_at(S, bar.sn_tower_pad_elmos) <= 0 and threat_on_line(pos(U), S, bar.sn_tower_pad_elmos) <= 0
+           spot_r: elmos = type_of(U).ground_range * bar.sn_spot_share
+
+query sn_sp_cands(U: own_unit): set(enemy) tier seen =
+    {E in enemies_near(pos(U), type_of(U).ground_range + bar.sn_reach_pad_elmos) :
+       sn_prey(E) and in_view(E) and not sn_quit(E) and sp_soon(E)
+       and sn_guarded(E) and not guarded_mob(E) and sn_spot(U, E) != none}
+  -- Targets a tower covers, for which the scout has a firing spot: a point in its own range of the target that no known
+  -- armed enemy reaches, on the way there either. This scout alone must kill them soon. Keep them apart from sn_cands
+  -- and sn_snipers: together they pass the step limit.
+  with     sp_soon(E: enemy) tier seen = (enemy_hp(E) <= bar.sn_kill_s * type_of(U).dps         if enemy_class(E) = extractor;
+              enemy_hp(E) <= bar.sn_kill_builder_s * type_of(U).dps otherwise)
+           -- An armed mobile enemy stands near the target: no snipe at all.
+           guarded_mob(E: enemy) tier remembered = some T in enemies_near(enemy_pos(E), bar.sn_look_elmos) :
+               T != E and enemy_type(T) != none and enemy_type(T).dps > 0 and enemy_type(T).ground_range > 0
+               and not enemy_type(T).air and enemy_type(T).speed > 0 and last_seen_s(T) <= bar.sn_foe_s
+               and dist(enemy_pos(T), enemy_pos(E)) <= bar.sn_safe_elmos
+query sn_sp_target(U: own_unit): enemy tier seen = kept_or(sp_kept, argmin over E in sn_sp_cands(U) of enemy_hp(E))
+  with     sp_kept: enemy tier seen = argmin over E in {E in sn_sp_cands(U) : sn_at(U, E)} of enemy_hp(E)
+query sn_sp_snipers: set(own_unit) = {U in sn_units : sn_sp_target(U) != none}
+
+query sn_target(U: own_unit): enemy tier seen = kept_or(sn_kept, argmin over E in sn_cands(U) of enemy_hp(E))
+  -- The target: the one it is on while it stays a target, else the most damaged.
+  with     sn_kept: enemy tier seen = argmin over E in {E in sn_cands(U) : sn_at(U, E)} of enemy_hp(E)
+query sn_snipers: set(own_unit) = {U in sn_units : sn_target(U) != none}
+
+query sd_scouts: set(own_unit) =
+    {U in own(combat) : sendable(U) and m_scout(U) and sa_sd_ok(U) and free_for(U, own_wt)}
+
+-- It threatens an extractor of ours, and the enemy there is not too strong for our scouts.
+query sd_raid_ok(E: enemy): bool tier seen =
+    at_ours and threat_at(enemy_pos(E), bar.sd_group_elmos) <= bar.sd_odds * sd_power
+  -- One of our finished extractors is in its reach.
+  with     at_ours tier seen = some X in own(extractor) : X.done and in_reach_seen(pos(X), E, bar.sd_pad_elmos)
+           -- Our scouts that would answer it, and their power.
+           sd_power: 1 tier seen = sum over V in {V in sd_scouts : dist(pos(V), enemy_pos(E)) <= bar.sd_elmos} of power(V)
+
+-- No other armed enemy is near it.
+query sd_lone(E: enemy): bool tier seen =
+    count({F in enemies_near(enemy_pos(E), bar.sd_lone_elmos) :
+             F != E and enemy_type(F) != none and enemy_type(F).dps > 0 and enemy_type(F).ground_range > 0}) = 0
+-- Our scouts near enough to meet on it.
+query sd_joiners(E: enemy): set(own_unit) tier seen =
+    {V in sd_scouts : dist(pos(V), enemy_pos(E)) <= bar.sd_join_elmos}
+
+query sd_target(U: own_unit): enemy tier seen =
+    argmin over E in {E in enemies_near(pos(U), bar.sd_elmos) :
+                        light(E) and in_view(E)
+                        and (sd_raid_ok(E)
+                             or dist(pos(U), enemy_pos(E)) <= bar.sd_join_elmos and join_ok(E)
+                             or solo_ok(E))}
+      of dist(enemy_pos(E), pos(U))
+  -- An enemy scout or raider: a light armed mobile on the ground or the water.
+  with     light(E: enemy) tier seen =
+             enemy_type(E) != none and enemy_class(E) = combat and not enemy_type(E).air and enemy_type(E).speed > 0
+             and enemy_type(E).dps > 0 and enemy_type(E).ground_range > 0
+             and (m_kind_of(enemy_type(E)) = mk_scout or m_kind_of(enemy_type(E)) = mk_raider
+                  or fast_type(enemy_type(E)))
+           -- Enough scouts of ours can meet on it and outweigh it together.
+           join_ok(E: enemy) tier seen = count(sd_joiners(E)) >= bar.sd_join_min and sd_lone(E)
+             and join_power(E) >= bar.sd_join_beat * enemy_power(E)
+           -- A lone enemy scout or raider that our scout outweighs by itself.
+           solo_ok(E: enemy) tier seen = dist(pos(U), enemy_pos(E)) <= bar.sd_join_elmos and sd_lone(E)
+             and power(U) >= bar.sd_solo_beat * enemy_power(E)
+           -- Keep the sum in a query of its own: `sum over V in S of power(V) >= X` reads as a sum of comparisons and faults.
+           join_power(E: enemy): 1 tier seen = sum over V in sd_joiners(E) of power(V)

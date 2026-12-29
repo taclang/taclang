@@ -1,0 +1,362 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- economy > air_plant: the aircraft plant, and what a store that stays full is spent on: the plant or more construction
+-- turrets beside the factories.
+
+param bar.apl_help_power: number work / s;  -- build power, as the units'
+
+-- Task under economy_manager, spawned last there: the land factories' orders take a builder first.
+tactic air_plant "the aircraft plant: the plant's order, and the choice between it and more construction turrets in a metal glut"
+  rules    P3
+  runs     ap_build, ap_late_build, apl_ask, apl_help, ag_tur_build, ap_queue, ag_tur_queue, ag_note, ap_t2_note
+
+-- The plant comes after our first factories, or when a glut chose it. It stands in the base: aircraft reach everywhere
+-- from there. Only by a builder that can walk to the place (can_build_near).
+goal ap_build "the idle builder nearest our start builds the aircraft plant after the first factories, or when a metal glut chose it"
+  twin     com(B, ap_at, com_build_s(B, T))  -- the commander may build it too
+  each     B in {RX in build_builders : not com_is(RX)} : ap_wanted and option_of(B, aircraft_plant) != none
+                                                          and ap_bank_ok(option_of(B, aircraft_plant)) and not type_of(B).air
+                                                          and can_build_near(B, factory_place)
+                                                          and twin_only(not ap_spot_nearer(B))  -- the commander's near extractors go before the plant
+  where    T = option_of(B, aircraft_plant)
+  score    -dist(pos(B), my_start(self))
+  do       build(unit: B, type: T, at: ap_at, search: bar.ap_search_elmos);
+           mark ap_tried(my_start(self)) for bar.ap_retry_s  -- an aircraft plant was ordered lately (keyed by our start)
+  priority P0
+
+-- On a map closed to land fighters it stands farther out: beside the start it would shut the hovercraft platform's
+-- yard.
+define ap_at: point =
+    toward(my_start(self), map_centre, bar.ap_out_elmos) if mg_closed;
+    factory_place otherwise
+
+-- An open extractor spot that the commander would take itself lies nearer to it than the plant's place.
+define ap_spot_nearer(C: own_unit): bool =
+    some P in queue_places(C) : P in metal_spots() and dist(pos(C), P) < dist(pos(C), factory_place)
+                                and comm_travel_ok(C, P) and flc_job_ok(C, P) and bf_ok(P) and com_qt_go(C, P)
+
+-- The next aircraft plant, after the Gantry: the Seaplane Platform in our own sea, then the Advanced Aircraft Plant
+-- while metal is plenty. Flying builders too (only they build the Advanced plant), so it stands beside ap_build. Its
+-- whole price lies in the store when it is ordered.
+goal ap_late_build "after the Gantry the builder nearest the place builds the next aircraft plant once its whole metal lies in the store"
+  each     B in {RX in build_builders : not com_is(RX)} : ap_late_t(B) != none and ap_late_at(ap_late_t(B)) != none
+                                                          and (not ap_late_t(B).water or sy_reaches(B, ap_late_at(ap_late_t(B))))
+  where    T = ap_late_t(B)
+  score    -dist(pos(B), ap_late_at(T))
+  do       build(unit: B, type: T, at: ap_late_at(T), search: bar.ap_late_search_elmos);
+           mark ap_tried(my_start(self)) for bar.ap_retry_s;
+           mark fac_walk_by(B) for bar.fac_walk_hold_s
+  priority P0
+
+-- The first that is due and that B can build (per builder: a ship that never comes holds back no other plant).
+query ap_late_t(B: own_unit): unit_type =
+    kind_type(armada_seaplane_platform) if ap_plat_due and kind_type(armada_seaplane_platform) in options(B);
+    kind_type(advanced_aircraft_plant_armaap) if ap_aap_due and kind_type(advanced_aircraft_plant_armaap) in options(B);
+    none otherwise
+-- What both wait for: the Gantry (on a closed map a finished advanced factory: no Gantry comes there), no other factory
+-- under way, no stall, and the whole price in the store.
+query ap_late_common(T: unit_type): bool =
+    (some G in own(factory) : G.done and (gantry_fac(G) or mg_closed and unit_is(G, advanced_factory)))
+    and not factory_building and not energy_stalling and not ap_tried(my_start(self)) and metal_stock(self) >= T.cost
+-- The platform: on a water map, once our advanced shipyard stands. Its torpedo aircraft answer ships, so it does not
+-- wait for plenty of metal.
+query ap_plat_due: bool =
+    count({F in own(factory) : unit_is(F, seaplane_platform)}) = 0 and mg_sea_ok
+    and (some F in own(factory) : F.done and type_of(F).water and unit_is(F, advanced_factory))
+    and ap_late_common(kind_type(armada_seaplane_platform))
+
+-- The Advanced Aircraft Plant: only while metal is plenty, for under a fifth of the store the construction turrets help
+-- no ordinary building and its one builder is slow.
+query ap_aap_due: bool =
+    count({F in own(factory) : unit_is(F, advanced_aircraft_plant)}) = 0 and metal_plenty
+    and not prs_on and ap_late_common(kind_type(advanced_aircraft_plant_armaap))  -- none while the enemy presses
+
+query ap_late_at(T: unit_type): point =
+    ap_wet_at(T) if T != none and T.water;
+    ap_land_at(T) if T != none;
+    none otherwise
+-- The place on land: beside the construction turret next to the T1 plant, or the T1 plant's place where that one lies
+-- in a factory's lane. The Advanced Aircraft Plant stands within a construction turret's reach: there, else beside the
+-- turret nearest to it.
+query ap_land_at(T: unit_type): point =
+    apl_by_turret(T, ap_land_base(T)) if type_is(T, advanced_aircraft_plant_armaap);
+    ap_land_base(T) otherwise
+query apl_reached(P: point): bool =
+    some N in own_kind(construction_turret) : N.done and dist(pos(N), P) <= type_of(N).build_range
+query apl_by_turret(T: unit_type, P: point): point =
+    P if apl_reached(P);
+    Q if Q != none and not (some G in own(factory) : cs_in_lane(G, Q));
+    P otherwise
+  with Q: point = apl_near(T, P)
+query apl_near(T: unit_type, P: point): point =
+    build_place(T, pos(argmin over N in {N in own_kind(construction_turret) : N.done} of dist(pos(N), P)),
+                bar.ap_search_elmos) if (some N in own_kind(construction_turret) : N.done)
+query ap_land_base(T: unit_type): point =
+    ap_land_pt(T) if ap_land_pt(T) != none and not (some G in own(factory) : cs_in_lane(G, ap_land_pt(T)));
+    factory_place otherwise
+query ap_land_pt(T: unit_type): point = build_place(T, apt_rep_pt, bar.ap_search_elmos)
+-- The platform's place: to a side of the naval construction turret nearest our advanced shipyard, which helps there, off
+-- the yard's exit; with no such turret behind the yard.
+query ap_wet_yard: own_unit =
+    argmin over F in {F in own(factory) : F.done and type_of(F).water and unit_is(F, advanced_factory)}
+      of dist(pos(F), my_start(self))
+query ap_wet_tur: own_unit =
+    argmin over N in {N in own_kind(naval_construction_turret) : N.done} of dist(pos(N), pos(ap_wet_yard))
+        if ap_wet_yard != none;
+    none otherwise
+query ap_wet_pt(T: unit_type, S: 1): point =
+    build_place(T, aside(pos(ap_wet_tur), pos(ap_wet_yard), bar.ap_wet_side_elmos, S), bar.ap_wet_search_elmos)
+        if ap_wet_tur != none
+query ap_wet_free(P: point): bool = P != none and not (some G in own(factory) : type_of(G).water and cs_in_lane(G, P))
+query ap_wet_at(T: unit_type): point =
+    ap_wet_pt(T, 1)  if ap_wet_free(ap_wet_pt(T, 1));
+    ap_wet_pt(T, -1) if ap_wet_free(ap_wet_pt(T, -1));
+    away_from(pos(ap_wet_yard), door_face_pt(ap_wet_yard), bar.ap_wet_back_elmos) if ap_wet_yard != none and ap_wet_tur = none;
+    none otherwise
+
+-- ---- the one construction aircraft and its plant ----
+-- Only construction aircraft can build the Advanced Aircraft Plant: on a map with no spot for planes exactly one is
+-- alive or in the plant while the Advanced plant is due or begun and not finished; a lost one is replaced every time.
+-- From the frame on every construction turret in reach works on it, and constructors join (T2 first, then T1, the
+-- nearest first; the lift flies one where that is faster) until the build speed on it is apl_help_power; those on rich
+-- spots, on the fusion reactor and under fire stay.
+query apl_frame: own_unit =
+    argmin over F in {F in own(factory) : unit_is(F, advanced_aircraft_plant) and not F.done} of dist(pos(F), my_start(self))
+query apl_cons: set(own_unit) = {U in own(constructor) : type_of(U).air}
+query apl_due: bool =
+    plane_spots() = 0 and (ap_aap_due or apl_frame != none) and count(apl_cons) = 0
+
+query apl_turrets: set(own_unit) =
+    {N in own_kind(any_construction_turret) : N.done and apl_frame != none and in_build_range(N, pos(apl_frame))}
+query apl_rich(V: own_unit): bool =
+    some S in ric_rich : dist(pos(V), S) <= bar.ric_has_elmos
+                         or command_at(V) != none and dist(command_at(V), S) <= bar.spot_elmos
+query apl_fus(V: own_unit): bool =
+    command_type(V) != none and class_of(command_type(V)) = energy_maker and command_type(V).cost >= bar.en_big_metal
+query apl_can(V: own_unit): bool =
+    V.done and not type_of(V).air and type_of(V).speed > 0 and type_of(V).build_power > 0 and not lft_crew_has(V)
+    and not retreating(V) and not flc_held(V) and not sf_b_left(V) and not rp_booked(V) and not trp_stuck(V)
+    and not rs_job(V) and not apl_rich(V) and not apl_fus(V)
+    and (reach_ok(V, pos(apl_frame))
+         or type_is(type_of(V), escorted_builders) and count(own_kind(stork)) > 0)
+-- apl_h: a constructor called to the frame (renewed while it stays fit)
+query apl_helpers: set(own_unit) = {V in own(constructor) : apl_h(V) and apl_can(V)}
+query apl_power: work / s =
+    (sum over V in {V in own(constructor) + own(commander) : command_unit(V) = apl_frame or apl_h(V) and apl_can(V)}
+       of type_of(V).build_power)
+    + (sum over N in apl_turrets of type_of(N).build_power)
+query apl_more: set(own_unit) =
+    {V in own(constructor) : not apl_h(V) and command_unit(V) != apl_frame and apl_can(V)}
+query apl_t2s: set(own_unit) = {V in apl_more : type_of(V).cost >= bar.energizer_cost_metal}
+query apl_next: own_unit =
+    (argmin over V in apl_t2s of dist(pos(V), pos(apl_frame)))
+    else (argmin over V in apl_more of dist(pos(V), pos(apl_frame)))
+-- Those given the order: one a Stork is about to take is left to it.
+query apl_call: set(own_unit) =
+    {V in apl_helpers : not lft_riding(V) and not (apl_far(V) and lft_want(V) and lft_has_free(my_start(self)))}
+query apl_hands: set(own_unit) = apl_turrets + apl_call
+-- A helper too far to build is flown where that saves time (lft_dest): set down beside the frame.
+query apl_far(U: own_unit): bool =
+    apl_h(U) and apl_frame != none and not in_build_range(U, pos(apl_frame))
+query apl_drop: point = toward(pos(apl_frame), my_start(self), bar.lft_side_elmos + bar.lft_side_elmos) if apl_frame != none
+
+-- The call is a rule of its own: with no turret in reach and nobody called yet there is no hand to claim.
+rule apl_ask "while the build speed on the Advanced Aircraft Plant's frame is short one more constructor is called a think"
+  when     apl_frame != none
+  do       mark apl_h(V) for bar.lft_note_s for V in apl_helpers;
+           mark apl_h(V) for bar.lft_note_s for V in {apl_next} if apl_power < bar.apl_help_power and apl_next != none
+  priority P0
+
+rule apl_help "the Advanced Aircraft Plant's frame gets every construction turret in reach and the constructors called"
+  when     apl_frame != none and count(apl_hands) > 0
+  claims   unit(apl_hands, as: own_apl, hold: bar.air_hold_s)
+  do       repair(unit: N, target: apl_frame) for N in apl_turrets if command_unit(N) != apl_frame;
+           assist(unit: V, target: apl_frame) for V in apl_call if command_unit(V) != apl_frame
+  priority P0
+
+-- In a glut every constructor may be busy: then the plant is queued behind a job, and nobody is taken off its work.
+goal ap_queue "in a metal glut that chose air, with no idle builder, the busy constructor nearest our start queues the aircraft plant behind its job"
+  each     B in ag_busy : ap_wanted and ag_air_due
+                          and not (some V in {RX in build_builders : not com_is(RX)} : option_of(V, aircraft_plant) != none
+                                                                                       and can_build_near(V, factory_place))
+                          and option_of(B, aircraft_plant) != none and ap_bank_ok(option_of(B, aircraft_plant))
+                          and can_build_near(B, factory_place)
+  where    T = option_of(B, aircraft_plant)
+  score    -dist(pos(B), my_start(self))
+  do       build(unit: B, type: T, at: factory_place, search: bar.ap_search_elmos, queue: 1);
+           mark ap_tried(my_start(self)) for bar.ap_retry_s
+  priority P1
+
+-- A glut is a metal store above ag_share of its size for ag_s in a row, once ag_fac_n factories stand: the store before
+-- is the opening's. Each glut draws once; with an aircraft plant standing it is always turrets.
+-- ag_hi: the metal store stands above the glut's share (since() is how long)
+-- ag_air: this glut's draw chose the aircraft plant (renewed while the glut holds)
+-- ag_tur: this glut's draw chose construction turrets (renewed while the glut holds)
+-- ag_wait: the glut chose an aircraft plant that does not stand yet (keyed by our start)
+-- ag_full: turrets were ordered at this plant for ag_ask_s and none was begun: the next ones go to another plant (not
+-- while a builder is on its way to it, ag_coming: a far one walks longer than ag_ask_s)
+rule ag_note "a metal store that stays high is a glut; each glut draws the aircraft plant or construction turrets"
+  do       mark ag_hi(my_start(self)) for bar.think_s + bar.think_s if bank_hi;  -- two thinks: with one the mark lapses between renewals and since() starts anew
+           mark ag_air(my_start(self)) for bar.think_s + bar.think_s
+             if ag_glut and (ag_air(my_start(self)) or not ag_tur(my_start(self)) and draw_v < ag_p and not ap_have);
+           mark ag_tur(my_start(self)) for bar.think_s + bar.think_s
+             if ag_glut and (ag_tur(my_start(self)) or not ag_air(my_start(self)) and (draw_v >= ag_p or ap_have));
+           mark ag_wait(my_start(self)) for bar.think_s + bar.think_s if ag_air_due;
+           mark ag_full(F) for bar.ag_full_s for F in ag_strong if ag_asked(F, nanos_at(F)) and since(ag_asked(F, nanos_at(F))) >= bar.ag_ask_s
+             and not ag_coming(F);
+           -- Also where a turret is due at it and no order comes about, for want of a place (nbz_keep refuses one in a
+           -- lane) or of a builder: the next plant's turn for a while.
+           mark ag_open(P) for bar.think_s + bar.think_s for P in ag_rows  -- a free place out of every lane, in reach of the glut's plant
+             if ag_glut and P != none and dist(P, pos(ag_fac)) <= bar.nano_assist_elmos and bf_ok(P) and not cjt_taken(P)
+                and nbz_fac(P, nbz_pad(kind_type(param_kind(bar.nano_kind)))) = none;
+           mark ag_want(ag_fac) for bar.think_s + bar.think_s if ag_rich and ag_tur_due;
+           mark ag_full(ag_fac) for bar.ag_rich_q_s
+             if ag_rich and ag_tur_due and ag_want(ag_fac) and (map_large and ag_spot = none or since(ag_want(ag_fac)) >= bar.ag_ask_s)
+                and count(ag_strong) > 1 and not ag_coming(ag_fac)
+  with     bank_hi =
+             ric_facs >= bar.ag_fac_n
+             and (metal_plenty or metal_cap(self) > 0 and metal_stock(self) > metal_cap(self) * bar.ag_share)  -- or plenty of metal
+           draw_v: 1 = (bar.air_draw if bar.air_draw >= 0; ag_draw_r otherwise)
+
+-- The glut's turrets stand just behind the factory with the fewest near it. Only builders near it go (ag_tur_near), so
+-- that nobody walks across the map. With a full purse (ag_rich) builders come from up to purse_elmos, the nearest first
+-- whether idle or busy (ag_next), purse_orders orders at a time; an order holds until the turret is begun (ag_held:
+-- rbs_rebuild, ske_take, trp_exit and sx_drop leave its builder).
+-- ag_ord: this builder was sent for such a turret
+-- ag_new: the order is a moment old, the game has not taken it up yet
+goal ag_tur_build "in a metal glut whose draw chose turrets, an idle builder adds a construction turret beside a factory"
+  each     B in {RX in build_builders : not com_is(RX)} : ag_tur_due and option_of(B, param_kind(bar.nano_kind)) != none
+                                                          and not type_of(B).air and jk_spot(B) = none and ag_tur_near(B) and ag_can_come(B)
+                                                          and (not ag_rich or B = ag_next)
+  where    T = option_of(B, param_kind(bar.nano_kind))
+  score    -dist(pos(B), pos(ag_fac))
+  do       build(unit: B, type: T, at: ag_tur_at(T), search: bar.task_search_elmos);
+           mark ag_tur_sent(my_start(self)) for bar.ag_tur_s;  -- a glut's turret was ordered lately (keyed by our start)
+           mark ag_asked(ag_fac, nanos_at(ag_fac)) for bar.ag_ask_s if ag_rich;  -- a turret was asked for at this plant while so many stood in its reach
+           mark ag_ord(B) for bar.purse_hold_s if ag_rich;
+           mark ag_new(B) for bar.purse_lag_s if ag_rich
+  owns     infra_class construction
+  priority P0
+
+-- Its place: the nearest free one of the rows behind the plant and at its sides, as for the Gantry's own set (ag_note marks
+-- them: the search is too dear for the goals). A plant without one is passed over at once (ag_full); with one plant only,
+-- the place straight behind it.
+query ag_rows: set(point) =
+    {} if ag_fac = none or not map_large;  -- on a small map the place straight behind it
+    cjt_rows(pos(ag_fac)) + cjt_rows(away_from(pos(ag_fac), my_start(self), bar.gty_ahead_elmos)) otherwise
+query ag_spot: point = argmin over P in {P in ag_rows : ag_open(P)} of dist(P, pos(ag_fac))
+query ag_tur_at(T: unit_type): point = ag_spot else nbz_alt(T, toward(pos(ag_fac), my_start(self), bar.nano_back_elmos), nbz_fix(T, toward(pos(ag_fac), my_start(self), bar.nano_back_elmos)))
+
+-- A queued turret has no frame until its builder reaches it, so the next queued one waits longer (ag_tur_q_s).
+goal ag_tur_queue "in a metal glut that chose turrets, with no idle builder, the busy constructor nearest the factory queues a turret beside it"
+  each     B in ag_busy : ag_tur_due
+                          and (ag_rich and B = ag_next and not (B in build_builders)
+                               or not ag_rich
+                                  and not (some V in {RX in build_builders : not com_is(RX)} : option_of(V, param_kind(bar.nano_kind)) != none
+                                                                                               and ag_tur_near(V) and ag_can_come(V)))  -- a builder another job holds does not count
+                          and option_of(B, param_kind(bar.nano_kind)) != none and ag_tur_near(B) and ag_can_come(B)
+  where    T = option_of(B, param_kind(bar.nano_kind))
+  score    -dist(pos(B), pos(ag_fac))
+  do       build(unit: B, type: T, at: ag_tur_at(T), search: bar.task_search_elmos, queue: 1) if not ag_rich;
+           build(unit: B, type: T, at: ag_tur_at(T), search: bar.task_search_elmos) if ag_rich;
+           mark ag_tur_sent(my_start(self)) for bar.ag_tur_q_s if not ag_rich;
+           mark ag_tur_sent(my_start(self)) for bar.ag_tur_s if ag_rich;
+           mark ag_asked(ag_fac, nanos_at(ag_fac)) for bar.ag_ask_s if ag_rich;
+           mark ag_ord(B) for bar.purse_hold_s if ag_rich;
+           mark ag_new(B) for bar.purse_lag_s if ag_rich
+  priority P1
+
+-- The draw for each glut (keyed by its start); air_draw at 0 to 1 sets it.
+
+query ag_draw_r: 1 = draw uniform(0, 1) once per (t0)
+  with     t0: s = (now() - since(ag_hi(my_start(self))) if ag_hi(my_start(self)); 0 otherwise)
+
+-- None is begun while the enemy presses (prs_on).
+query ap_wanted: bool = not prs_on and not ap_on_way and (ap_first or ap_more)
+  -- One plant, ordered at most every ap_retry_s. The glut's plant waits only for an empty energy store, not for a stall:
+  -- it costs little of a store that size.
+  with     ap_first = not ap_have and not ap_tried(my_start(self))
+             and ((finished_factories >= bar.ap_fac_n or ric_go and finished_factories > 0 and now() >= bar.ric_from_s) and not energy_stalling or ag_air_due and not energy_empty)
+           -- A further plant: the strike lacks more metal than a plant costs, and our income carries one more.
+           ap_more tier remembered = ap_have and abl_t2 and not ap_tried(my_start(self)) and not energy_stalling
+             and count(ap_plants) < bar.abl_plants_n and inc_m >= bar.abl_plant_income_metal * (count(ap_plants) + 1)
+             and not (some F in ap_plants : not F.done)
+             and af_strike_m + (min over F in ap_plants of type_of(F).cost) <= abl_want
+
+-- Metal enough for the plant: ap_bank_share of its cost. Once the first T2 land factory was due, the plant comes first
+-- whatever the store.
+query ap_bank_ok(T: unit_type): bool =
+    metal_stock(self) >= T.cost * bar.ap_bank_share
+    or ap_t2_since(my_start(self)) and not ap_have
+
+query ag_busy: set(own_unit) =
+    {V in own(constructor) : V.done and not V.idle and type_of(V).speed > 0 and not type_of(V).air
+                             and not unit_is(V, construction_turret) and count(options(V)) > 0}
+
+query ag_glut: bool = ag_hi(my_start(self)) and since(ag_hi(my_start(self))) >= bar.ag_s
+query ag_p: 1 = max(bar.ag_min_p, air_chance)
+query ag_air_due: bool = ag_air(my_start(self)) and count({F in ap_plants : F.done}) = 0
+
+-- With a full purse the turrets go to the plants that turn most metal into units: the advanced land plants and the Gantry,
+-- while they build.
+query ag_strong: set(own_unit) =
+    {F in own(factory) : F.done and queue_length(F) > 0 and (gantry_fac(F) or cjt_t2(F)) and nanos_at(F) < bar.ag_near_n
+                         and not ag_full(F)}
+-- Metal has been plenty for ag_s, the store holds ag_rich_metal (a small one: its share), and such a plant takes one
+-- more turret.
+query ag_rich: bool = ag_purse and count(ag_strong) > 0
+query ag_purse: bool =
+    ag_glut and metal_plenty and metal_stock(self) > min(metal_cap(self) * bar.ag_share, bar.ag_rich_metal)
+
+query ag_fac: own_unit =
+    argmin over F in ag_strong of nanos_at(F) * bar.purse_first_metal - type_of(F).cost if ag_rich;  -- the fewest, then the dearer
+    argmin over F in facs of nanos_at(F) * bar.ag_n_metal - type_of(F).cost otherwise
+  -- The factories a glut's turret may stand beside: no T1 factory that rests, and no T2 land factory while those have
+  -- their shared set of turrets.
+  with     facs: set(own_unit) = {F in own(factory) : F.done and not unit_is(F, construction_turret) and not type_of(F).water
+                                  and not t1r_rest(F) and not cjt_t2(F)
+                                  and not (prs_air_silent and ap_fac(F))}  -- a silent aircraft plant gets no turret
+query ag_tur_due: bool =
+    ag_glut and ag_tur(my_start(self)) and not ag_tur_sent(my_start(self)) and ag_fac != none
+    and nanos_ordered < bar.ag_open_n and not energy_empty
+    and (not metal_plenty or energy_keeps_up)  -- a turret without energy spends nothing
+    and (not ag_rich or count({B in own(constructor) : ag_held(B)}) < bar.purse_orders)
+-- B stands near enough to the glut's factory for its turret (cjt_take_elmos; a full purse: purse_elmos).
+query ag_tur_near(B: own_unit): bool = dist(pos(B), pos(ag_fac)) <= ag_reach
+query ag_reach: elmos = bar.purse_elmos if ag_rich; bar.cjt_take_elmos otherwise
+-- With a full purse the next builder to send: the nearest to the plant that may come, idle, or busy with no build.
+query ag_next: own_unit = argmin over B in {B in own(constructor) : ag_may(B)} of dist(pos(B), pos(ag_fac))
+query ag_may(B: own_unit): bool =
+    B.done and type_of(B).speed > 0 and not type_of(B).air and option_of(B, param_kind(bar.nano_kind)) != none
+    and ag_tur_near(B) and ag_can_come(B) and jk_spot(B) = none
+    and (B in build_builders or not B.idle and not unit_is(B, construction_turret) and current_command(B) != task_build)
+-- A full-store order holds: a moment after it, and while its builder is on its way to a turret not begun.
+query ag_held(B: own_unit): bool = ag_ord(B) and (ag_new(B) or ag_unbegun(B))
+query ag_unbegun(B: own_unit): bool =
+    current_command(B) = task_build and command_unit(B) = none and command_type(B) = option_of(B, param_kind(bar.nano_kind))
+query ag_coming(F: own_unit): bool =
+    (some B in own(constructor) : ag_held(B) and command_at(B) != none
+                                                       and dist(command_at(B), pos(F)) <= bar.nano_reach_elmos)
+
+-- No turret order goes to a shut-in builder (trp_shut, lft_shut), to one under way with a Stork, to one that can neither
+-- leave where it stands nor build at the plant from there (alo_can), or, with a full purse, to one the lift has taken
+-- (lft_takes): it would be stopped on its way.
+query ag_can_come(B: own_unit): bool =
+    (not trp_shut(B)) and not lft_shut(B) and not lft_riding(B) and alo_can(B, pos(ag_fac))
+    and not (ag_rich and lft_takes(B))
+
+-- The first T2 land factory comes after the aircraft plant, and waits for it at most ap_t2_wait_s longer than it would
+-- have started (switch_factory's t2_hold). Once the plant is begun or a T2 land factory stands the wait is over
+-- for good: a plant or a factory lost later holds nothing back.
+-- ap_t2_since: the first T2 land factory was first due (keyed by our start)
+-- ap_t2_free: it waits for no aircraft plant any more (keyed by our start)
+rule ap_t2_note "when the first T2 land factory was due, when its wait for the aircraft plant ended, and that our first T2 factory stood"
+  do       mark ap_t2_since(my_start(self)) for bar.forever_s if not ap_t2_since(my_start(self)) and t2_due;
+           mark ap_t2_free(my_start(self)) for bar.forever_s if ap_have or ap_t2_land;
+           mark ap_t2_done(my_start(self)) for bar.forever_s if ap_t2_stands  -- our first T2 factory stood (keyed by our start)
+  with     t2_due = switch_due and not switch_energy_short and not factory_building and ef_t2_ok
+             and eb_switch_b != none and ap_t2_type(next_factory_type(eb_switch_b))
+
+query ap_t2_type(T: unit_type): bool = T != none and type_is(T, advanced_factory) and not T.water and not ap_type_is(T)
+query ap_t2_land: bool = some F in own(factory) : ap_t2_type(type_of(F))
+query ap_t2_stands: bool =
+    some F in own(factory) : F.done and unit_is(F, advanced_factory) and not unit_is(F, advanced_aircraft_plant)

@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# v0's numbers: every value its texts read (`bar.x` is `x` under [bar]) and the host's own ([host]). A starting point,
+# not tuned. Units follow the binding's `param` lines: *_s seconds, *_elmos map units, *_metal and *_energy amounts,
+# *_per_metal energy per metal; anything else (counts, shares) is a plain number.
+
+[bar]
+# The loops' cycles: the root, and every campaign (one think per game second).
+root_s = 2
+think_s = 1
+
+# Opening: extractors the commander builds first, then energy makers, then the factory.
+opener_extractors = 3
+opener_energy_makers = 2
+
+# Places, measured from our start toward the enemy's base: the factory, the towers, the rally point.
+factory_elmos = 350
+tower_elmos = 700
+rally_elmos = 900
+# How far from its place a building may go when the place itself is taken or too tight.
+base_search_elmos = 600
+
+# Economy.
+# Energy is short below this much energy income per metal income, or below this store.
+energy_per_metal = 8
+energy_low_energy = 200
+# At most this many energy makers ordered and not started at once.
+energy_parallel = 1
+# Constructors kept (more when the bank is full).
+constructors_max = 4
+constructors_bank_max = 8
+# The bank is full at this share of the metal storage and at least this much metal.
+bank_full_share = 0.8
+bank_floor_metal = 400
+# Factories at most (the first included).
+factories_max = 3
+# Constructors help a factory while at least this much metal is in store (or energy is unspent, see below).
+help_metal = 100
+# Resources must be spent: a store above its threshold this long is unspent (metal above the full
+# bank, energy above this share of its storage).
+float_s = 20
+energy_float_share = 0.9
+# A spot a builder is sent to counts as taken for spot_hold_s, the place of a refused build for blocked_s.
+spot_hold_s = 45
+blocked_s = 120
+# No extractor where an armed enemy is remembered this close.
+spot_danger_elmos = 700
+
+# Army.
+# A factory gets another unit to make while its queue holds fewer than this.
+factory_queue = 2
+# Fighters within this distance of the rally point count as gathered.
+rally_radius_elmos = 400
+# A wave goes when this many fighters are gathered; its fighters count as in the wave this long after each order.
+wave_size = 8
+wave_s = 90
+
+# Defence.
+# Armed enemies within this distance of our start are intruders.
+base_radius_elmos = 1500
+# A fighter sent against intruders is left to it this long before it is sent again.
+defend_s = 15
+# Towers once this many extractors stand, at most this many.
+towers_after_extractors = 6
+towers_max = 3
+# The commander walks home below this share of its health with enemies within the danger distance, and is left to it this long.
+commander_low_share = 0.5
+danger_elmos = 800
+retreat_s = 20
+# The commander builds nothing farther than this from the start.
+leash_elmos = 1800
+
+[host]
+# How long an enemy unit seen stays remembered after it was last seen.
+memory_s = 60
+# A build order counts as ordered (not started) for at most this long.
+ordered_s = 60
+# Buildings placed by search keep this much room around them.
+spacing_elmos = 32

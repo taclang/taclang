@@ -1,0 +1,186 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > nest_hunt, at a tower nest: every fit fighter goes in at once when they outweigh it, else they stand
+-- out of its reach. military > nest_arty: artillery shells the tower from its own range.
+
+-- A nest of enemy towers near our fighters is stormed: every fit fighter round it stands out of its reach until the group
+-- outweighs its known defence, then all go in at once (nh_hunt).
+tactic nest_hunt(D: enemy) "the storm of a tower nest: the fighters round it go in all at once when they outweigh it, else stand out of its reach"
+  grouped
+  priority P0
+  score    bar.nest_task_score
+  wants    main_group: (fit_n) own_unit as: own_tw
+  give by  dist(pos(U), enemy_pos(D, remembered)) if nh_jfit(U, D)
+  leaves   when not nh_jkeep(U, D)
+  together bar.nh_gather_elmos at stand_at until nh_go  -- by its key: nh_stand is a fault in the think the tower is found gone
+  continue while D in nest_hunt_task_keys(self)
+  -- The task wants every fit fighter, but only while the group could go in: a waiting group does not hold the army.
+  with     fit_n: 1 tier remembered = (count({U in own(combat) : nh_jfit(U, D)}) if nh_go or nh_strong; 0 otherwise)
+           -- The same for the task's own tower D: in the think the tower is found gone, the task still reads its gather point, and
+           -- nh_stand would fault without a target.
+           stand_at: point tier remembered =
+             toward(enemy_pos(D, remembered), (median_of(nh_group) else my_start(self)), nh_rout(D))
+
+-- The hunt's members gather out of the nest's reach and go in at its tower together once they outweigh its known defence;
+-- a member still on another order is stopped. The tower keepout holds here too.
+rule nh_hunt "the nest hunt's members go in all at once when they outweigh the nest's known defence, else they stand out of its reach"
+  when     count(task_units(my_task())) > 0 and nh_target != none and not nh_give_up(nh_target)
+  do       move_to(unit: U, to: nh_mpt(U)) for U in task_units(my_task()) if nh_moves(U) and wl_go_due(U, nh_goal, nh_goal)
+                                                               and not (tzone_bad(U, nh_goal) and not tzone_under(U));
+           fight_to(unit: U, to: wl_pt(U, nh_goal)) for U in task_units(my_task()) if nh_go and not nh_moves(U) and wl_fight_due(U, nh_goal)
+                                                               and not (tzone_bad(U, nh_goal) and not tzone_under(U));
+           move_to(unit: U, to: nh_stand) for U in task_units(my_task()) if not nh_go and m_due(U, nh_stand) and nh_holds(U)
+                                                               and not tzone_bad(U, nh_stand);
+           stop(unit: U) for U in task_units(my_task()) if nh_stop_due(U);
+           mark nh_went(nh_target) for bar.nh_in_s if nh_go and not nh_went(nh_target)  -- the group went in at that tower
+  priority P0
+
+-- Artillery that outranges the nest's tower shells it from its own range, out of the other towers' reach (nh_arty).
+tactic nest_arty(D: enemy) "the artillery at a tower nest: it shells the tower from beyond its reach"
+  grouped
+  priority P0
+  score    bar.nest_task_score
+  wants    line: (arty_n) own_unit as: own_ar
+  give by  dist(pos(U), enemy_pos(D, remembered)) if nh_arty_fit(U, D)
+  leaves   when not nh_arty_fit(U, D)
+  continue while D in nest_hunt_task_keys(self)
+  with     arty_n: 1 tier remembered = count({A in own(combat) : nh_arty_fit(A, D)})
+
+-- Artillery that outranges the hunt's tower walks to a post at its own range and shells the tower; while the post is not
+-- safe it waits at the hunt's stand point.
+rule nh_arty "the nest's artillery shells the tower from its own range, out of the nest's other reaches"
+  when     count(task_units(my_task())) > 0 and nh_target != none and not nh_give_up(nh_target)
+  do       move_to(unit: A, to: nh_arty_post(A)) for A in task_units(my_task()) if post_ok(A) and m_due(A, nh_arty_post(A));
+           attack(unit: A, target: nh_target)
+             for A in task_units(my_task()) if post_ok(A) and nh_arty_at(A) and in_view(nh_target)
+                                  and current_command(A) != task_attack;
+           move_to(unit: A, to: nh_stand) for A in task_units(my_task()) if not post_ok(A) and m_due(A, nh_stand)
+  priority P0
+  -- The post is safe: out of the reach of the nest's other towers, and no armed mobile enemy in view near it (a unit already
+  -- at its post stays in spite of one).
+  with     post_ok(A: own_unit) =
+             count({T in nh_nest(nh_target) : T != nh_target and in_reach(nh_arty_post(A), T, bar.nh_arty_clear_elmos)}) = 0
+             and (arty_stays(A) or count({E in enemies_near(nh_arty_post(A), bar.nh_arty_foe_elmos, seen) :
+                          mr_armed(E) and enemy_type(E, seen).speed > 0}) = 0)
+           arty_stays(A: own_unit) = owned_by(A, own_ar) and nh_arty_at(A)
+
+-- The nest hunt's support: the long-range units and guns near its tower, which fire from where they stand.
+query lrs_support: metal =
+    sum over U in {U in own(combat) : nh_target != none and (owned_by(U, own_lr) or owned_by(U, own_fs))
+                                      and dist(pos(U), nh_goal) <= nh_reach + bar.nh_pad_elmos + type_of(U).ground_range}
+      of type_of(U).cost
+
+query nh_rout(D: enemy): elmos tier remembered =
+    dist(enemy_pos(nh_far), enemy_pos(D)) + enemy_type(nh_far).ground_range
+    + bar.nh_out_elmos       if nh_far != none;
+    enemy_type(D).ground_range + bar.nh_out_elmos otherwise
+  -- The nest's whole reach seen from the tower (nh_rout): the farthest-reaching of its towers, plus the margin.
+  with     nh_far: enemy tier remembered =
+             argmax over T in nh_nest(D) of dist(enemy_pos(T), enemy_pos(D)) + enemy_type(T).ground_range
+
+-- An enemy army remembered near a place still counts after it left our view, its cost fading with the time since.
+query nh_mob_aged(P: point, R: elmos): metal tier remembered =
+    sum over F in {F in enemies_near(P, R) : enemy_type(F) != none and enemy_type(F).dps > 0
+                                             and not enemy_type(F).air and enemy_type(F).speed > 0
+                                             and last_seen_s(F) > bar.sa_tw_seen_s}
+      of enemy_cost(F) * max(0, 1 - (last_seen_s(F) - bar.sa_tw_seen_s) / bar.nh_mob_decay_s)
+
+query nh_goal: point tier remembered = enemy_pos(nh_target)
+query nh_reach: elmos = nh_rout(nh_target) if nh_target != none; 0 otherwise
+
+-- Artillery that can shell the tower from a post out of its reach.
+query nh_outranges(A: own_unit, D: enemy): bool tier remembered =
+    arty(A) and type_of(A).ground_range - bar.nh_arty_in_elmos >= enemy_type(D).ground_range + bar.nh_arty_clear_elmos
+  -- Artillery: the siege kinds and the Janus, whose range is beyond their sight.
+  with     arty(U: own_unit) = U.done and (m_siege(type_of(U)) or type_is(type_of(U), janus))
+
+-- The group: our free fighters near the nest, without the artillery that outranges the tower; a member stays one farther
+-- out. A fighter answering a raid on our economy is not free for it.
+query nh_group: set(own_unit) =
+    {U in own(combat) : nh_target != none and nh_free(U) and not nh_outranges(U, nh_target)
+                        and (dist(pos(U), nh_goal) <= nh_reach + bar.nh_pad_elmos
+                             or owned_by(U, own_tw) and dist(pos(U), nh_goal) <= nh_reach + bar.nh_pad_elmos + bar.nh_keep_elmos)}
+query nh_ours: metal = sum over U in nh_group of type_of(U).cost
+
+-- The stand point: out of the nest's reach, on the line from the tower to the group's median.
+query nh_stand: point =
+    toward(nh_goal, (median_of(nh_group) else my_start(self)), nh_reach)
+
+query nh_there(U: own_unit): bool =
+    unit_within(U, nh_stand, bar.nh_gather_elmos) or dist(pos(U), nh_goal) < nh_reach - bar.nh_out_elmos
+
+define nh_strong: bool =
+    nh_target != none
+    and outweighs(nh_ours + lrs_support, nh_def(nh_target), bar.nh_beat * nh_lr(nh_target), bar.nh_def_min_metal)
+define nh_go: bool =
+    nh_target != none and count(nh_group) > 0 and (nh_went(nh_target) or nh_strong and gathered)
+  with     gathered = (sum over U in {U in nh_group : nh_there(U)} of type_of(U).cost) >= bar.nh_gather_share * nh_ours
+
+-- In a storm of pkm_min_n members or more the brawlers keep moving, as in a push. nh_mpt is a brawler's next point.
+query nh_moves(U: own_unit): bool = nh_go and count(nh_group) >= bar.pkm_min_n and pkm_mv(U)
+query nh_mpt(U: own_unit): point tier remembered = wl_go(U, nh_goal, nh_goal)
+
+-- The hunt gives the unit an order this think (the conditions of nh_hunt's first three lines).
+define nh_ordered(U: own_unit): bool =
+    (nh_go and (wl_go_due(U, nh_goal, nh_goal) if nh_moves(U); wl_fight_due(U, nh_goal) otherwise)
+     and not (tzone_bad(U, nh_goal) and not tzone_under(U)))
+    or (not nh_go and m_due(U, nh_stand) and nh_holds(U) and not tzone_bad(U, nh_stand))
+
+-- Already on its way to the hunt's point.
+define nh_at_pt(U: own_unit): bool =
+    (nh_moves(U) and current_command(U) = task_move and command_at(U) != none
+     and dist(command_at(U), nh_mpt(U)) <= bar.mil_reorder_elmos)
+    or (nh_go and not nh_moves(U) and current_command(U) = task_fight and command_at(U) != none
+     and dist(command_at(U), wl_pt(U, nh_goal)) <= bar.mil_reorder_elmos)
+    or (not nh_go and current_command(U) = task_move and command_at(U) != none
+        and dist(command_at(U), nh_stand) <= bar.mil_reorder_elmos)
+
+-- A member still on another job's order is stopped.
+define nh_stop_due(U: own_unit): bool =
+    not U.idle and not nh_ordered(U) and not nh_at_pt(U)
+
+-- Whom the hunt may take: not a member of a defend job that has gone in against a shooter nobody sees, which would
+-- scatter once the hunt's first tower is dead.
+define nh_jfit(U: own_unit, D: enemy): bool tier remembered =
+    task_fighter(U) and ground_fighter(U) and texts_fit(U) and not nh_scout(U)
+    and not nh_outranges(U, D) and not (cq_mine_dj(U) and cq_went(U) and dj_dk(cq_pt(U)))
+    and (dist(pos(U), enemy_pos(D)) <= nh_rout(D) + bar.nh_pad_elmos
+         or key_of(task_of_unit(U), nest_hunt) = D and dist(pos(U), enemy_pos(D)) <= nh_rout(D) + bar.nh_pad_elmos + bar.nh_keep_elmos)
+define nh_jkeep(U: own_unit, D: enemy): bool tier remembered = nh_jfit(U, D) and (nh_go or nh_strong)
+
+query nh_arty_post(A: own_unit): point = toward(nh_goal, my_start(self), type_of(A).ground_range - bar.nh_arty_in_elmos)
+  -- The artillery's post lies toward our start: a fixed line, where the stand point would move with the group.
+
+query nh_arty_at(A: own_unit): bool = unit_within(A, nh_arty_post(A), bar.mil_arrive_elmos)
+
+define nh_arty_fit(A: own_unit, D: enemy): bool tier remembered =
+    task_fighter(A) and A.done and not type_of(A).air and type_of(A).speed > 0 and texts_fit(A)
+    and nh_outranges(A, D) and unit_within(A, enemy_pos(D), bar.nh_arty_call_elmos) and nh_arty_ok
+
+-- The hunt holds a member only while it goes in or could, or while the member stands inside the nest's reach.
+query nh_holds(U: own_unit): bool =
+    nh_go or nh_strong or dist(pos(U), nh_goal) < nh_reach - bar.nh_out_elmos
+
+-- Artillery is called only for a tower the hunt has kept for a while.
+query nh_arty_ok: bool =
+    nh_target != none and nh_tgt(nh_target) and since(nh_tgt(nh_target)) >= bar.nh_arty_kept_s
+
+-- A long-range tower must be outweighed that many times more: it hits the group on the whole way in.
+query nh_lr(D: enemy): 1 tier remembered =
+    bar.nh_lr_mult if enemy_type(D) != none
+                         and enemy_type(D).ground_range >= bar.gantry_lr_elmos;
+    1 otherwise
+
+query ptr_nh_best: elmos =
+    (max over U in nh_group of type_of(U).ground_range) else 0
+
+-- What defends the enemy nest D, in metal; a tower that outranges the hunting group adds so much that the hunt stays
+-- away.
+query nh_def(D: enemy): metal tier remembered =
+    lg_sa_their_metal(enemy_pos(D), bar.nh_nest_elmos + bar.lg_tw_group_pad_elmos)
+    + bar.blip_unit_metal * blips_near(enemy_pos(D), bar.nh_nest_elmos)
+    + nh_mob_aged(enemy_pos(D), bar.nh_nest_elmos + bar.lg_tw_group_pad_elmos)
+    + (bar.ptr_block_metal if far_tower(enemy_pos(D), ptr_nh_best, bar.trk_pad_elmos) != none; 0 otherwise)
+
+-- Only a tower that is not known to be gone.
+query nest_hunt_keys(Pl: player): set(enemy) tier remembered = {D in nh_towers : D = nh_target}
+query nest_hunt_task_keys(Pl: player): set(enemy) tier remembered = {D in nest_hunt_keys(Pl) : not nh_give_up(D)}

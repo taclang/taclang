@@ -1,0 +1,173 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > probe_pool: the units set aside for the next probe. military > probe, one a target spot: a small group
+-- tests an enemy spot, and what it meets sizes the push.
+
+-- The probes' set-aside: the units built for them (cqp_keep) and the groups finished probes hand on. Only a probe, or the
+-- hold of a spot a probe cleared, takes from it; with no target, or of an outdated kind, they go free. It is kept only while
+-- an attack group of ours is out on land (cqp_land_out): else its finished units are free army.
+query cqp_land_out: bool =
+    not fnt_foe and some K in live_keys(pd_push) : not cq_sea(K) and (cq_pu_off(K) or cq_pu_went(K)) and not cq_pu_bt(K)
+
+tactic probe_pool(H: point) "units kept back for the next probe"
+  priority P1
+  yields   only to probe, spot_hold, incursion(X) when rda_calls(U, X), intruder(X) when rda_calls(U, X), mass_guard(X) when mm_way(U)
+  leaves   when not pool_tgt
+                or rsv_u(U)  -- lent to a push
+                or not (own_t(U) or (cqp_goer(U) and task_joined_s(U) < bar.cqp_goon_s))
+                or U.done and hp_share(U) < bar.cqp_fit_hp  -- no probe takes it: it goes to be mended
+                -- no land attack under way: it is free army and may set out with the next one (a probe's just ended
+                -- group stays cqp_goon_s for its spot's holder and the next probe)
+                or U.done and not cqp_land_out and not (cqp_goer(U) and task_joined_s(U) < bar.cqp_goon_s)
+  continue while cqp_on
+  -- The probes have a target, or a probe has just ended: in that think no candidate is marked yet, and the pool would let
+  -- the group it was just handed go.
+  with     pool_tgt = cqp_has_tgt
+             or (some K in metal_spots() : ended_s(probe, K) != none and ended_s(probe, K) <= bar.think_s + bar.think_s)
+           -- U is not outdated: it stays set aside while no full group of a better kind stands free.
+           own_t(U: own_unit) = (cqp_next_kind != marauder if type_is(type_of(U), bull) or type_is(type_of(U), gunslinger);
+              cqp_next_kind = blitz or cqp_next_kind = pawn or cqp_next_kind = none if type_is(type_of(U), blitz);
+              type_is(type_of(U), marauder) otherwise)
+
+-- A small group of one kind gathers, then fights its way to spot P and stays there: if it holds the spot, the spot counts
+-- as weak and the group goes back to the set-aside for the next probe; if it dies, the army knows what stands there.
+tactic probe(P: point) "a small group goes at a metal spot to show how strongly it is held"
+  priority P0
+  for      bar.cqp_task_s
+  at least bar.cqp_fill_s
+  cooldown bar.cqp_task_s from start
+  wants    probe: (cqp_kind_n(cqp_probe_kind(P))) own_unit
+  give by  dist(pos(U), cqp_gat_pt(P)) if cqp_take(U) and rch_fit(U, P) and not (fnt_foe and fnt_uw(U) > fnt_way(fnt_pt))
+  yields   only to incursion(X) when rda_calls(U, X), intruder(X) when rda_calls(U, X), mass_guard(X) when mm_way(U)
+  together bar.cqp_gat_elmos at cqp_gat_pt(P) until cqp_ready
+  leaves   when late(U) or rch_miss(U)  -- rch_miss: the engine stopped it short of its move lately
+                or fnt_foe and fnt_uw(U) > fnt_way(fnt_pt)  -- the enemy's army stands at our front: who has not passed it stays
+  hands    to probe_pool(my_start(self)) on done, timeout
+  assess
+    continue while not cqp_weak(P)
+    abort    when count(task_units(my_task())) = 0
+    abort    when stranded
+    abort    when swings
+  -- The probe's own members (the allocation counts a member only where its `give by` admits it) and new units of its kind;
+  -- nobody new once it has gone, where a probe unit died, or from an island.
+  with     cqp_take(U: own_unit) = mem_of(U)
+             or (U in cqp_nfit and not cqp_inprobe(U) and type_is(type_of(U), cqp_probe_kind(P))
+                 and not cqp_died_now(P) and filling
+                 and task_gathered_s(task_of(probe, P)) = none
+                 and not on_other_island(pos(U)))
+           -- it goes: closed for cqp_gat_s, or after cqp_gat_max_s with at least two members there
+           cqp_ready = (cqp_close(P) and since(cqp_close(P)) >= bar.cqp_gat_s)
+             or (started_s(probe, P) != none and started_s(probe, P) >= bar.cqp_gat_max_s and count(cqp_members_at(P)) >= 1 + 1)
+           -- a member still far when the group has just gone: it does not follow alone
+           late(U: own_unit) = task_gathered_s(task_of(probe, P)) != none
+             and task_gathered_s(task_of(probe, P)) <= bar.think_s + bar.think_s
+             and dist(pos(U), cqp_gat_pt(P)) > bar.cqp_late_elmos
+           -- after cqp_gat_max_s fewer than two members have come
+           stranded = started_s(probe, P) != none and started_s(probe, P) >= bar.cqp_gat_max_s
+             and count(cqp_members_at(P)) < 1 + 1
+             and task_gathered_s(task_of(probe, P)) = none
+           -- The probe cannot get on: a member goes back to heal for the second time and none is near the spot. It has shown how strongly
+           -- the spot is held; its slot goes to the next one.
+           swings = cqp_guns_out(P) and cqp_out2(P) and since(cqp_out2(P)) <= started_s(probe, P)
+             and cqp_gat_mem(P) != none and dist(pos(cqp_gat_mem(P)), P) > bar.cqp_nest_elmos
+           mem_of(U: own_unit) = task_of_unit(U) != none and live(probe, P) and task_of_unit(U) = task_of(probe, P)
+           -- A probe fills up only just after its start or while a member stands: the allocation runs before `abort when` ends an
+           -- empty one, and would fill it anew.
+           filling = live(probe, P) and (started_s(probe, P) < bar.cqp_fill_s or count(task_units(task_of(probe, P))) > 0)
+
+-- Marks a probe group that stands closed at its gathering point; it goes once the mark is cqp_gat_s old. Not a line of
+-- cqp_go: while `together` holds back all of that rule's orders, the rule makes no mark either.
+-- cqp_close: the spot's probe group stands closed at its gathering point (since() is the closing)
+-- cqp_tried: a probe has set out for the spot in this game
+-- cqp_out1: a member of the probe there went back to heal; cqp_out2: ... and the group was whole again after it
+rule cqp_gather "a probe group stands closed at its gathering point"
+  do       mark cqp_close(P) for bar.think_s + bar.think_s if cqp_closed;
+           mark cqp_tried(P) for bar.forever_s if task_gathered_s(task_of(probe, P)) != none;
+           mark cqp_out1(P) for bar.cqp_task_s if cqp_guns_out(P);
+           mark cqp_out2(P) for bar.cqp_task_s if cqp_out1(P) and not cqp_guns_out(P)
+  tier     remembered
+  priority P3
+  -- the group has its full count and every member stands at the gathering point
+  with     cqp_closed = live(probe, P)
+             and cqp_kind_n(cqp_probe_kind(P)) > 0
+             and count(task_units(task_of(probe, P))) >= cqp_kind_n(cqp_probe_kind(P))
+             and count(cqp_members_at(P)) = count(task_units(task_of(probe, P)))
+
+-- The probe fights its way to the nearest enemy building at its spot, else to the spot itself, whatever it meets.
+-- A Gunslinger probe waits while one of its own is out healing: cqp_go gives none of the group an order then,
+-- and a member in the reach of a tower or an armed enemy, hurt or not, goes back with it, by this rule of the probe
+-- itself (the probe holds its units, so gsm_go cannot).
+rule cqp_go "the probe group fights to its spot"
+  do       fight_to(unit: U, to: wl_probe(U, P))
+             for U in task_units(my_task()) if U.done and not cqp_weak(P) and not cqp_guns_out(P)
+                                         and probe_due(U);
+           move_to(unit: U, to: gsm_back_pt(U))
+             for U in task_units(my_task())
+             if U.done and type_is(type_of(U), gunslinger) and gsm_back_pt(U) != none
+                and ((cqp_gun_out(U) and gsb_back_due(U)) or (cqp_guns_out(P) and gsb_reach_near(U)))
+  tier     remembered
+  priority P0
+  with     probe_due(U: own_unit) tier remembered =
+             (m_due(U, rch_pt(U, cq_site_pt(P))) if wl_probe(U, P) = rch_pt(U, cq_site_pt(P));
+              wl_walk_due(U, rch_pt(U, cq_site_pt(P)), wl_probe(U, P)) otherwise)
+
+-- Once it has set out, it walks clear of the walls. Before that `together` leads it straight to its gathering point.
+query wl_probe(U: own_unit, P: point): point tier remembered =
+    wl_walk(U, rch_pt(U, cq_site_pt(P)), wl_spare and task_gathered_s(task_of(probe, P)) != none and rch_pt(U, cq_site_pt(P)) = cq_site_pt(P))
+
+-- the kind of the probe at P: its members', while it has none the next kind
+query cqp_probe_kind(P: point): kind =
+    blitz if live(probe, P) and (some U in task_units(task_of(probe, P)) : type_is(type_of(U), blitz));
+    pawn if live(probe, P) and (some U in task_units(task_of(probe, P)) : type_is(type_of(U), pawn));
+    bull if live(probe, P) and (some U in task_units(task_of(probe, P)) : type_is(type_of(U), bull));
+    gunslinger if live(probe, P) and (some U in task_units(task_of(probe, P)) : type_is(type_of(U), gunslinger));
+    marauder if live(probe, P) and (some U in task_units(task_of(probe, P)) : type_is(type_of(U), marauder));
+    cqp_next_kind otherwise
+
+-- A probe unit was lost at P: no unit is added there any more, the spot is left to the army's push. The loss is read
+-- directly beside the mark, which is seen only a think later. The members still alive fight on.
+query cqp_died_now(P: point): bool =
+    P != none
+    and (cqp_died(P) or cqp_lost_at(P))
+
+query cqp_gat_mex(P: point): own_unit tier remembered =
+    argmin over X in {X in gat_mexs : gat_dom(X)} of dist(pos(X), P)
+  -- our finished extractors out of every known tower's reach
+  with     gat_mexs: set(own_unit) tier remembered = {X in own(extractor) : X.done and not trk_hot(pos(X)) and not lt_hot(pos(X))}
+           -- the group gathers at an extractor on dry ground
+           gat_dom(X: own_unit) = not wet_at(pos(X)) and gat_rch(X)
+           -- Every land member of the group reaches the gathering point at extractor X (one on an island may be out of reach).
+           gat_rch(X: own_unit) = not live(probe, P)
+             or not (some U in task_units(task_of(probe, P)) :
+                         not mg_unit_reaches(U, toward(pos(X), my_start(self), bar.cqp_gat_off_elmos)))
+
+-- The group's member nearest the spot.
+query cqp_gat_mem(P: point): own_unit tier remembered =
+    argmin over U in {U in task_units(task_of(probe, P)) : U.done} of dist(pos(U), P)
+      if live(probe, P)
+
+-- Where the group for P gathers: where it stands when it is close already; else beside our safe extractor nearest P,
+-- unless that lies far behind the front member; else at that member.
+query cqp_gat_pt(P: point): point tier remembered =
+    pos(cqp_gat_mem(P)) if gat_tight;
+    toward(pos(cqp_gat_mex(P)), my_start(self), bar.cqp_gat_off_elmos) if gat_fwd;
+    pos(cqp_gat_mem(P)) if cqp_gat_mem(P) != none;
+    P otherwise
+  -- The group is complete and close round that member.
+  with     gat_tight tier remembered =
+             cqp_gat_mem(P) != none and count(task_units(task_of(probe, P))) >= cqp_kind_n(cqp_probe_kind(P))
+             and count({U in task_units(task_of(probe, P)) : not U.done or dist(pos(U), pos(cqp_gat_mem(P))) > bar.cqp_gat_elmos}) = 0
+           -- The extractor does not lie too far behind it.
+           gat_fwd tier remembered = cqp_gat_mex(P) != none
+             and (cqp_gat_mem(P) = none or dist(pos(cqp_gat_mex(P)), P) <= dist(pos(cqp_gat_mem(P)), P) + bar.cqp_gat_back_elmos)
+query cqp_members_at(P: point): set(own_unit) =
+    {U in task_units(task_of(probe, P)) : U.done and dist(pos(U), cqp_gat_pt(P)) <= bar.cqp_gat_elmos} if live(probe, P);
+    {} otherwise
+
+-- A Gunslinger of the probe out healing: hurt-marked by gsm_mark, not the kept fighter of an all-hurt
+-- group.
+query cqp_gun_out(U: own_unit): bool =
+    type_is(type_of(U), gunslinger) and gsm_hurt_m(U) and not gsm_exempt(U)
+
+-- A member of the probe at P is out healing: the probe waits (cqp_go gives none of its members an order).
+query cqp_guns_out(P: point): bool =
+    live(probe, P) and (some V in task_units(task_of(probe, P)) : cqp_gun_out(V))

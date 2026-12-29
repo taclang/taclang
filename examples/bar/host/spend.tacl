@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The BAR binding's spendable resources, part of the built-in binding beside bar.tacl (a file of its own, left out with
+-- `--compat 0.21`).
+
+binding bar {
+  -- Resources must be spent: both are spendable and renewable (an income). Every root strategy declares a spend policy
+  -- for each (`spend metal above ... for ... [unless ...]`, check 70) and some form answers `unspent(metal)` and
+  -- `unspent(energy)` (check 71); the host raises the event and keeps the fact. Energy's worth: a tech-1 energy
+  -- converter makes 1 metal of 70 energy.
+  resource    metal: renewable stock metal_stock worth 1 "metal in store",
+              energy: renewable stock energy_stock worth 0.014 "energy in store";
+}

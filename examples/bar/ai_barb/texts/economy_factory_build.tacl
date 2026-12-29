@@ -1,0 +1,294 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- economy > factory_build: the factories the economy decides. The switch to another type, the next and the second
+-- factory, the sea's tier and its shipyard.
+
+enum  t2n_place_key { t2n_avp_at, t2n_alab_at };  -- where the second T2 land factory goes (noted on the commander)
+
+-- Task under economy_manager: it orders the factories beyond the first (first_factory is the commander's own).
+tactic factory_build "the factories the economy decides: the switch, the next and the second factory, the sea's tier and its shipyard"
+  rules    P0
+  runs     switch_factory, gantry_by_income, alab_by_income, later_factory,f2_second_factory, sy_tier, sy_order, nct_build, nct_note, mw_f2_note, t2n_note
+
+-- At the switch the one builder the economy grants it (eb_switch_b) orders the next factory, before every job of the queue
+-- (P0). Not while a factory is begun or walked to, nor while energy is low without a fusion reactor (ef_t2_ok).
+-- fac_walk_by: ordered to build a factory lately
+-- fac_tried: a factory was ordered at this place lately
+-- gty_by: ordered to build the Gantry lately (gbi_due)
+goal switch_factory "at the factory switch, the idle builder nearest the base builds the next factory"
+  twin     com(B, new_factory_place(T), com_build_s(B, T))
+  each     B in {RX in build_builders : not com_is(RX)} : B = eb_switch_b and not fkf_due(B)
+                                 -- air: the first T2 land factory waits for our aircraft plant
+                                 and not t2_hold(next_factory_type(B)) and not gty_held(next_factory_type(B))
+  where    T = next_factory_type(B)
+  when     switch_due and not switch_energy_short and not factory_building
+           and ef_t2_ok
+  score    -dist(pos(B), my_start(self))
+  do       build(unit: B, type: T, at: new_factory_place(T), search: new_factory_search(T));
+           mark fac_tried(new_factory_place(T)) for bar.fac_retry_s; mark fac_walk_by(B) for bar.fac_walk_hold_s;
+           mark gty_by(B) for bar.fac_walk_hold_s if type_is(T, experimental_gantry_armshltx)
+  with     t2_hold(T: unit_type) = ap_t2_type(T) and t2_wait
+           t2_wait = not ap_have and not ap_t2_free(my_start(self)) and not ap_t2_land
+             and (not ap_t2_since(my_start(self)) or since(ap_t2_since(my_start(self))) < bar.ap_t2_wait_s)
+
+-- The Gantry by income, on large maps: at gty_income_metal neither the switch clock nor a factory or turret in work
+-- holds it. switch_factory can order it too. (lib_economy.tacl, gbi_due and gbi_b)
+goal gantry_by_income "with the income that pays for it, an idle advanced constructor orders the Gantry, switch or no switch"
+  twin     com(B, new_factory_place(T), com_build_s(B, T))
+  each     B in {RX in build_builders : not com_is(RX)} : B = gbi_b and not fkf_due(B)
+  where    T = option_of(B, experimental_gantry_armshltx)
+  when     gbi_due
+  score    -dist(pos(B), my_start(self))
+  do       build(unit: B, type: T, at: new_factory_place(T), search: new_factory_search(T));
+           mark fac_tried(new_factory_place(T)) for bar.fac_retry_s; mark fac_walk_by(B) for bar.fac_walk_hold_s;
+           mark gty_by(B) for bar.fac_walk_hold_s
+
+-- The advanced bot lab the same way, on large maps at abi_income_metal: every advanced plant that is finished, the
+-- shipyard's too, starts the switch clock anew, so the switch alone could wait for long. (lib_economy.tacl, abi_due and
+-- abi_b)
+goal alab_by_income "with the income that pays for it, or once the Gantry stands, an idle builder orders the advanced bot lab, switch or no switch"
+  each     B in {RX in build_builders : not com_is(RX)} : B = abi_b and not fkf_due(B)
+  where    T = option_of(B, armada_advanced_bot_lab)
+  when     abi_due
+  score    -dist(pos(B), my_start(self))
+  do       build(unit: B, type: T, at: new_factory_place(T), search: new_factory_search(T));
+           mark fac_tried(new_factory_place(T)) for bar.fac_retry_s; mark fac_walk_by(B) for bar.fac_walk_hold_s
+
+-- Between two switches, another factory by the granted builder (eb_later_b) when the economy already carries it.
+goal later_factory "with no turret due and no switch, the idle builder nearest the base builds the next factory when the income or the store carries it"
+  twin     com(B, new_factory_place(T), com_build_s(B, T))
+  each     B in {RX in build_builders : not com_is(RX)} : B = eb_later_b and not fkf_due(B)
+                                 and not gty_held(next_factory_type(B))
+  where    T = next_factory_type(B)
+  when     finished_factories > 0 and not switch_due and not nano_wanted_any and later_energy_ok and not factory_building
+           and ef_t2_ok
+  score    -dist(pos(B), my_start(self))
+  do       build(unit: B, type: T, at: new_factory_place(T), search: new_factory_search(T));
+           mark fac_tried(new_factory_place(T)) for bar.fac_retry_s;
+           mark gty_by(B) for bar.fac_walk_hold_s if type_is(T, experimental_gantry_armshltx)
+  owns     infra_class production
+
+-- From f2_from_s the granted builder (second_b) builds a second tier-1 factory
+-- while at most one stands and no advanced one does. The T1 bot lab alone stays due past the first advanced plant while
+-- we have no bot lab of either tier (f2_lab_due): without it there are no advanced bots.
+-- f2_tried: the second factory was ordered at this place lately
+-- f2_lab_by: ordered to build that bot lab lately (f2_lab_missing)
+goal f2_second_factory "a second tier-1 factory once the game time and the metal income allow it"
+  twin     com(B, f2_place, com_build_s(B, T))
+  each     B in {RX in build_builders : not com_is(RX)} : B = second_b and not fkf_due(B) and (not f2_lab_only or type_is(f2_kind_for(B), armada_bot_lab))
+  where    T = f2_kind_for(B)
+  when     f2_due or f2_lab_due
+  score    -dist(pos(B), f2_score_at)
+  do       build(unit: B, type: T, at: f2_place, search: bar.f2_search_elmos);
+           mark f2_tried(f2_place) for bar.f2_retry_s; mark fac_walk_by(B) for bar.fac_walk_hold_s;
+           mark f2_lab_by(B) for bar.fac_walk_hold_s if type_is(T, armada_bot_lab)
+  with     second_b: own_unit = argmin over B in {B in build_builders : f2_kind_for(B) != none and (bd_base_ok(B) or cj_fac_on)
+                                                      and not expansion(B)  -- a builder out on an expansion is not called back for it
+                                                      -- and only one that can walk to the place: sx_drop ends an order of another
+                                                      -- within a think, and the same builder is the nearest again after f2_retry_s
+                                                      and can_build_near(B, f2_place)}
+               of dist(pos(B), f2_score_at)
+           -- The builder is out on an expansion, escorted or with an extractor or a tower to build outside the base: it is not called
+           -- back for the second factory.
+           expansion(B: own_unit) = (besc_escorted(B) or mex(B))
+           mex(B: own_unit) = current_command(B) = task_build and command_type(B) != none and command_at(B) != none
+             and (class_of(command_type(B)) = extractor or class_of(command_type(B)) = defence)
+             and dist(command_at(B), my_start(self)) > m_base_range
+             or queued_builds(B) > 0 and queue_end(B) != none
+                and current_command(B) = task_build and command_type(B) != none
+                and (class_of(command_type(B)) = extractor or class_of(command_type(B)) = defence)
+                and dist(queue_end(B), my_start(self)) > m_base_range
+
+-- When the economy is due for the next tier, the sea gets it too: the advanced shipyard first, then the sea's
+-- experimental factory.
+goal sy_tier "the sea's next tier: the advanced shipyard, then the sea's experimental factory"
+  twin     com(B, tier_site, com_build_s(B, T))
+  each     B in {RX in build_builders : not com_is(RX)} : sy_tier_type != none and sy_tier_type in options(B) and sy_reaches(B, tier_site)
+  where    T = sy_tier_type
+  when     tier_site != none and not sy_tried(tier_site) and ef_t2_ok and not energy_stalling
+           and not ((cit_plant_due or cit_land_first) and sy_land_t2_n = 0)  -- the land's T2 plant first (builder > nuke_guard)
+  score    -dist(pos(B), tier_site)
+  do       build(unit: B, type: T, at: tier_site, search: bar.base_search_elmos);
+           mark sy_tried(tier_site) for bar.sy_retry_s  -- the shipyard was ordered at its sea site lately
+  -- Where the sea's next factory goes. The advanced shipyard has no site until its defences stand.
+  with     tier_site: point = (none      if ayd_on and sy_want_t2 and not ayd_ready;
+              ayd_site if ayd_on and sy_want_t2 and ayd_site != none;
+              none     if syd_on and not syd_ready;
+              syd_site if syd_on and syd_site != none;
+              build_place(sy_tier_type, toward(mg_ship_site, mg_centre(mg_ship_type), bar.sy_tier_gap_elmos), bar.sea_site_elmos)
+                  if sy_want_t2 and sy_tier_type != none and mg_ship_type != none;
+              build_place(sy_tier_type, toward(mg_ship_site, mg_centre(mg_ship_type), bar.sy_t3_gap_elmos), bar.sea_site_elmos)
+                  if sy_tier_type != none and mg_ship_type != none;
+              none otherwise)
+
+-- The shipyard, by the builder nearest our start that reaches the site itself. Its own goal, so that the land
+-- factories' rules never order it. A builder the lift takes is passed over (lft_takes): the order would be lost with
+-- its flight, and its mark (sy_retry_s) would hold back the order to the next one.
+goal sy_order "the shipyard is built at its sea site once the sea is worth it"
+  twin     com(B, mg_ship_site, com_build_s(B, T))
+  each     B in {RX in build_builders : not com_is(RX)} : mg_sea_ok and mg_shipyard_type != none and mg_shipyard_type in options(B)
+                                 and sy_reaches(B, mg_ship_site) and not lft_takes(B)
+                                 and base_only(not (some C in {RX in build_builders : com_is(RX) and cj_open(RX)} :
+                                            com_sy_go(C) and dist(pos(C), my_start(self)) < dist(pos(B), my_start(self))))
+  where    T = mg_shipyard_type
+  when     mg_sea_ok and (ric_facs > 1 or sea_yard_early) and not sy_held and not sy_on_way and room
+  score    -dist(pos(B), my_start(self))
+  do       build(unit: B, type: T, at: mg_ship_site, search: bar.base_search_elmos);
+           mark sy_tried(mg_ship_site) for bar.sy_retry_s
+  with     room = sy_count < bar.sy_max
+           sy_count: 1 = count({F in own(factory) : type_of(F).water and not ap_type_is(type_of(F))})  -- the platform is no yard
+
+goal nct_build "a shipyard at work gets construction turrets in the water beside it, the advanced yard first"
+  each     B in {RX in build_builders : not com_is(RX)} : nct_at != none and option_of(B, param_kind(bar.nct_kind)) != none
+                                                          and reach_ok(B, nct_at) and flc_job_ok(B, nct_at)
+  where    T = option_of(B, param_kind(bar.nct_kind))
+  score    -dist(pos(B), nct_at)
+  do       build(unit: B, type: T, at: nct_at, search: bar.nct_wet_elmos);
+           mark nct_sent(my_start(self)) for bar.nct_retry_s  -- a naval turret was ordered lately (keyed by our start)
+
+-- nct_open: this place beside a shipyard is free for a naval construction turret (noted each think)
+rule nct_note "the free places for a shipyard's next construction turret are marked"
+  when     nct_due
+  do       mark nct_open(P) for bar.think_s + bar.think_s for P in nct_places if P != none and ok(P)
+  with     ok(P: point) = bf_ok(P) and safe_at(P)
+             and not (some G in own(factory) : type_of(G).water and (cs_in_lane(G, P) or unit_within(G, P, bar.nct_clear_elmos)))
+             and not (some X in own(energy_maker) + own(defence) + own(other) + own(extractor) :
+                        type_of(X).speed = 0 and unit_within(X, P, bar.nct_gap_elmos))
+
+-- The pick is marked only when it is worth more than the kind the parameter names (f2_lab_kind); else that one is built.
+-- mw_f2_noted: the second factory's pick was made this think
+rule mw_f2_note "the mixed map's second factory by value, noted once a think while the second factory is due"
+  do       mark mw_f2_noted(my_start(self)) for bar.sc_mark_s if f2_due and mw_f2_live;
+           mark mw_f2_type(F) for bar.sc_mark_s for F in {f2_pick}  -- the pick, where its value is above that of f2_lab_kind's factory
+             if f2_due and mw_f2_live and f2_pick != none and mw_val(f2_pick) > mw_val(mw_f2_lever)
+  priority P3
+  with     f2_pick: unit_type =
+             argmax over F in {F in mg_fac_types : mg_t1_fac(F) and not F.water and not type_is(F, construction_turret)
+                                                   and fac_count(F) = 0 and F != mw_f2_lever
+                                                   and (some T in type_options(F) : T.speed > 0 and not T.air)
+                                                   and ok(F)}
+               of mw_val(F) - F.cost / bar.factory_tie_metal
+           -- No hovercraft platform as a second factory before we saw an enemy navy: its fighters rest until then, so it would
+           -- stand idle.
+           ok(F: unit_type) = not sea_start or not nvm_hover_fac(F) or mw_navy_seen
+
+-- The beside place of the second T2 land factory, noted once a think on the commander for each T2 land factory type, so that
+-- new_factory_place reads it instead of searching at every reader.
+rule t2n_note "the second T2 land factory's beside place is noted"
+  do       micro_note(unit: C, as: t2n_avp_at, at: t2n_place(kind_type(param_kind(bar.t2n_avp_kind))))
+             for C in own(commander) if C = our_com and t2n_place(kind_type(param_kind(bar.t2n_avp_kind))) != none;
+           micro_note(unit: C, as: t2n_alab_at, at: t2n_place(kind_type(param_kind(bar.t2n_alab_kind))))
+             for C in own(commander) if C = our_com and t2n_place(kind_type(param_kind(bar.t2n_alab_kind))) != none;
+           mark t2n_noted(my_start(self)) for bar.think_s + bar.think_s  -- a beside place was noted lately (keyed by our start)
+             if t2n_place(kind_type(param_kind(bar.t2n_avp_kind))) != none
+                or t2n_place(kind_type(param_kind(bar.t2n_alab_kind))) != none;
+           -- fac_bad: this place beside the first T2 plant was refused lately; a builder's own note holds only its last refusal
+           mark fac_bad(P) for bar.bf_hold_s
+             for P in {t2n_noted_place(kind_type(param_kind(bar.t2n_avp_kind))), t2n_noted_place(kind_type(param_kind(bar.t2n_alab_kind)))}
+             if P != none and fac_refused(P)
+  priority P3
+  with     t2n_place(T: unit_type): point = side1_place(T) else side2_place(T) else back_place(T)
+           side1_place(T: unit_type): point =
+             (t2n_at(T, aside(pos(t2n_other(T)), door_face_pt(t2n_other(T)), bar.t2n_gap_elmos, 1))
+                  if t2n_is_land_t2(T) and t2n_other(T) != none)
+           side2_place(T: unit_type): point =
+             (t2n_at(T, aside(pos(t2n_other(T)), door_face_pt(t2n_other(T)), bar.t2n_gap_elmos, -1))
+                  if t2n_is_land_t2(T) and t2n_other(T) != none)
+           back_place(T: unit_type): point = (t2n_at(T, toward(pos(t2n_other(T)), my_start(self), bar.t2n_gap_elmos))
+                  if t2n_is_land_t2(T) and t2n_other(T) != none)
+
+query new_factory_search(T: unit_type): elmos =
+    bar.t2n_search_elmos   if t2n_noted_place(T) != none;
+    bar.base_search_elmos  if fac_inner(T);
+    bar.outer_search_elmos otherwise
+
+-- On a large map the opening's second factory is a land tier-1 factory: a shipyard or a construction turret neither counts
+-- as it nor holds it back.
+query f2l_t1(F: own_unit): bool =
+    not unit_is(F, construction_turret) and not unit_is(F, advanced_factory) and not unit_is(F, experimental_factory)
+    and not type_of(F).water and not (ric_go and unit_is(F, aircraft_plant))
+query f2l_building: bool =
+    count({F in own(factory) : not F.done and f2l_t1(F)}) > 0
+    or count({B in own(constructor) + own(commander) :
+                B.done and not B.idle and fac_walk_by(B) and current_command(B) = task_build and command_type(B) != none
+                and not command_type(B).water and f2l_t1_type(command_type(B))}) > 0
+  -- A builder on the way to an advanced plant, or with another build first, does not hold the lab back.
+  with     f2l_t1_type(T: unit_type) = class_of(T) = factory and not type_is(T, construction_turret)
+             and not type_is(T, advanced_factory) and not type_is(T, experimental_factory)
+
+-- The second factory's type: on a map closed to land fighters the tier-1 factory of the highest value we lack; on a map
+-- with a land path and a joined sea the pick by value; else a bot lab (f2_lab_kind).
+query f2_kind_for(B: own_unit): unit_type =
+    next_fac                             if mg_closed;
+    f2_fac                               if f2_due and mw_f2_live and f2_fac != none;
+    none                                       if mw_f2_wait;  -- the sea's facts or the pick are not noted yet: wait a think
+    option_of(B, param_kind(bar.f2_lab_kind)) otherwise
+  with     next_fac: unit_type = argmin over F in {F in options(B) : mg_fac_next(F)} of F.cost
+           f2_fac: unit_type = argmin over F in {F in options(B) : mw_f2_type(F)} of F.cost
+
+define f2_t1: 1 =
+    count({F in own(factory) : f2l_t1(F)}) if map_large;
+    count({F in own(factory) : not unit_is(F, construction_turret) and not unit_is(F, advanced_factory)
+                               and not unit_is(F, experimental_factory)}) if mg_closed or mw_f2_live;  -- a hovercraft platform counts too
+    count({F in own(factory) : unit_is(F, armada_bot_lab) or unit_is(F, armada_vehicle_plant)}) otherwise
+define f2_ready: bool =
+    now() >= bar.f2_from_s
+    and finished_factories > 0 and f2_t1 <= 1
+    and (not factory_building or map_large and not f2l_building)  -- on a large map only a land tier-1 factory begun or walked to holds it back
+    and not f2_tried(f2_place) and not energy_stalling
+define f2_due: bool = t2_factories = 0 and f2_ready
+-- A query, so that the rule's test of each builder reads it once a think: f2_due inline there costs ten times the budget.
+query f2_lab_only: bool = t2_factories > 0
+-- Past the first advanced plant: the T1 bot lab only, while none of either tier stands, is begun or is on order.
+-- Not on a map closed to land fighters: there f2_kind_for is another factory. Elsewhere, past f2_due, it is the bot lab
+-- for every builder that can build one, so second_b needs no test of the type (which would cost over the budget).
+define f2_lab_due: bool = t2_factories > 0 and not mg_closed and f2_lab_missing and f2_ready
+
+-- On order: a builder's current job is a bot lab, or one f2 sent to build it still has a build in its queue (a reclaim of
+-- the site or a step aside stands before it).
+query f2_lab_missing: bool =
+    not (some F in own(factory) : unit_is(F, armada_bot_lab) or unit_is(F, armada_advanced_bot_lab))
+    and not (some V in own(constructor) + own(commander) :
+                (command_type(V) != none
+                 and (type_is(command_type(V), armada_bot_lab) or type_is(command_type(V), armada_advanced_bot_lab)))
+                or (f2_lab_by(V) and queued_builds(V) > 0))
+
+query ayd_ready: bool =
+    ayd_site != none
+    and count({U in own(defence) : U.done and syd_wdef(U) and unit_within(U, ayd_site, bar.ayd_cover_elmos)}) >= bar.syd_n
+
+-- The second factory's place, and the point its builder is chosen nearest to.
+query f2_place: point = outer_factory_place if cj_fac_on; factory_place otherwise
+query f2_score_at: point = f2_place if cj_fac_on; my_start(self) otherwise
+
+-- A builder has the shipyard on order: no second one.
+query sy_on_way: bool =
+    some V in own(constructor) + own(commander) : command_type(V) != none and command_type(V) = mg_shipyard_type
+
+-- Not ordered again for sy_retry_s; a lost order (nobody has it, no yard stands) only for sy_lost_s.
+query sy_held: bool = sy_tried(mg_ship_site) and (sy_on_way or since(sy_tried(mg_ship_site)) < bar.sy_lost_s)
+
+-- The commander C can take the shipyard: a constructor leaves it to one that is free and stands nearer our start.
+define com_sy_go(C: own_unit): bool =mg_shipyard_type in options(C) and sy_reaches(C, mg_ship_site)
+                                and com_take(C, mg_ship_site, com_build_s(C, mg_shipyard_type))
+
+define mw_isl_worth: 1 = sum over S in mg_island_spots of spot_worth(S)
+define mw_all_worth: 1 = sum over S in metal_spots() of spot_worth(S)
+
+query mw_isl_share: 1 = mw_isl_worth / mw_all_worth if mg_land_open and mw_all_worth > 0; 0 otherwise
+
+query mw_f2_live: bool =
+    mg_land_open and mw_sea_at(my_start(self))
+
+-- A factory's value on a mixed map: its fighters against the enemy, and its use on the islands by their share of the metal.
+query mw_val(F: unit_type): 1 = fv_army(F) + mw_isl_share * (fv_eco(F) + guard)
+  -- The share of a factory's fighters that reach an island spot: they can guard what its builders take.
+  with     guard: 1 = (count({T in mg_fighter_opts(F) : (some S in mg_island_spots
+                                                  : reachable_near(T, my_start(self), S, max(T.ground_range, bar.mg_reach_pad_elmos)))})
+                / count(mg_fighter_opts(F)) if count(mg_fighter_opts(F)) > 0 and mg_island_n > 0;
+              0 otherwise)
+query mw_f2_lever: unit_type = kind_type(param_kind(bar.f2_lab_kind))
+
+-- The second factory waits a think while sea facts or the pick are not yet noted.
+define mw_f2_wait: bool =
+    f2_due  and mg_land_open
+    and (not mw_sea_noted(my_start(self)) or mw_f2_live and not mw_f2_noted(my_start(self)))

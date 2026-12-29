@@ -1,0 +1,81 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > spot_guard, one a metal spot of ours: a patrol of the open extractors round it.
+
+-- Our extractors without a tower get a patrol: one cheap fast fighter, the nearest, walks between two or three of them
+-- (oxp_guard). It leaves when none near its post is open any more.
+tactic spot_guard(P: point) "one cheap fighter patrols our open extractors round one metal spot"
+  grouped
+  priority P0
+  yields   to mass_guard(X) when mm_way(U)
+  wants    garrison: (spot_n) own_unit as: own_oxp
+  give by  dist(pos(U), P) if oxp_jfit(U, P)
+  max      1
+  leaves   when not oxp_jfit(U, P) or oxp_left(U)
+  continue while P in spot_guard_keys(self)
+  with     spot_n: 1 = (1 if (some U in oxp_guards : guard_spot_at(oxp_at(U)) = P)
+                   or oxp_next_x != none and guard_spot_at(pos(oxp_next_x)) = P;
+              0 otherwise)
+           -- The guard's post is at this spot and has no open extractor near it any more: its work is done.
+           oxp_left(U: own_unit) = oxp_at(U) != none and guard_spot_at(oxp_at(U)) = P and not oxp_ok(U)
+
+-- The spot_guard task's member is given a post, patrols the two or three open extractors round it and fights the
+-- enemy that comes near them.
+-- oxp_pat: the guard was given its patrol route lately
+rule oxp_guard "a cheap guard patrols two or three near extractors without a tower and fights what comes near them"
+  when     oxp_on and count(task_units(my_task())) > 0
+  do       micro_note(unit: U, as: oxp_at_key, at: pos(oxp_next_x)) for U in task_units(my_task()) if renote(U);
+           fight_to(unit: U, to: enemy_pos(foe(U))) for U in task_units(my_task())
+             if posted(U) and foe(U) != none and m_chase_due(U, enemy_pos(foe(U)));
+           fight_to(unit: U, to: oxp_a(U)) for U in task_units(my_task())
+             if posted(U) and foe(U) = none and oxp_away(U) and m_due(U, oxp_a(U));
+           patrol_to(unit: U, to: pos(oxp_r1(U))) for U in task_units(my_task())
+             if posted(U) and foe(U) = none and patrol_due(U);
+           patrol_to(unit: U, to: pos(oxp_r2(U)), queue: 1) for U in task_units(my_task())
+             if posted(U) and foe(U) = none and patrol_due(U) and oxp_r2(U) != none;
+           patrol_to(unit: U, to: pos(r3(U)), queue: 1) for U in task_units(my_task())
+             if posted(U) and foe(U) = none and patrol_due(U) and r3(U) != none;
+           mark oxp_pat(U) for bar.oxp_repat_s for U in task_units(my_task())
+             if posted(U) and foe(U) = none and patrol_due(U)
+  tier     seen
+  priority P0
+  -- The guard needs a post, and the next one (oxp_next_x) is at this spot.
+  with     renote(U: own_unit) = oxp_next_x != none and guard_spot_at(pos(oxp_next_x)) = P
+             and (oxp_at(U) = none or guard_spot_at(oxp_at(U)) != P or not oxp_ok(U))
+           -- A guard with no post of its own while there is no next one waits where it stands.
+           posted(U: own_unit) = oxp_at(U) != none or oxp_next_x != none
+           foe(U: own_unit): enemy tier seen =
+             argmin over E in {E in enemies_near(oxp_a(U), bar.oxp_span_elmos + bar.oxg_leash_elmos) :
+                                 enemy_type(E) != none and enemy_type(E).speed > 0 and not enemy_type(E).air
+                                 and (some X in oxp_in(U) : dist(enemy_pos(E), pos(X)) <= bar.oxg_leash_elmos)}
+               of dist(enemy_pos(E), pos(U))
+           patrol_due(U: own_unit) =
+             oxp_r1(U) != none and not oxp_away(U) and current_command(U) != task_patrol and not oxp_pat(U)
+           r3(U: own_unit): own_unit =
+             argmin over X in {X in oxp_in(U) : X != oxp_r1(U) and X != oxp_r2(U)} of dist(pos(X), oxp_a(U))
+
+-- The next post: the open extractor without a patrol farthest from the army.
+query oxp_next_x: own_unit =
+    argmax over X in {X in oxg_open : not oxp_cov(X) and oxp_reach(X)} of oxg_far(X)  if oxp_on and count(oxp_guards) + 1 <= oxg_cap
+  with     oxp_reach(X: own_unit) = some U in oxp_pool : reachable(type_of(U), pos(U), pos(X))
+           oxg_far(X: own_unit): elmos =
+             (dist(pos(X), m_army_point) if m_army_point != none; dist(pos(X), my_start(self)) otherwise)
+
+query oxp_a(U: own_unit): point = oxp_at(U) else pos(oxp_next_x)
+query oxp_in(U: own_unit): set(own_unit) = {X in oxg_open : dist(pos(X), oxp_a(U)) <= bar.oxp_span_elmos}
+query oxp_r1(U: own_unit): own_unit = argmin over X in oxp_in(U) of dist(pos(X), oxp_a(U))
+query oxp_r2(U: own_unit): own_unit = argmin over X in {X in oxp_in(U) : X != oxp_r1(U)} of dist(pos(X), oxp_a(U))
+query oxp_away(U: own_unit): bool = dist(pos(U), oxp_a(U)) > bar.oxp_span_elmos
+
+-- A cheap fast land fighter that can walk to the spot P: the spot_guard task's allocation picks among these.
+define oxp_jfit(U: own_unit, P: point): bool =
+    ground_fighter(U) and not m_scout(U) and m_kind_of(type_of(U)) != mk_scout and texts_fit(U)
+    and type_of(U).cost <= bar.oxg_fighter_metal and not aal_mob(type_of(U))
+    and type_of(U).speed * bar.one_s >= bar.oxg_guard_elmos
+    and not rj_out(U) and not oesc_mine(U) and reachable(type_of(U), pos(U), P)
+
+-- Any spot near a guard's post or near the next post to guard: more keys than guards, as the exact spot is too dear to find
+-- here; spot_n gives a guard to the right one only.
+query spot_guard_keys(Pl: player): set(point) =
+    {P in metal_spots() : oxp_on
+                          and ((some U in oxp_guards : dist(oxp_at(U), P) <= bar.guard_spot_near_elmos)
+                               or oxp_next_x != none and dist(pos(oxp_next_x), P) <= bar.guard_spot_near_elmos)}

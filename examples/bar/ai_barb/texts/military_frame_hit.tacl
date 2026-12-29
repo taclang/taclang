@@ -1,0 +1,50 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > frame_hit: an enemy tower still being built is hit at once by the nearest fighters that outweigh its
+-- guard.
+
+-- The front hit: an enemy tower still being built is attacked before it can shoot, by the nearest fighters that outweigh
+-- its guard. With too few in reach the job takes nobody; those it no longer needs it gives back.
+tactic frame_hit(D: enemy) "the front hit at an enemy tower still being built: the nearest fighters that outweigh its guard"
+  grouped
+  priority P0
+  wants    main_group: until outweighs(grp_metal(main_group), fh_def(D), bar.fh_beat, bar.nh_def_min_metal) of own_unit as: own_fr
+  min      wants
+  give by  dist(pos(U), enemy_pos(D, remembered)) if fh_jfit(U, D)
+  trims
+  leaves   when not fh_jfit(U, D)
+  continue while D in frame_hit_keys(self)
+
+-- The members go fighting to the unfinished tower, which stays the target.
+rule fh_go "the front hit's members go at the tower being built, and it stays their target"
+  when     count(task_units(my_task())) > 0
+  do       fight_to(unit: U, to: enemy_pos(D)) for U in task_units(my_task()) if m_due(U, enemy_pos(D));
+           mark fh_tgt(D) for bar.fh_hold_s  -- the frame the free fighters go at, kept while it stays a frame
+  tier     remembered
+  priority P0
+
+-- The frame's guard: the finished towers and the mobiles seen lately near it, and the standing contacts without a type.
+query fh_def(D: enemy): metal tier remembered =
+    lg_sa_their_metal(enemy_pos(D), bar.fh_def_elmos) - frames_metal(enemy_pos(D), bar.fh_def_elmos)
+    + bar.blip_unit_metal * blips_near(enemy_pos(D), bar.fh_def_elmos)
+  with     frames_metal(P: point, R: elmos): metal tier remembered =
+             sum over F in {F in enemies_near(P, R) : enemy_type(F) != none and not foe_built(F)}
+               of enemy_cost(F)
+
+-- The enemy's armed towers still being built.
+query fh_frames: set(enemy) tier remembered =
+    {D in enemies() : enemy_class(D) = defence
+                                and enemy_type(D) != none and enemy_type(D).dps > 0
+                                and not foe_built(D)}
+query frame_hit_keys(Pl: player): set(enemy) tier remembered = {D in {fh_target} : D != none}
+  with     fh_target: enemy tier remembered = (fh_kept if fh_kept != none and ok(fh_kept);
+              argmin over D in {D in fh_frames : ok(D)} of dist(enemy_pos(D), my_start(self)) otherwise)
+           fh_kept: enemy = argmin over D in {D in fh_frames : fh_tgt(D)} of since(fh_tgt(D))
+           ok(D: enemy) = outweighs(fh_ours(D), fh_def(D), bar.fh_beat, bar.nh_def_min_metal)
+           fh_ours(D: enemy): metal = sum over U in fh_group(D) of type_of(U).cost
+           fh_group(D: enemy): set(own_unit) tier remembered =
+             {U in own(combat) : fh_free(U) and unit_within(U, enemy_pos(D), bar.fh_reach_elmos)}
+           fh_free(U: own_unit) = nh_free_for(U, own_fr)
+
+define fh_jfit(U: own_unit, D: enemy): bool tier remembered =
+    task_fighter(U) and ground_fighter(U) and texts_fit(U) and not nh_scout(U)
+    and unit_within(U, enemy_pos(D), bar.fh_reach_elmos)

@@ -1,0 +1,218 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > pd_push, started where a probe died: the army follows with the force the spot needs. It gathers short of
+-- the spot, fights in, and falls back when beaten. It ends won, beaten or without members, never by time; a won group
+-- goes on to the next spot.
+
+tactic pd_push(S: point) "the army attacks a spot where a probe died"
+  priority P1
+  score    (1 if lfd_first(S) and not cq_sea(S); 0 otherwise)  -- a place that blocks our airlift picks first
+  yields   only to sea_picket(X) when sub_known and not cq_pu_in(S), ship_meet(X) when smt_stands and not cq_pu_went(S), gsm_go,cmf_door_exit, trp_exit, spot_hold, mass_guard(X) when mm_way(U) and not (cq_pu_off(S) or cq_pu_went(S)), intruder(X) when wy_ln(S), incursion(X) when wy_ln(S) and (dist(enemy_pos(X, remembered), my_start(self)) <= m_base_range or not (cq_pu_went(S) or cq_lkp(S)))  -- its members are its own until it is destroyed or home, also when our base is attacked; spot_hold takes a holder of a won spot or a guard before it sets out
+  wants    main_group: until (grp_metal(main_group) >= cq_pu_want(S) or atk_shut(S) or cq_on_from != none and cq_on_from != S or pkg_nxt(S) or pkg_orphan(S) or lfd_waits(S)) of own_unit  -- nobody trickles after a group that has gone in, nor joins before a won group arrives
+  give by  pu_rank(U) if pu_fit(U) and cq_sea_dom_ok(U, S) and rch_fit(U, S) and sea_joins(U, S) and not ((cq_pu_off(S) or cq_pu_went(S)) and (sea_apart(U, S) or sea_let_go(U, S) or nxg_apart(U, S))) and not (wy_ln(S) and wy_lent(U))
+  leaves   when wy_ln(S) and wy_lent(U) or atk_late(U, S) or (cq_pu_off(S) or cq_pu_went(S)) and sea_apart(U, S) or cq_pu_off(S) and since(cq_pu_off(S)) <= bar.think_s + bar.think_s and nxg_apart(U, S)  -- far behind or apart when the group goes: it does not follow alone
+  together pu_tog_r at cq_stage(S) until cq_pu_in(S)
+  hands    to pd_push(on_to) on done
+  assess
+    continue while not cq_pu_clear(S) or on_rests or cq_pu_beaten(S) or cq_pu_bt(S)  -- a beaten one walks home first, it hands nobody on
+    abort    when cq_pu_bt(S) and atk_home(S) or cq_pu_went(S) and count(task_units(cq_pu_task(S))) = 0 or pkg_orphan(S) or cq_pu_stk(S)
+  -- whom a push takes first: idle units without a squad, then the posts', then the rest, each the nearest first
+  -- (near is what is a short walk)
+  with     pu_rank(U: own_unit): elmos =
+             (way_u(U, S) + bar.cq_pu_tier_elmos * cqg_tier(U) if way_u(U, S) <= bar.cq_def_reach_elmos;
+              way_u(U, S) + bar.cq_pu_far_elmos otherwise)
+           -- never the commander: a push would outrank its own work and lose it
+           pu_fit(U: own_unit) = cq_dsuit(U) and class_of(type_of(U)) != commander and task_fighter(U) and not flt_busy(U)
+           -- The task's `together` turns an order to a place farther than its radius from the stage into a move straight to the stage, and the
+           -- places on a way clear of the walls are such. So it gets the radius 0, which leaves the orders alone, and the rule itself gives none
+           -- to a member that stands at the stage already (pu_walks). When the push goes in is cq_pu_in's.
+           pu_tog_r: elmos = 0
+           on_to: point = cq_on_recv(S) else S
+           -- The next spot is chosen and its holder picked within cq_on_rest_s. With no spot to go on to, the group is free
+           -- then: a fight or a raid near it takes its members, or the next attack; else they are the front where they
+           -- stand (nobody walks back to a front behind it, fnt_own). Nobody waits on a won spot but its holder.
+           on_rests = cq_pu_hands(S) and cq_on_recv(S) = none
+                      and not (cq_pu_clr(S) and since(cq_pu_clr(S)) >= bar.cq_on_rest_s)
+
+-- The push's members gather at the stage short of the spot, then fight to the enemy building nearest it. Those outmatched
+-- before it has gone in, and all of them once it is beaten, walk back to the stage.
+rule cq_pu_go "the push gathers, goes in, and falls back when beaten"
+  do       micro_note(unit: U, as: cq_way, at: cq_stage0(S)) for U in task_units(my_task()) if not way_has(U, S);  -- before cq_at
+           micro_note(unit: U, as: cq_at, at: S) for U in task_units(my_task()) if noted(U, cq_at) != S;
+           micro_note(unit: U, as: wy_own, at: fnt_own(U, cq_sea_pt(U, trk_pt(U, wy_slot(U, S))))) for U in cq_pu_fwd(S) if wy_sits(S);
+           mark cq_back(U) for bar.cq_back_s for U in cq_pu_fwd(S) if pu_out(U) and not cq_pu_went(S);
+           move_to(unit: U, to: wl_pt(U, cq_pu_stage_of(U, S))) for U in fall_out;
+           micro_note(unit: U, as: cq_ord, at: wl_pt(U, cq_pu_stage_of(U, S))) for U in fall_out;
+           move_to(unit: U, to: wl_pt(U, cq_pu_stage_of(U, S))) for U in bk_due;
+           micro_note(unit: U, as: cq_ord, at: wl_pt(U, cq_pu_stage_of(U, S))) for U in bk_due;
+           move_to(unit: U, to: wl_pt(U, cq_pu_stage_of(U, S))) for U in flt_due;
+           micro_note(unit: U, as: cq_ord, at: wl_pt(U, cq_pu_stage_of(U, S))) for U in flt_due;
+           -- before it has gone in it goes, together, at an enemy that comes near it
+           fight_to(unit: U, to: intruder_pt(U, gf_foe(S))) for U in at_foe;
+           micro_note(unit: U, as: cq_ord, at: intruder_pt(U, gf_foe(S))) for U in at_foe;
+           -- On the walk a unit ahead stops; hit by what it cannot reach, it walks back to the group's middle, but only
+           -- to one within fnt_ring_elmos: farther ahead it stays and fights, or leaves as any unit outnumbered or hurt
+           -- does. A ship steps back at any distance (there is no front at sea).
+           stop(unit: U) for U in cq_pu_fwd(S) if atk_halt(U, S) and not m_hit_now(U) and not gf_goes(U, S) and not shl_shoots(U);
+           move_to(unit: U, to: way_from(S)) for U in cq_pu_fwd(S) if step_back_u(U);
+           micro_note(unit: U, as: cq_ord, at: way_from(S)) for U in cq_pu_fwd(S) if step_back_u(U);
+           attack_at(unit: U, at: enemy_pos(shl_mine(U))) for U in cq_pu_fwd(S) if shl_shoots(U) and not shl_at_it(U, shl_mine(U));  -- a gun shells what it has in range
+           stop(unit: U) for U in cq_pu_fwd(S) if shl_sh(U) and shl_empty(U);
+           -- one of a line (wy_ln) waits for its slot before it walks: sent to one gathering place first, all would
+           -- stand on a heap there
+           fight_to(unit: U, to: wl_pt(U, cq_pu_upt(U, S))) for U in cq_pu_fwd(S) if walk_in_u(U);
+           micro_note(unit: U, as: cq_ord, at: wl_pt(U, cq_pu_upt(U, S))) for U in cq_pu_fwd(S) if walk_in_u(U);
+           move_to(unit: U, to: wl_go(U, cq_pu_upt(U, S), lt_go(S))) for U in cq_pu_fwd(S) if mass_on_u(U);
+           micro_note(unit: U, as: cq_ord, at: wl_go(U, cq_pu_upt(U, S), lt_go(S))) for U in cq_pu_fwd(S) if mass_on_u(U)
+  tier     remembered
+  priority P1
+  with     pu_walks(U: own_unit) =
+             cq_pu_went(S) or not unit_within(U, cq_pu_stage_of(U, S), (bar.wy_slack_elmos if wy_sits(S); cq_pu_gat_r(S) otherwise)) or lt_under(pos(U))
+           pu_bk: set(own_unit) = ({U in task_units(cq_pu_task(S)) : U.done and cq_back(U)} if live(pd_push, S); {} otherwise)
+           lt_under(P: point) tier remembered kept =
+             P != none and (some T in lt_tws : in_reach(P, T, bar.trk_pad_elmos))
+           pu_out(U: own_unit) = cq_out(U) and not atk_walks(S)  -- on the walk nobody turns back alone
+           -- outmatched before the push has gone in: back to the gathering place
+           fall_out: set(own_unit) = {U in cq_pu_fwd(S) : pu_walks(U) and pu_out(U) and not cq_pu_went(S)}
+           bk_due: set(own_unit) = {U in pu_bk : pu_walks(U) and wl_back_due(U, cq_pu_stage_of(U, S))}
+           flt_due: set(own_unit) = {U in cq_pu_fwd(S) : flt_back(S) and pu_walks(U) and not pu_out(U) and not gf_goes(U, S) and wl_back_due(U, cq_pu_stage_of(U, S))}
+           at_foe: set(own_unit) = {U in cq_pu_fwd(S) : gf_goes(U, S) and m_chase_due(U, intruder_pt(U, gf_foe(S)))}
+           step_back_u(U: own_unit) = atk_ahead(U, S) and m_hit_now(U) and not wl_shoots(U) and not gf_goes(U, S) and (sea_type(type_of(U)) or unit_within(U, way_from(S), bar.fnt_ring_elmos)) and m_due(U, way_from(S))
+           walk_in_u(U: own_unit) = pu_walks(U) and not pu_out(U) and not flt_back(S) and not atk_ahead(U, S) and not pkm_on(U, S) and not gf_goes(U, S) and not shl_shoots(U) and not (wy_ln(S) and noted(U, wy_own) = none) and wl_fight_due(U, cq_pu_upt(U, S))
+           mass_on_u(U: own_unit) = not cq_out(U) and not atk_ahead(U, S) and pkm_on(U, S) and not gf_goes(U, S) and wl_go_due(U, cq_pu_upt(U, S), lt_go(S))
+
+-- Judges a push. Beaten: its members fall back, the spot rests for cq_retry_s and asks for more next time. Cleared: the
+-- spot is done for cq_done_s.
+-- cq_pu_bt: the push at the spot was beaten: its members fall back, then it ends
+-- cq_pu_off: the push has left the assembly beside our extractor (since() is how long)
+-- cq_pu_stk: the push could not gather and ends
+rule cq_pu_state "whether the push is beaten or its spot cleared"
+  do       mark psh_m(U) for bar.think_s + bar.think_s for U in task_units(my_task()) if psh_out(S);  -- set out: no micro
+           mark flt_joins(S) for bar.think_s + bar.think_s if cq_sea(S) and gf_foe(S) != none;  -- the fleet goes at an enemy near it
+           mark cq_pu_bt(S) for bar.cq_back_s + bar.think_s + bar.think_s if cq_pu_beaten(S) and not cq_pu_bt(S);
+           mark cq_pu_bt(S) for bar.cq_back_s + bar.think_s + bar.think_s if wy_turns(S);  -- turned back: no defeat, no need raised
+           mark cq_done(S) for bar.cq_retry_s if wy_turns(S);
+           -- a fleet on its way that is worth too little gathers again: no defeat (no need raised, no rest)
+           mark flt_turned(S) for bar.pkg_run_s if flt_turns(S);
+           mark flt_turned(S) for bar.sc_mark_s if flt_back(S);  -- since() is how long it gathers again
+           mark cq_pu_bt(S) for bar.sc_mark_s if cq_pu_bt(S);
+           mark cq_pu_off(S) for bar.sc_mark_s if cq_pu_off(S) and not flt_turns(S) or pu_base(S) != none and not cq_pu_went(S) and (pu_tog(S) or atk_fwd(S) and sea_pays(S));  -- it has left the assembly
+           mark cq_pu_stk(S) for bar.sc_mark_s if pu_stuck(S);  -- it could not gather and ends
+           mark cq_done(S) for bar.cq_retry_s if pu_stuck(S);
+           mark cq_back(U) for bar.sc_mark_s for U in task_units(my_task()) if (cq_pu_beaten(S) or cq_pu_bt(S));
+           mark cq_done(S) for bar.cq_retry_s if cq_pu_beaten(S);
+           mark cq_e1(S) for bar.cq_esc_s if pu_beat and cq_lvl(S) = 0;
+           mark cq_e2(S) for bar.cq_esc_s if pu_beat and cq_lvl(S) = 1;
+           mark cq_e3(S) for bar.cq_esc_s if pu_beat and cq_lvl(S) > 1;
+           mark cq_pu_clr(S) for bar.sc_mark_s if cq_pu_clear(S);  -- the push's spot is cleared (since() is how long)
+           -- won and no next spot: its members are the front (fnt_out) two thinks before they are free, or a small job that
+           -- takes them gathers at the old front, far behind them
+           mark cq_pu_held(S) for bar.sc_mark_s if cq_pu_went(S) and cq_pu_clr(S) and since(cq_pu_clr(S)) >= bar.cq_on_rest_s - bar.think_s - bar.think_s
+             and cq_on_recv(S) = none and not cq_sea(S);
+           mark fnt_won(S) for bar.cq_done_s if cq_pu_went(S) and cq_pu_clr(S);  -- won: the front that comes here stays
+           mark cq_done(S) for bar.cq_done_s if cq_pu_clear(S)
+  tier     remembered
+  priority P3
+  -- The think in which the verdict falls: a beaten push raises its spot's need by one step, not by one each think of its retreat.
+  with     pu_beat = cq_pu_beaten(S) and not cq_pu_bt(S)
+
+-- What it takes: the spot's need; an attack without a dead probe all the army beside the other pushes but the posts' share, so the
+-- army goes in as one body, not one unit after the other. With one main attack (oma_on) every land
+-- attack takes it so.
+query cq_pu_want(S: point): metal tier remembered =
+    max(cq_pu_need1(S), wy_free) if wy_ln(S);
+    wy_want(S) if wy_side(S);
+    max(cq_pu_need1(S), flt_share(S) * ((cq_sea_army_at(S) if cq_sea(S); cq_pd_army otherwise) - ((cq_pj_sea_at(S) if cq_sea(S); cq_pj_load otherwise) - max(cq_pu_need1(S), cq_pu_gm(S))))) if cq_whole(S);
+    cq_pu_need1(S) otherwise
+
+query cq_pu_here(S: point): metal =
+    max(sum over U in {U in cq_pu_fwd(S) : unit_within(U, cq_site_pt(S), bar.cq_gat_elmos)} of type_of(U).cost,
+        force_near(cq_site_pt(S), bar.cq_stage_elmos))
+
+-- the push is gathered and goes in
+query cq_pu_in(S: point): bool =
+    S != none if pkg_on(S);
+    live(pd_push, S) and (cq_pu_off(S) or pu_base(S) = none) and pu_tog(S) if cq_one;
+    live(pd_push, S)
+    and (cq_pu_here(S) >= bar.cq_gat_share * cq_pu_need(S)
+         or (task_age_s(cq_pu_task(S)) >= bar.cq_gat_max_s and cq_pu_gm(S) >= cq_pu_need(S))) otherwise
+-- A fleet sets out only when worth the enemy's known navy times sea_navy_share and cq_ratio times what is known at the
+-- strongest of three places on its way. One that turned back counts only the ships that stand together: it lets go of
+-- the far ones as it sets out, and counted, they would turn it back again at once.
+query sea_pays(S: point): bool = not cq_sea(S) or (cq_pu_here_r(S) if flt_back(S); flt_able(S) otherwise) + ary_aid(S) >= max(ary_weigh(S),bar.cq_ratio * max(on(bar.half), max(on(bar.half * bar.half), on(1 - bar.half * bar.half))))
+  with     on(F: 1): metal tier remembered = (cq_seen_r(walk_toward(sea_t, S, way_from(S), F * way_len(S, way_from(S)))) if way_len(S, way_from(S)) != none; 0 otherwise)
+-- The push stands together where it gathers now; its wait counts anew from the moment it left the assembly.
+query pu_tog(S: point): bool =
+    nxg_go(S) if nxg_w(S) and pu_base(S) != none;
+    pu_gm(S) >= cq_pu_need(S) and wy_ok(S, pu_gm(S)) and (nxg_near(S) >= nxg_half(S) or pu_age(S) >= bar.cq_gat_max_s) if nxg_big(S);  -- the head waits short of the goal for half of a big group
+    sea_pays(S) and wy_ok(S, cq_pu_here_r(S)) and cq_land_in(pu_gm(S), cq_pu_here_r(S), cq_pu_need(S), pu_age(S), S) otherwise
+-- on the walk a follower far behind is not waited for
+query pu_gm(S: point): metal tier remembered =
+    sum over U in {U in cq_pu_fwd(S) : way_u(U, S) <= way_ln(S, cq_stage(S)) + bar.cq_gat_elmos} of type_of(U).cost if atk_walks(S);
+    cq_pu_gm(S) otherwise
+-- how long it has waited, the walk not counted
+query pu_age(S: point): s = max(0, (since(cq_pu_off(S)) if cq_pu_off(S);
+                                    since(flt_turned(S)) if flt_back(S);
+                                    task_age_s(cq_pu_task(S)) otherwise) - way_s)
+  with     way_s: s kept tier remembered =
+             (atk_way_s(S)                                     if cq_pu_off(S);
+              (sea_home(pu_mex(S)) if cq_sea(S); way_home(way_to(pu_mex(S))) otherwise) / spd(way_t)         if pu_mex(S) != none and pu_base(S) != none;
+              0                                                otherwise)
+           spd(T: unit_type): elmos / s = T.speed
+-- The need is asked of all its members, not only of those near the gathering
+-- place (pu_gm, a part of cq_pu_gm): a mass still walking up behind is no defeat
+query pu_weak(S: point): bool tier remembered =  -- beaten on the walk, as one
+    count(cq_pu_fwd(S)) = 0 and (cq_on_from = none or cq_on_from = S)  -- a far hand-on's push waits a think for its group
+    or pu_age(S) >= bar.cq_gat_max_s and pu_gm(S) < cq_pu_need(S) and (cq_pu_gm(S) < cq_pu_need(S))
+    or not lv_bold and atk_spent(S)
+-- the enemy's known armed metal there, without its commander
+query gat_his(S: point): metal tier remembered =
+    sum over E in {E in enemies_near(S, bar.cq_on_elmos) : enemy_type(E) != none and enemy_type(E).dps > 0 and enemy_class(E) != commander} of enemy_type(E).cost
+-- A push that has not gone in for as long as any other job lives cannot gather: it ends, so that another attack may start. One that
+-- has gone in has no limit; one that waits for a won group is not gathering.
+query pu_stuck(S: point): bool =
+    wy_two(S) or live(pd_push, S) and not cq_pu_went(S) and not pkg_waits(S) and pu_age(S) >= bar.cq_task_s and not wy_had(S)
+query cq_pu_gat_r(S: point): elmos =
+    cq_gat_rn(count(task_units(cq_pu_task(S)))) if cq_one and live(pd_push, S);
+    bar.cq_gat_elmos otherwise
+
+query cq_pu_here_r(S: point): metal =
+    max(pu_at_own, pu_at(tv_mid(S))) if pu_front;
+    pu_at_own otherwise
+  with     pu_at_own: metal =
+             sum over U in {U in cq_pu_fwd(S) : unit_within(U, cq_pu_stage_of(U, S), cq_pu_gat_r(S))} of type_of(U).cost
+           -- What of the push stands together: at its stage, or round its own middle when that is nearer the spot (a group handed on
+           -- from a won push need not walk back to the stage).
+           pu_at(P: point): metal = sum over U in {U in cq_pu_fwd(S) : unit_within(U, P, cq_pu_gat_r(S))} of type_of(U).cost
+           pu_front = cq_one and tv_mid(S) != none and dist(tv_mid(S), S) < dist(cq_stage(S), S)
+
+-- the push that receives S's group: the nearest one without a member; S itself when there is none (the host then frees it)
+query cq_on_recv(S: point): point =
+    argmin over K in {K in live_keys(pd_push) : K != S and not ebs_no(K) and (cq_sea(K) = cq_sea(S)) and not ary_apart(K, S) and (dist(K, S) <= bar.cq_on_elmos or dist(K, S) <= bar.cq_on_far_elmos and cq_pu_off(K))
+                                      and count(task_units(cq_pu_task(K))) = 0
+                                      and not pkg_orphan(K)}  -- a dropped target receives nobody
+      of dist(K, S);
+
+query cq_pu_beaten(S: point): bool =
+    -- the fleet that shells counts only what can hurt it, not all the enemy has round the target, nor its trade: what
+    -- it shells unseen is not counted; guns worth less than a tower do not go for it (shl_open)
+    shl_lost(S) if shl_in(S) and cq_pu_went(S);
+    pu_weak(S) if cq_pu_off(S) and not cq_pu_went(S) and not flt_turned(S);
+    cq_pu_went(S) and pkg_beaten(S) otherwise
+-- where the member gathers, a tower's reach taken into account (trk_pt), as a conquest job's (cq_stage_of): counted round
+-- the job's place, a group whose members are set back never counts as gathered
+query cq_pu_stage_of(U: own_unit, S: point): point tier remembered =
+    atk_back_of(U, S) if cq_pu_bt(S);
+    noted(U, wy_own) if wy_sits(S) and noted_s(U, wy_own) <= bar.pkg_run_s;  -- its place in the line
+    fnt_own(U, cq_sea_pt(U, trk_pt(U, cq_stage(S)))) otherwise  -- one ahead of it waits where it is
+query cq_pu_upt(U: own_unit, S: point): point tier remembered =
+    cq_sea_pt(U, shl_go(U, S)) if cq_pu_went(S) and shl_in(S);
+    cq_sea_pt(U, lt_go(S)) if cq_pu_went(S);
+    cq_pu_stage_of(U, S) otherwise
+
+-- The push's spot is cleared. On land it is enough that our force stands within cq_snap_elmos, where cq_reach counts a
+-- spot as reached: a group that cannot come nearer (a spot on a mesa) would never end its push.
+query cq_pu_clear(S: point): bool tier remembered =
+    (cq_cleared(S)
+     or S != none and not cq_sea(S)
+        and force_near(S, bar.cq_snap_elmos) > 0 and cq_bld(S) = none)
+    and shl_at(S) = none  -- a fleet that shells goes on while something is open

@@ -1,0 +1,17 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- The micro layer's values per unit type, read with type_param: the parameter bar.<field>_<definition> (tp_low_armpw),
+-- else bar.<field>_default.
+
+enum tp_field { tp_low, tp_mend, tp_clear, tp_splash };
+
+-- A type that heals itself fast (the Gunslinger) is never repaired and never walks to a repairer.
+query gsh_self_heal(T: unit_type): bool = type_is(T, gunslinger)
+
+-- Out of a fight, repaired below this share (0: never).
+query mt_mend(T: unit_type): 1 = 0 if gsh_self_heal(T); type_param(T, tp_mend) otherwise
+
+-- The tenths of a second it needs to get clear of a shot's blast: a shot that passes sooner is not dodged.
+query mt_clear_tenths(T: unit_type): s = type_param(T, tp_clear) * bar.one_s
+
+-- Its main ground weapon's effective blast radius (0: none worth spreading against).
+query mt_splash(T: unit_type): elmos = type_param(T, tp_splash) * bar.one_elmos

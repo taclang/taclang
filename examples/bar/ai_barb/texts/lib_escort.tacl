@@ -1,0 +1,259 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- Shared names: guards. The escorts of our constructors, the guards of our extractors, the early group, and who may be
+-- taken for them.
+
+enum        je_notes { je_at_key };       -- the metal spot a constructor is on its way to (noted each think, builder_manager)
+
+-- ---- the constructors' escorts --------------------------------------------------------------------------------------
+
+-- The escort window is over: on a large map from the start, on a small one at escort_until_s.
+query esc_open: bool = now() > bar.escort_until_s or map_large
+
+-- Until the escort window is over, an unarmed builder takes a job only at a defended, covered, escorted, safe island or
+-- quiet spot (esq_q: no armed enemy seen there while our fighters are few). The front's own test (flc_job_ok) always applies beside it.
+query escort_ok(B: own_unit, S: point): bool =
+    (esc_open or type_of(B).dps > 0 or spot_defended(S) or op_escort_cover(S)
+    or isl_safe(S) or m_escorted(B) and m_guards_of(B) > 0
+    or esq_q(S) or ssp_man(B) and ssp_quiet(S))
+
+query stk_esc_ok(B: own_unit, S: point): bool =
+    not (S in stk_blocked) or type_of(B).dps > 0 or m_escorted(B) and m_guards_of(B) > 0
+
+query ctr_esc_due: bool =
+    ctr_live(my_start(self)) and ctr_con != none and dist(pos(ctr_con), my_start(self)) > bar.ctr_esc_from_elmos
+
+
+-- B's own escort of the trial_escort task: one instance a constructor, B the key.
+query ctr_esc_b(B: own_unit): own_unit =
+    argmin over U in task_units(task_of(trial_escort, B)) of dist(pos(U), pos(B))
+      if B != none and live(trial_escort, B)
+
+-- The spot that earns B an escort: its kept job's while it has one, else the spot noted on it last think (je_note).
+query je_spot_of(B: own_unit): point =
+    jk_spot(B)
+    else (noted(B, je_at_key) if noted(B, je_at_key) != none and noted_s(B, je_at_key) <= bar.think_s + bar.think_s)
+
+-- The constructors that need an escort before sharing (once a think).
+query je_raw_set: set(own_unit) =
+    {B in own(constructor) : key_raw(B)}
+  -- A constructor on its way to a far metal spot without a finished tower of ours near the spot needs an escort.
+  with     key_raw(B: own_unit) = B.done and class_of(type_of(B)) = constructor and not unit_is(B, lazarus)
+             and type_of(B).speed > 0 and not type_of(B).air and not esr_off(B)
+             and je_spot_of(B) != none and dist(je_spot_of(B), my_start(self)) > bar.je_from_elmos
+             and not cxe_towered(je_spot_of(B))
+
+-- One escort for two: constructors whose spots lie within je_share_elmos of each other share one, the one nearer our
+-- start being the key; the others are none. Decided once a think over the raw set.
+query je_is_key0(B: own_unit): bool =
+    not (some D in je_raw_set :
+            D != B and dist(je_spot_of(D), je_spot_of(B)) <= bar.je_share_elmos
+            and dist(je_spot_of(D), my_start(self)) < dist(je_spot_of(B), my_start(self)))
+
+query je_is_key(B: own_unit): bool = B in key_set
+  with     key_set: set(own_unit) = ({B in je_raw_set : je_is_key0(B)})
+
+-- The trial_escort task's escort is due for B: for ctr_con, and -- while the bold opening holds, and beyond that
+-- while cxe_on is false -- for every escort key (je_is_key), kept job included. Once cxe_on holds and the bold
+-- opening has ended, the escort task does this work (cxe_cons, cxe_cap).
+query ctr_esc_due_b(B: own_unit): bool = not esr_off(B) and due
+  with due = (ctr_esc_due and B = ctr_con)
+    or (je_is_key(B) and (ctr_live(my_start(self)) or not cxe_on))
+
+-- Constructors that venture out get an escort, except while the opening's base guard runs.
+query cxe_on: bool = not bgd_on
+
+-- One escort a constructor, after the opening: its escort task holds at most one escort of its own, beside those of its
+-- guards (m_guard) that are or can be members.
+define cxe_one: bool = cxe_on and now() >= bar.cxe_one_from_s
+
+-- How well a type fights scouts: hit chance x dps x health x its speed against the fastest scout's.
+query cxe_duel(T: unit_type): 1 =
+    cxe_hit * (T.dps * bar.one_s / bar.cxe_ref_health) * (T.hp / bar.cxe_ref_health)
+      * min(1, T.speed * bar.one_s / max(scout_v, bar.oxg_guard_elmos))
+        if T != none and T.dps > 0;
+    0 otherwise
+  -- The chance to hit a fast mover; reload time stands in for projectile velocity, which the host does not give.
+  with     cxe_hit: 1 = (1 if T.reload_time > 0 and T.reload_time <= bar.cxe_fast_s; bar.cxe_slow_hit otherwise)
+           -- The fastest land scout we can build, as the elmos it covers in one second.
+           scout_v: elmos =
+             (max over T in {T in buildable_types() : m_kind_of(T) = mk_scout and not T.air and T.speed > 0} of T.speed * bar.one_s)
+              else bar.oxg_guard_elmos
+query cxe_type_ok(T: unit_type): bool =
+    T != none and not T.air and T.dps > 0 and T.speed * bar.one_s >= bar.oxg_guard_elmos and T.cost <= bar.cxe_metal
+    and m_kind_of(T) != mk_scout and not aal_mob(T)
+    and not mg_ship(T)  -- no ship as a land constructor's escort
+query cxe_towered(P: point): bool =
+    some D in own(defence) : unit_within(D, P, bar.cxe_tower_elmos) and D.done and (type_of(D).dps > 0 and type_of(D).ground_range > 0 or wet_at(P) and type_of(D).water_dps > 0 and type_of(D).water_range > 0)
+
+-- P is out on the map: beyond base range, and far toward the enemy or with no tower of ours near.
+query cxe_pt_out(P: point): bool =
+    P != none and dist(P, my_start(self)) > m_base_range and (axis_share(P) >= bar.cxe_axis or not cxe_towered(P))
+
+-- The constructors out on the map without a group of ours beside them.
+query cxe_cons: set(own_unit) =
+    {B in own(constructor) : cxe_on and B.done and type_of(B).speed > 0 and not type_of(B).air and not unit_is(B, lazarus)
+                             and ((cxe_pt_out(pos(B)) or cxe_pt_out(command_at(B)))
+                                  or (je_is_key(B) and not ctr_live(my_start(self)))) and not cxe_grouped(B)
+                             and not cfe_homing(B) and not lft_held(B) and not esr_off(B)}  -- one walking back to a factory needs no escort; once cxe_on holds and the bold opening has ended, the escort task does the far-spot work
+  with     cxe_grouped(B: own_unit) =
+             count({U in own(combat) : unit_within(U, pos(B), bar.cxe_grp_elmos) and (ground_fighter(U) or sea_con_noted(B) and sea_layer_noted(U))}) >= bar.cxe_grp_n  -- keep the sea tests on cxe_sea_note's marks: read per unit they cost over the host's budget
+query cxe_key(U: own_unit): own_unit = key_of(task_of_unit(U), escort)
+query cxe_has(B: own_unit): bool = some U in cxe_guards : cxe_key(U) = B
+query cxe_cap: 1 =
+    min(bar.cxe_max_n, max(max(1, n_fit * bar.cxe_share), cxe_n))
+  with     n_fit: 1 = count({U in own(combat) : cxe_on and (ground_fighter(U) or cxe_ship_pool(U))})
+           -- The far-spot constructors the escort task serves: the cap is at least their number, at most cxe_max_n.
+           cxe_n: 1 = count({B in cxe_cons : je_is_key(B) and not ctr_live(my_start(self))})
+
+query cxe_pool: set(own_unit) = {U in own(combat) : cxe_on and fit(U) and not (U in cxe_guards)}
+  -- The fighters an escort may take; an opener Blitz is none of them.
+  with     fit(U: own_unit) =
+             ((ground_fighter(U) and cxe_type_ok(type_of(U)) or cxe_ship_pool(U)) and not m_scout(U) and texts_fit(U)  -- the ships by their mark: the test itself is too costly per unit
+             and esc_givable(U)
+             and not owned_by(U, own_oxp)
+             and not (U in m_guards)) and not oesc_mine(U)
+query cxe_bare: set(own_unit) = {B in cxe_cons : not cxe_has(B) and not old(B)}
+  -- B has an escort of another kind already: the centre's, a guard near it, or its opener Blitz.
+  with     old(B: own_unit) = (ctr_esc_due_b(B) and ctr_esc_b(B) != none
+             or (some G in own(combat) : m_guard(G, B) and unit_within(G, pos(B), bar.cxe_cov_elmos))) or oesc_has(B)
+
+-- The constructor that gets the next escort: the one without, farthest from our start, while the cap allows.
+query cxe_next_b: own_unit =
+    argmax over B in {B in cxe_bare : not cxe_sea_con(B) or cxe_sea_pooled(B)} of dist(pos(B), my_start(self)) if count(cxe_guards) + 1 <= cxe_cap
+
+-- C's opener escort has a Blitz, or one ordered for it.
+query oesc_task_has(C: own_unit): bool =
+    live(opener_escort, C)
+    and (count(task_units(task_of(opener_escort, C))) > 0 or ordered_to(task_of(opener_escort, C), none) > 0)
+
+-- The constructor U escorts; in the think U is first seen, the one it is being paired with, so that no other escort or
+-- patrol takes it.
+query oesc_con(U: own_unit): own_unit =
+    key_of(task_of_unit(U), opener_escort)
+      if key_of(task_of_unit(U), opener_escort) != none and not esr_off(key_of(task_of_unit(U), opener_escort));
+    argmin over C in {C in own(constructor) : opn_pair_of(U, C) and not esr_cut(C) and not esr_off(C)} of dist(pos(C), pos(U)) if opn_raider_noted(U);
+    opn_con_open if U in opn_new_raiders
+query oesc_mine(U: own_unit): bool = map_large and oesc_con(U) != none
+query oesc_set: set(own_unit) = {U in own(combat) : oesc_mine(U) and U.done and texts_fit(U)}
+
+query oesc_has(C: own_unit): bool = some U in oesc_set : opn_is_pr(U, C)
+
+query cxe_guards: set(own_unit) = {U in ({U in own(combat) : cxe_on and owned_by(U, own_cxe) and vip(U) != none}) : not oesc_mine(U)}
+  with     vip(U: own_unit): own_unit =
+             (cxe_key(U) if cxe_key(U) != none and (cxe_key(U) in cxe_cons or cxe_one and cxe_b_out(cxe_key(U))))  -- an escort whose constructor stands with a group counts toward cxe_max_n too
+
+-- The armed escorts near builder B, of every kind: a guard, the opener's Blitz, an escort task's member,
+-- the trial_escort's.
+query besc_guards(B: own_unit): set(own_unit) =
+    {G in own(combat) : G.done and type_of(G).dps > 0 and unit_within(G, pos(B), bar.besc_guard_elmos)
+                        and (m_guard(G, B)
+                             or (G in oesc_set and opn_is_pr(G, B))
+                             or (G in cxe_mine(B))  -- keep it cxe_mine: cxe_guards empties in the think B's queue ends
+                             or (ctr_esc_b(B) != none and G = ctr_esc_b(B)))}
+
+query besc_escorted(B: own_unit): bool =
+    m_guards_of(B) > 0 and count(besc_guards(B)) > 0
+
+-- In the opening, an armed ground unit of ours covers the place; a scout does not, it guards no builder.
+query op_escort_cover(S: point): bool =
+    now() < bar.op_window_s
+    and count({V in own(combat) : V.done and type_of(V).dps > 0 and not type_of(V).air
+                                  and not m_scout(V)
+                                  and dist(pos(V), S) <= bar.op_escort_cover_elmos}) > 0
+
+-- The escort crosses the water: hovercraft and sea-floor fighters, healthy ones.
+query isf_esc_cand(U: own_unit): bool =
+    U.done and mg_water(type_of(U)) and not mg_ship(type_of(U)) and not type_of(U).air
+    and type_of(U).dps > 0 and not m_scout(U) and not rescued(U) and hp_share(U) >= bar.isf_esc_hp
+
+query oesc_at(B: own_unit): set(own_unit) =
+    task_units(task_of(opener_escort, B)) if live(opener_escort, B);
+    {}                                  otherwise
+
+query cxe_exposed(B: own_unit): bool = cxe_pt_out(pos(B)) or cxe_pt_out(command_at(B))
+
+-- B is out on the map, or was until a moment ago: between two orders it has no goal and would read as safe.
+query cxe_b_out(B: own_unit): bool =
+    B in own(constructor) and (cxe_exposed(B) or cxe_one and cxe_was_out(B))  -- own(): a task's key may just have died
+
+query esc_givable(U: own_unit): bool = free(U) and not micro_held(U)
+query cxe_mine(B: own_unit): set(own_unit) =
+    task_units(task_of(escort, B)) if live(escort, B);
+    {}                           otherwise
+query ce_mine(B: own_unit): set(own_unit) =
+    task_units(task_of(site_escort, B)) if live(site_escort, B);
+    {}                                otherwise
+
+query m_escorted_units: set(own_unit) = {B in own(constructor) : m_escorted(B)}
+query m_guards_of(B: own_unit): 1 = count({G in own(combat) : m_guard(G, B)})
+
+-- The builder that G guards.
+query m_vip(G: own_unit): own_unit = argmin over B in {B in m_escorted_units : m_guard(G, B) and not esr_off(B)} of dist(pos(B), pos(G))
+-- ... also while a Stork is only on its way to it: a lift given up leaves the pair as it was. The pick-up ends it (esr_let).
+query m_vip_kept(G: own_unit): own_unit = argmin over B in {B in m_escorted_units : m_guard(G, B)} of dist(pos(B), pos(G))
+
+-- The guards on duty (a rescued one is not).
+query m_guards: set(own_unit) =
+    {G in own(combat) : G.done and m_guarding(G) and not rescued(G) and m_vip(G) != none}
+
+-- Escort by domain: a sea constructor's escort is a ship, a land constructor's never is.
+query cxe_type_ok_for(T: unit_type, B: own_unit): bool =
+    cxe_ship_ok(T) if cxe_sea_con(B);
+    cxe_type_ok(T) otherwise
+
+-- ---- the extractors' guards and the early group ---------------------------------------------------------------------
+
+query done_mexes: set(own_unit) = {X in own(extractor) : X.done}
+query bgd_post: point =
+    pos(argmin over X in done_mexes of sum over Y in done_mexes of dist(pos(X), pos(Y)))
+        if ccs_bold >= bar.bgd_min_bold and count(done_mexes) > 0
+
+query bgd_on: bool = bgd_post != none and now() < bar.bgd_until_s and bgd_towers < bar.bgd_towers_n
+  with     bgd_towers: 1 =
+             count({D in own(defence) : D.done and type_of(D).dps > 0 and (some X in done_mexes : unit_within(D, pos(X), bar.bgd_tower_elmos))})
+
+-- A fighter fit for an answer: no scout, anti-air or fire support.
+query spl_fit0(U: own_unit): bool =
+    (ground_fighter(U) or sea_fit_noted(U)) and texts_fit(U) and not aal_mob(type_of(U)) and not fs_class(U) and not rj_out(U)
+    and not m_scout(U) and m_kind_of(type_of(U)) != mk_scout
+    and not uw_waits  -- it waits for a submerged enemy in its reach to come up
+  -- A fighter without a water weapon that has a submerged enemy in reach waits for it to come up: no task far off takes it
+  -- meanwhile.
+  with     uw_waits tier remembered = count(subs) > 0 and type_of(U).water_range <= 0 and type_of(U).ground_range > 0
+             and some E in subs : dist(enemy_pos(E), pos(U)) <= type_of(U).ground_range + bar.mg_reach_pad_elmos
+           subs: set(enemy) tier remembered = {E in enemies() : uw_sub(E) and last_seen_s(E) <= bar.cq_fresh_s}
+
+-- Extractor guards: a guard is posted (noted) at an open extractor, one without a tower near, and patrols the nearest
+-- three open ones within oxp_span_elmos of that post.
+query oxp_on: bool = oxg_on and not pr_threat_m  -- the patrols yield only while a mass threatens an extractor or our start
+query oxp_at(U: own_unit): point = noted(U, oxp_at_key)
+query oxp_ok(U: own_unit): bool =
+    oxp_at(U) != none and (some X in oxg_open : dist(pos(X), oxp_at(U)) <= bar.oxp_span_elmos)
+query oxp_cov(X: own_unit): bool = some U in oxp_guards : dist(oxp_at(U), pos(X)) <= bar.oxp_span_elmos
+query oxp_pool: set(own_unit) = {U in own(combat) : oxp_on and fit(U) and not (U in oxp_guards)}
+  with     fit(U: own_unit) = (ground_fighter(U) and not m_scout(U) and m_kind_of(type_of(U)) != mk_scout and texts_fit(U)
+             and type_of(U).cost <= bar.oxg_fighter_metal and not aal_mob(type_of(U))
+             and type_of(U).speed * bar.one_s >= bar.oxg_guard_elmos
+             and free_for(U, own_oxp) and not rj_out(U)
+              ) and not oesc_mine(U)
+
+query oxp_guards: set(own_unit) = {U in ({U in own(combat) : oxp_on and owned_by(U, own_oxp) and oxp_ok(U) and texts_fit(U)}) : not oesc_mine(U)}
+
+-- The centre is guarded after the opening on a map that is not large, but not while a mass rush threatens.
+query cgd_on: bool =
+    not map_large and now() >= bar.cgd_from_s and ccs_target != none and not pr_threat_m
+
+-- Who shot it: a mobile enemy that hit us lately and has the building in its range, also one nobody has seen yet
+-- (lg_ar_type).
+query cgd_target: enemy tier remembered =
+    argmin over E in enemies() :
+              victim != none and lg_ar_type(E) != none and lg_ar_type(E).speed > 0
+              and not lg_ar_type(E).air and lg_ar_type(E).dps > 0
+              and enemy_hit_s(E) <= bar.cgd_hit_s
+              and dist(enemy_pos(E), pos(victim)) <= lg_ar_type(E).ground_range + bar.cgd_pad_elmos
+              and lg_ar_far(E)
+      of enemy_hit_s(E)
+  with     victim: own_unit = argmin over V in victims of hit_s(V)
+           -- Our buildings in the centre that were hit lately.
+           victims: set(own_unit) = {V in own(defence) + own(extractor) + own(energy_maker) + own(factory) :
+                 cgd_on and dist(pos(V), ccs_target) <= bar.cgd_area_elmos and hit_s(V) <= bar.cgd_hit_s}

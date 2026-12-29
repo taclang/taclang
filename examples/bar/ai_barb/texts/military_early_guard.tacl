@@ -1,0 +1,44 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > early_guard: the first fighters guard our extractors as one group, posted at one metal spot.
+
+-- The early guard of our extractors: its post (bgd_post) is the most central one, its field reaches past the farthest.
+
+-- Until our first towers stand at our extractors (or bgd_until_s), every early fighter guards them as one group from one
+-- central extractor (bgd_guard). Only the trial's escort takes one away.
+tactic early_guard(P: point) "the early fighters guard our extractors as one group, posted at a central one"
+  grouped
+  priority P0
+  yields   to trial_escort
+  wants    main_group: until not bgd_on of own_unit as: own_bgd
+  give by  dist(pos(U), bgd_post) if bgd_on and ok(U)
+  leaves   when not ok(U)
+  continue while P in early_guard_keys(self)
+  -- A fighter fit for the early guard: any armed land unit but a scout.
+  with     ok(U: own_unit) = task_fighter(U) and type_of(U).speed > 0 and not type_of(U).air and type_of(U).dps > 0
+             and m_kind_of(type_of(U)) != mk_scout and not m_scout(U)
+
+-- Until our first towers stand at our extractors, all early fighters guard them as one group: together they fight an
+-- enemy that comes to an extractor, else they stand at the most central one.
+rule bgd_guard "the early fighters guard our extractors as one group until towers stand there"
+  when     bgd_on and P = guard_spot_bgd
+  do       fight_to(unit: U, to: bgd_threat_pt) for U in bgd_units if bgd_threat_pt != none and m_chase_due(U, bgd_threat_pt);
+           fight_to(unit: U, to: bgd_post)
+             for U in bgd_units if bgd_threat_pt = none and dist(pos(U), bgd_post) > bar.bgd_home_elmos and m_due(U, bgd_post)
+  priority P0
+  with     bgd_units: set(own_unit) = (task_units(task_of(early_guard, guard_spot_bgd)) if live(early_guard, guard_spot_bgd);
+              {}                                           otherwise)
+
+query bgd_threat_pt: point tier seen = enemy_pos(bgd_threat) if bgd_threat != none
+  -- The enemy the guard fights: near one of our extractors, the nearest to the post.
+  with     bgd_threat: enemy tier seen = (argmin over E in {E in enemies_near(bgd_post, field) :
+                                  enemy_type(E) != none and enemy_type(E).speed > 0 and not enemy_type(E).air
+                                  and (some X in done_mexes : unit_within(X, enemy_pos(E), bar.bgd_ext_elmos))}
+                of dist(enemy_pos(E), bgd_post)
+                  if bgd_on)
+           field: elmos =
+             (dist(pos(argmax over X in done_mexes of dist(pos(X), bgd_post)), bgd_post) + bar.bgd_ext_elmos if bgd_post != none;
+              0 otherwise)
+
+query guard_spot_bgd: point = guard_spot_at(bgd_post) if bgd_on
+
+query early_guard_keys(Pl: player): set(point) = {P in {guard_spot_bgd} : P != none}

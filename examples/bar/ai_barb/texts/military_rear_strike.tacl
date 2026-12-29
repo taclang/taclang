@@ -1,0 +1,187 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > aircraft: the rear attack along the map's edge. With many mobile anti-air units known and standing
+-- together at the front the enemy's rear is open: all strike aircraft gather, fly to the edge and along it, destroy
+-- what stands beside that way one after the other, strike the enemy's base from behind and fly back the same way.
+enum  rat_note { rat_q, rat_at };     -- on the commander: the corner behind the enemy this attack flies round; on the look's
+                                      -- scout: where it flies now
+-- The marks of the attack are keyed by our start.
+-- rat_run: an attack is under way (since() its time; it also keeps the next one off); rat_end: it is over
+-- rat_l2 .. rat_l5: the legs. 1 to the edge, 2 along it and clearing, 3 the rear, 4 back to the corner, 5 back along the edge
+-- rat_in: an aircraft of the attack; rat_tg: its target, held; rat_ov: one of ours is over it; rat_void: it did not die
+-- rat_held: the attack is due and its look is out, so the strike waits (noted here: the strike's forms read the mark and
+-- do not work out rat_due themselves, which would take them past the cost limit)
+query rat_corners: set(point) =
+    {air_grid_pt(bar.air_f1, bar.air_f1), air_grid_pt(bar.air_f1, bar.air_f12),
+     air_grid_pt(bar.air_f12, bar.air_f1), air_grid_pt(bar.air_f12, bar.air_f12)}
+query rat_c1: point = argmin over P in rat_corners of dist(P, far_side)
+query rat_c2: point = argmin over P in {P in rat_corners : P != rat_c1} of dist(P, far_side)
+-- The corner on our side of the edge that ends in Q, and where a flight from home meets that edge.
+query rat_own_c(Q: point): point = argmin over P in {P in rat_corners : P != rat_c1 and P != rat_c2} of dist(P, Q)
+query rat_edge(Q: point): point =
+    toward(rat_own_c(Q), Q, min(max(m_seg_foot(air_home_pt, rat_own_c(Q), Q), 0), dist(rat_own_c(Q), Q)))
+query rat_way(Q: point): metal tier remembered =
+    bar.aws_hp_metal * (sum over X in {X in ad_set : m_seg_dist(enemy_pos(X), rat_edge(Q), Q) <= ad_reach(X)}
+        of ad_dps(enemy_type(X)) * (ad_reach(X) / bar.aws_fly_elmos + ad_reach(X) / bar.aws_fly_elmos))
+query rat_side: point tier remembered =
+    argmin over Q in {Q in {rat_c1, rat_c2} : open(Q)} of rat_way(Q)
+  with     open(Q: point): bool tier remembered =
+             rat_way(Q) <= bar.rat_way_most * max(rat_form_m, bar.rat_min_metal) and m_seg_dist(maa_p, rat_edge(Q), Q) > maa_r
+             and not leg_into(maa_p, maa_r, median_of(aws_well), rat_edge(Q))  -- nor the way to the edge
+
+query rat_form: set(own_unit) =
+    rat_wt if rat_small;
+    aws_form otherwise
+-- Those who wait together are enough, wherever the others are: all of them are seldom together.
+query rat_wt: set(own_unit) = {U in pck_wait : unit_within(U, median_of(pck_wait), bar.aws_form_elmos)}
+query rat_small: bool =
+    count(rat_wt) >= bar.rat_min_n and (sum over U in rat_wt of type_of(U).cost) >= bar.rat_small_metal
+query rat_form_m: metal = sum over U in rat_form of type_of(U).cost
+-- The enemy's rear is open: the look goes out on this alone, so that the attack leaves the moment the aircraft are
+-- together.
+query rat_open: bool tier remembered =
+    map_size() != none and not rat_run(my_start(self)) and maa_p != none and maa_n >= bar.rat_maa_n
+    and maa_age <= bar.rat_fresh_s + (bar.rat_look_s if rat_lk(my_start(self)); 0 otherwise)   -- fresh when the look went out
+    and dist(maa_p, far_side) >= bar.rat_off_elmos and count(aws_well) >= bar.rat_min_n and rat_side != none
+-- rat_share is for those who wait; a flight under way is taken over only as one (aws_form_share), never split.
+query rat_due: bool tier remembered =
+    rat_open and rda_tgt = none
+    and (count(rat_form) >= max(bar.rat_min_n, share * count(aws_well)) and rat_form_m >= bar.rat_min_metal
+         or rat_small and rat_way(rat_side) <= bar.rat_way_most * rat_form_m)
+  with     share: 1 = (bar.aws_form_share if count(aws_fly) > 0; bar.rat_share otherwise)
+
+query rat_going: bool = rat_run(my_start(self)) and not rat_end(my_start(self))
+-- The legs as numbers: 1 to the edge, rat_clearing along it, rat_rearing the rear, rat_to_corner back to the corner,
+-- rat_home back along the edge.
+define rat_clearing: 1 = 1 + 1
+define rat_rearing: 1 = rat_clearing + 1
+define rat_to_corner: 1 = rat_rearing + 1
+define rat_home: 1 = rat_to_corner + 1
+query rat_leg: 1 =
+    0 if not rat_going; rat_home if rat_l5(my_start(self)); rat_to_corner if rat_l4(my_start(self)); rat_rearing if rat_l3(my_start(self));
+    rat_clearing if rat_l2(my_start(self)); 1 otherwise
+query rat_own: set(own_unit) = {U in air_units : rat_in(U)}
+query rat_m: metal = sum over U in rat_own of type_of(U).cost
+query rat_dmg: health = sum over U in rat_own of type_of(U).dps * bar.aws_pass_s
+query rat_mid: point = median_of(rat_own)
+query rat_cq: point = noted(our_com, rat_q) if our_com != none; none otherwise
+
+-- What stands beside the way: every known building, and what moves there in a small group. In the order it lies on the way.
+query rat_wipe(E: enemy): bool tier remembered =
+    enemy_type(E) != none and not enemy_type(E).air and not aws_void(E) and not rat_void(E) and not as_sub(enemy_type(E)) and not rat_big(E)
+    and dist(enemy_pos(E), far_side) > bar.rat_rear_elmos and not maa_near(enemy_pos(E))
+    and m_seg_dist(enemy_pos(E), rat_edge(rat_cq), rat_cq) <= bar.rat_strip_elmos
+    and rat_foot(enemy_pos(E)) >= rat_foot(rat_mid) - bar.rat_strip_elmos
+    and enemy_type(E).hp <= rat_dmg
+    and (enemy_type(E).speed = 0
+         or last_seen_s(E) <= bar.adf_seen_s and foe_force(E) <= bar.aws_most * rat_m)
+query rat_foot(P: point): elmos = m_seg_foot(P, rat_edge(rat_cq), rat_cq)
+query rat_next: enemy tier remembered =
+    argmin over E in {E in enemies() : rat_wipe(E)} of rat_foot(enemy_pos(E))
+        if rat_leg = rat_clearing and since(rat_l2(my_start(self))) <= bar.rat_clear_s + dist(rat_edge(rat_cq), rat_cq) / bar.aws_fly_elmos * bar.one_s
+
+-- The rear: what stands nearer the enemy's start than its mobile anti-air does, dear, and destroyed at two to one or
+-- better.
+-- What the way there costs: the anti-air beside it, once (what reaches the target itself counts below).
+query rat_past(E: enemy): metal tier remembered =
+    bar.aws_hp_metal * (sum over X in {X in ad_set : m_seg_dist(enemy_pos(X), rat_mid, enemy_pos(E)) <= ad_reach(X) and dist(enemy_pos(X), enemy_pos(E)) > ad_reach(X)}
+        of ad_dps(enemy_type(X)) * (ad_reach(X) / bar.aws_fly_elmos + ad_reach(X) / bar.aws_fly_elmos))
+-- Behind the front the enemy's base is not empty: new anti-air stands there unknown. It is a target only when it was
+-- seen lately; else the flight takes what stands near the edge behind the enemy.
+query rat_out(E: enemy): bool tier remembered =
+    (sc_age(oma_end) <= bar.rat_seen_s if dist(enemy_pos(E), far_side) <= bar.rat_rear_elmos;
+        m_seg_dist(enemy_pos(E), rat_c1, rat_c2) <= bar.rat_out_elmos otherwise)
+query rat_loss(E: enemy): metal tier remembered = rat_past(E) +
+    bar.aws_hp_metal * (sum over X in {X in ad_set : dist(enemy_pos(X), enemy_pos(E)) <= ad_reach(X)} of ad_dps(enemy_type(X)))
+    * (bar.rat_in_s / bar.one_s + enemy_type(E).hp / bar.one_health / (max(rat_m, bar.one_metal) / bar.one_metal * bar.aws_dps_k))
+-- A big reactor's blast (640 round it) takes rat_blast_share of what is left of the flight, and the big reactors beside it.
+query rat_big(E: enemy): bool tier remembered =
+    enemy_type(E) != none and (type_is(enemy_type(E), advanced_fusion_reactor) or type_is(enemy_type(E), advanced_geothermal_powerplant))
+query rat_bigs: set(enemy) tier remembered = {E in m_statics : rat_big(E)}
+query rat_cost(E: enemy): metal tier remembered =
+    rat_loss(E) + bar.rat_blast_share * max(rat_m - rat_loss(E), 0) if rat_big(E); rat_loss(E) otherwise
+query rat_worth(E: enemy): metal tier remembered =
+    sum over X in {X in rat_bigs : dist(enemy_pos(X), enemy_pos(E)) <= bar.rat_chain_elmos} of enemy_cost(X) if rat_big(E); enemy_cost(E) otherwise
+query rat_pays(E: enemy): bool tier remembered =
+    enemy_type(E) != none and enemy_cost(E) >= bar.rat_worth_metal and rat_out(E) and not aws_void(E) and not rat_void(E)
+    and not maa_near(enemy_pos(E)) and (maa_p = none or dist(enemy_pos(E), far_side) < dist(maa_p, far_side))
+    and rat_loss(E) <= bar.rat_most * rat_m and rat_cost(E) * bar.rat_trade <= rat_worth(E)
+query rat_rear: enemy tier remembered =
+    argmax over E in {E in m_statics : rat_pays(E)} of score(E) if rat_leg = rat_rearing
+  with     score(E: enemy): 1 tier remembered =
+             (rat_worth(E) * min(1, rat_dmg / max(enemy_type(E).hp, bar.aws_min_health)) - rat_cost(E)) / bar.aws_ref_metal
+             - dist(rat_mid, enemy_pos(E)) / bar.aws_ref_elmos + (bar.rat_hold if rat_tg(E); 0 otherwise)
+query rat_tgt: enemy tier remembered = rat_next else rat_rear
+query rat_goal: point tier remembered = rat_edge(rat_cq) if rat_leg = 1 or rat_leg = rat_home; rat_cq otherwise
+
+query rat_there(P: point): bool =
+    count({U in rat_own : unit_within(U, P, bar.rat_there_elmos)}) >= bar.aws_form_share * count(rat_own)
+-- The flight takes too much fire: rat_most of its health in rat_in_s (brk_feel).
+query rat_bled: bool =
+    brk_feel(rat_own, bar.rat_most, bar.rat_in_s)
+query rat_left: s = bar.rat_max_s - since(rat_run(my_start(self)))
+
+rule rat_state "the rear attack begins when the enemy's mobile anti-air stands at the front; its legs follow each other: to the edge, along it and clearing, the rear, back"
+  when     (rat_due or rat_going)
+  do       mark rat_run(my_start(self)) for bar.rat_max_s if rat_due and rat_ready;
+           micro_note(unit: our_com, as: rat_q, at: rat_side) if rat_due and rat_ready;
+           mark rat_in(U) for bar.think_s + bar.think_s for U in rat_form if rat_due and rat_ready;
+           mark rat_in(U) for bar.think_s + bar.think_s for U in rat_own if rat_going;
+           mark rat_held(my_start(self)) for bar.think_s + bar.think_s
+             if rat_due and rat_lk(my_start(self)) and since(rat_lk(my_start(self))) < bar.rat_look_s;
+           mark rat_l2(my_start(self)) for rat_left if rat_leg = 1 and rat_there(rat_edge(rat_cq));
+           mark rat_l3(my_start(self)) for rat_left if rat_leg = rat_clearing and rat_next = none and rat_there(rat_cq);
+           mark rat_l5(my_start(self)) for rat_left if rat_leg = rat_clearing and rat_bled;
+           mark rat_l4(my_start(self)) for rat_left if rat_leg = rat_rearing and (rat_rear = none or rat_bled or rat_stay(my_start(self)) and since(rat_stay(my_start(self))) >= bar.rat_out_s);
+           mark rat_l5(my_start(self)) for rat_left if rat_leg = rat_to_corner and rat_there(rat_cq);
+           mark rat_end(my_start(self)) for rat_left if rat_going and (count(rat_own) = 0 and since(rat_run(my_start(self))) > bar.think_s + bar.think_s
+                                                               or rat_leg = rat_home and rat_there(rat_edge(rat_cq)));
+           mark rat_tg(E) for bar.think_s + bar.think_s for E in {rat_tgt} if rat_tgt != none;
+           mark rat_ov(E) for bar.think_s + bar.think_s for E in {rat_tgt} if rat_tgt != none and over(E, bar.aws_over_elmos);
+           mark rat_stay(my_start(self)) for rat_left if rat_leg = rat_rearing and rat_tgt != none and not rat_stay(my_start(self)) and over(rat_tgt, bar.aws_over_elmos);
+           mark rat_void(E) for bar.rat_max_s for E in {rat_tgt} if rat_tgt != none and rat_ov(E) and since(rat_ov(E)) >= bar.rat_each_s;
+           mark aws_gone(E) for bar.aws_gone_s for E in {rat_tgt}
+             if rat_tgt != none and not aws_seen(E) and over(E, bar.aws_gone_elmos);
+           -- a building beside the way that is not weak is left standing
+           mark rat_void(E) for bar.rat_max_s for E in {rat_next}
+             if rat_next != none and enemy_type(E).speed = 0 and not pck_weak(E, rat_mid, rat_m)
+  tier     remembered
+  priority P3
+  with     over(E: enemy, D: elmos): bool tier remembered = some U in rat_own : unit_within(U, enemy_pos(E), D)
+
+-- The fastest free scout flies the attack's way ahead of it: the edge, the corner, the enemy's base from behind, and
+-- back to the corner. rat_lk: a look went out; rat_eye: the scout that flies it
+query rat_ready: bool = (rat_lk(my_start(self)) and since(rat_lk(my_start(self))) >= bar.rat_look_s)
+    or not rat_lk(my_start(self)) and count(asc_scouts) = 0
+query rat_scout: own_unit = argmax over U in asc_scouts of type_of(U).speed
+rule rat_look "before the rear attack the fastest scout flies its way ahead of it"
+  when     rat_open and not rat_lk(my_start(self)) and count(asc_scouts) > 0
+  do       mark rat_lk(my_start(self)) for bar.rat_look_again_s;
+           mark rat_eye(U) for (bar.rat_eye_s) for U in {rat_scout};  -- until it saw the enemy's base
+           micro_note(unit: our_com, as: rat_q, at: rat_side);
+           micro_note(unit: rat_scout, as: rat_at, at: rat_edge(rat_side))
+  tier     remembered
+  priority P1
+
+rule rat_look_fly "the look's scout flies from point to point"
+  when     some U in asc_units : rat_eye(U)
+  claims   unit({U in asc_units : rat_eye(U)}, as: own_air, hold: bar.air_hold_s)
+  do       micro_note(unit: U, as: rat_at, at: rat_cq) for U in {U in asc_units : rat_eye(U)}
+             if dist(noted(U, rat_at), rat_edge(rat_cq)) < bar.rat_turn_elmos and unit_within(U, rat_edge(rat_cq), bar.rat_turn_elmos);
+           micro_note(unit: U, as: rat_at, at: far_side) for U in {U in asc_units : rat_eye(U)}
+             if dist(noted(U, rat_at), rat_cq) < bar.rat_turn_elmos and unit_within(U, rat_cq, bar.rat_turn_elmos);
+           move_to(unit: U, to: noted(U, rat_at)) for U in {U in asc_units : rat_eye(U)}
+             if due_by(U, noted(U, rat_at), bar.air_arrive_elmos, bar.air_reorder_elmos)
+  tier     remembered
+  priority P1
+
+rule rat_fly "the rear attack's aircraft fly together to the leg's end, or attack the target there"
+  when     count(rat_own) > 0
+  claims   unit(rat_own, as: own_air, hold: bar.air_hold_s)
+  do       attack(unit: U, target: rat_tgt) for U in rat_own if rat_tgt != none and aws_seen(rat_tgt) and due(U);
+           attack_at(unit: U, at: enemy_pos(rat_tgt)) for U in rat_own if rat_tgt != none and not aws_seen(rat_tgt) and not aws_moves(rat_tgt) and due(U);
+           move_to(unit: U, to: enemy_pos(rat_tgt)) for U in rat_own if rat_tgt != none and not aws_seen(rat_tgt) and aws_moves(rat_tgt) and due(U);
+           move_to(unit: U, to: rat_goal) for U in rat_own if rat_tgt = none and due_by(U, rat_goal, bar.apt_ring_elmos, bar.air_reorder_elmos)
+  tier     remembered
+  priority P0
+  with     due(U: own_unit) tier remembered =
+             task_elsewhere(U, enemy_pos(rat_tgt), (bar.air_arrive_elmos if aws_moves(rat_tgt); bar.aws_reorder_elmos otherwise))

@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Focus fire (micro/focus.tacl; the host's assignment, focus.rs, reads the bar.ff_* keys), to add to a version's
+# params.toml beside the micro layer's. The switch is off: with it off the text gives no order (the host still computes
+# the assignment while ff_cover is set; without ff_cover it computes nothing).
+[bar]
+mk_focus = 0                  # 1: focus fire
+ff_options_min = 2            # ... for a unit with this many enemies in its reach or more (M > 1)
+ff_mates_min = 1              # ... and at least this many other units of ours reaching one of them (N > 1)
+ff_cover = 1.1                # the damage on its way to an enemy reaches this share of its health, no more (0: off)
+ff_horizon_tenths = 10        # a shooter's damage on its way: its expected damage a second over the longer of its
+                              # reload and this many tenths of a second (the set-target's way to the unit, the turn)
+ff_value_dps = 0.33           # an enemy's weight is its damage a second on us plus this x its metal: a fight ends
+                              # before a given kill at about 1/20 a second, and our units lose about 0.15 metal a
+                              # health point, so a metal of its value is worth 0.05 / 0.15 = 0.33 of its damage a second
+ff_switch = 1.25              # a unit leaves the target it fires at for one in its reach that comes first in the order
+                              # by more than this times (the engine's first picks spread units over durable targets)
+ff_stick = 1                 # a unit keeps its target while the damage on its way is under this x its need: 1 is the
+                              # survive posture (no more fire than needed); above 1 (a push, a
+                              # planned hard trade) the units commit harder to their targets; the model may set it
+ff_slack_elmos = 0           # an enemy is in a unit's reach within its ground range plus the enemy's radius plus this
+ff_hit_default = 1            # the share of a shooter's damage that lands (the generated table: ff_hit_<shooter> and
+                              # ff_hit_<shooter>_<target>, from the shot-evasion model)
+# the trade posture through a group and the long-range units' targets; 0: off
+ff_trade_s = 0                # a unit a text stamped with micro_trade within this many seconds is in the trade posture
+                              # (ff_stick applies to it, as to a model order's posture trade)
+ff_lr_range = 0               # in the trade posture a shooter of at least this ground range takes only the enemies the
+                              # front cannot answer (outranging our direct-fire units, or a building shelling them that
+                              # none of them reaches) when one is in its reach

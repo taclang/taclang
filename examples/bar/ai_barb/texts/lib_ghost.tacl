@@ -1,0 +1,38 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- Shared names: our Ghosts, the cloaked bots that shadow the enemy's groups (military_ghost.tacl). Which they are, how
+-- many the energy carries, and when one is built.
+
+enum  gho_job { ghoj_units };        -- the task's key: it runs once
+enum  gho_note_key { gho_home_at };  -- where a Ghost without a group waits
+
+query gho_key(Pl: player): set(gho_job) = {ghoj_units}
+
+query gho_type(T: unit_type): bool = T != none and type_is(T, ghost)
+query gho_all: set(own_unit) = {U in own(spy) : U.done and gho_type(type_of(U))}
+query gho_units: set(own_unit) = {U in gho_all : sendable(U)}
+
+-- How many the map wants: more where the starts lie far apart.
+query gho_most: 1 = bar.gho_max_large if dist(my_start(self), far_side) >= bar.gho_large_elmos; bar.gho_max_small otherwise
+
+-- ---- energy -------------------------------------------------------------------------------------------------------
+-- How many active Ghosts the store and the income carry (no whole number); B: a share of the store left over.
+query gho_income: energy = energy_income_mean(self, bar.gho_mean_n) * bar.one_s
+query gho_store: 1 = energy_stock(self) / energy_cap(self) if energy_cap(self) > 0; 0 otherwise
+define gho_can(B: 1): 1 = min((gho_store - B) / bar.gho_store_share, gho_income / bar.gho_income_energy)
+
+-- One is active as long as it can be paid at all. gho_lim: more than this many, and one goes home; gho_lim_up: up to this
+-- many are sent out. The gap between the two keeps them from going to and fro.
+query gho_lim: 1 = 0 if gho_dry(my_start(self)); min(gho_most, max(1, gho_can(0))) otherwise
+query gho_lim_up: 1 = 0 if gho_dry(my_start(self)); min(gho_most, max(1, gho_can(bar.gho_store_band))) otherwise
+
+-- ---- production ---------------------------------------------------------------------------------------------------
+-- Beside an army and an income that carry them, and never while a Gantry is being built.
+query gho_due_now: bool =
+    not gho_sent(my_start(self)) and fnt_has and energy_keeps_up
+    and count(own_kind(ghost)) < gho_most and made(ghost) < bar.gho_made_n
+    and army_m >= bar.gho_army_metal
+    and gho_income >= bar.gho_first_energy + bar.gho_next_energy * count(own_kind(ghost))
+    and not (some G in own(factory) : not G.done and gantry_fac(G))
+query gho_line_ok(F: own_unit): bool = option_of(F, ghost) != none and line_free(F) and past_opener(F)
+-- The lab that makes them: the T2 bot lab nearest our start; whether it can now is asked for it alone (gho_line_ok).
+query gho_line: own_unit = argmin over G in {G in own_kind(advanced_bot_lab) : G.done} of dist(pos(G), my_start(self))

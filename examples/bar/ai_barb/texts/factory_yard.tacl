@@ -1,0 +1,289 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- factory > factory_yard: the yards kept open. A trapped unit walks out, a building of ours that blocks a yard is
+-- reclaimed. One task reads every factory's yard at once and claims the units and builders it moves.
+
+enum        trp_notes { trp_spot,
+                                       trp_out, trp_was, trp_from,
+                                       sx_own };  -- where the commander was stopped stepping off his own site (sx_drop)
+
+tactic factory_yard "the yards kept open: a trapped unit walks out, a blocking building of ours is reclaimed"
+  rules    P0
+  runs     cmf_door_exit, trp_note, trp_exit, trp_reclaim, trn_yard_tried, door_note, yj_note, door_cool_note,
+             door_reclaim
+
+-- The first answer to a blocked yard: its trapped units walk out toward where they can go. A factory whose yard does not
+-- clear by that makes nothing until it does (cmf_door_hold).
+-- cmf_exiting: unit sent out of a blocked yard lately
+rule cmf_door_exit "a unit trapped in a blocked factory's yard walks out along its own way; the factory notes that it tried"
+  when     count(exiters) > 0
+  claims   unit(exiters, as: own_dx, hold: bar.cmf_exit_s)
+  do       move_to(unit: U, to: cmf_exit(U)) for U in exiters if not cmf_exiting(U);
+           mark cmf_exiting(U) for bar.cmf_exit_s for U in exiters if not cmf_exiting(U);
+           mark trp_sent(U) for bar.trp_tried_s for U in exiters if trp_send(U);  -- a builder was sent out of a pocket or a yard, from trp_from
+           micro_note(unit: U, as: trp_from, at: pos(U)) for U in exiters if trp_send(U);
+           mark cmf_door_tried(door_yard(U)) for bar.cmf_exit_s for U in exiters  -- units sent out of this factory's yard
+  -- The trapped units the exit may send out. Keep the claim test: a unit that another task holds never walks, yet its try would
+  -- be noted every think, and the factory would wait for ever. The centre guard gives its units up (own_cg).
+  with     exiters: set(own_unit) = {U in door_units : door_yard(U) != none and door_blocked(door_yard(U))
+                                and U in door_trapped(door_yard(U)) and dist(cmf_exit(U), pos(U)) > bar.door_move_elmos
+                                and (free_for(U, own_dx) or owned_by(U, own_dx) or owned_by(U, own_cg))}
+
+-- A pocket between our own buildings traps units outside a yard too: how long a unit stands still is counted here.
+-- trp_in: the unit stands still near a factory with its order out of reach
+-- trp_pen: at the last think trp_wall_n buildings of ours stood round it
+-- trp_dropped: in this spell its order went away and it stood idle between our buildings (trp_pent)
+-- trp_shut: a builder sent out (trp_sent) that is still there trp_exit_s later is shut in: it gets no job out of its reach
+-- (flc_job_ok) and is no upgrader (mxu_ups); after trp_shut_s it is tried again.
+rule trp_note "a unit standing still near our factories with its order out of reach is marked; its spell's spot noted"
+  do       mark trp_in(U) for bar.sc_mark_s for U in trp_units if trp_still(U);
+           mark trp_pen(U) for bar.sc_mark_s for U in trp_units if trp_walled(U);
+           mark trp_dropped(U) for bar.sc_mark_s for U in trp_units if trp_still(U) and (trp_pent(U) or trp_dropped(U));
+           mark trp_shut(U) for bar.trp_shut_s
+             for U in own(constructor) if trp_sent(U) and not trp_shut(U) and since(trp_sent(U)) >= bar.trp_exit_s
+               and noted(U, trp_from) != none and dist(pos(U), noted(U, trp_from)) <= bar.trp_near_elmos * bar.half;
+           micro_note(unit: U, as: trp_spot, at: pos(U))
+             for U in trp_units if not trp_in(U) or noted(U, trp_spot) = none;
+           micro_note(unit: U, as: trp_was, at: command_at(U))
+             for U in trp_units if command_at(U) != none
+               and (noted(U, trp_was) = none or dist(noted(U, trp_was), command_at(U)) > bar.door_move_elmos);
+           micro_note(unit: U, as: trp_was, at: cmf_exit(U))  -- no order ever read (a fighter's): its way out
+             for U in trp_units if trp_pent(U) and noted(U, trp_was) = none
+  priority P3
+-- The game drops a walled unit's order within a second and the unit stands idle. One already marked
+-- (so it had an order out of there) and walled goes on counting; without one ever it is not trapped, it only stands there.
+query trp_pent(U: own_unit): bool =
+    trp_in(U) and trp_pen(U) and command_at(U) = none and U.idle
+
+-- Its walk out is watched: a builder's, one walk at a time.
+query trp_send(U: own_unit): bool = flc_builder(U) and not trp_sent(U) and not trp_shut(U)
+
+-- The first answer to such a pocket. A unit walled in by our buildings is marked, for trp_reclaim if the walk fails.
+-- The commander is not sent out: its own order is its walk out, and nothing claims it.
+-- trp_wall: at its walk out, trp_wall_n buildings of ours stood round it
+-- The time of trp_in runs on while a unit walks (set again at the think it ran out, a mark keeps its start); its spot is noted
+-- anew when it moves: one that walks is not trapped.
+rule trp_exit "a trapped unit walks out of its pocket along its own way, once"
+  when     count(exiters) > 0
+  claims   unit(exiters, as: own_trp, hold: bar.trp_exit_s)
+  do       move_to(unit: U, to: cmf_exit(U)) for U in exiters;
+           mark trp_tried(U) for bar.trp_tried_s for U in exiters;  -- the unit was sent out of its pocket lately
+           micro_note(unit: U, as: trp_out, at: cmf_exit(U)) for U in exiters;
+           mark trp_sent(U) for bar.trp_tried_s for U in exiters if trp_send(U);
+           micro_note(unit: U, as: trp_from, at: pos(U)) for U in exiters if trp_send(U);
+           mark trp_wall(U) for bar.trp_tried_s for U in exiters if trp_far(U) and trp_walled(U)
+  with     exiters: set(own_unit) =
+             {U in trp_units : not com_is(U) and trp_stuck(U) and noted_s(U, trp_spot) >= bar.trp_walk_s and not trp_tried(U) and not trp_dropped(U)
+                               and dist(cmf_exit(U), pos(U)) > bar.door_move_elmos and free_for(U, own_trp) and not ag_held(U)}
+
+-- The unit has an order out beyond the yard: a unit idle among buildings is not trapped. To move, fight or build, or
+-- a repair, guard or reclaim beyond cmf_work_elmos too.
+query trp_far(U: own_unit): bool =
+    command_at(U) != none and dist(pos(U), command_at(U)) > bar.door_yard_elmos
+    and (current_command(U) != task_repair and current_command(U) != task_guard and current_command(U) != task_reclaim
+         or dist(pos(U), command_at(U)) > bar.cmf_work_elmos)
+-- trp_wall_n buildings of ours stand within trp_near_elmos of the unit.
+query trp_walled(U: own_unit): bool =
+    count({X in own(energy_maker) + own(other) + own(factory) + own(defence) + own(extractor)
+             : type_of(X).speed <= 0 and unit_within(X, pos(U), bar.trp_near_elmos)}) >= bar.trp_wall_n
+
+-- The second answer: a building of ours goes, one at a time, for the unit trapped longest.
+-- The shut-in commander has no walk out: stuck with buildings all round, one goes at once, and it reclaims it
+-- itself when it is the nearest builder.
+-- trp_cool: a blocking building was reclaimed here lately (keyed by the unit's spot)
+rule trp_reclaim "a unit still trapped after its walk out: the nearest builder reclaims the cheapest building of ours that may go beside it"
+  twin     com(B, trp_com_at(B), bar.com_long_s)
+  each     B in {RX in own(constructor) + own(commander) : not com_is(RX)} : B = trp_builder
+  do       reclaim(unit: B, ours: trp_x);
+           mark trp_cool(trp_key(trp_worst)) for bar.door_cool_s;
+           mark lc_down(trp_x) for bar.lc_down_s  -- nobody repairs what is taken down
+  with     trp_builder: own_unit =
+             argmin over B in {B in own(constructor) + own(commander) : trp_x != none and trp_can(B)} of dist(pos(B), pos(trp_x))
+           trp_can(B: own_unit) = B.done and count(options(B)) > 0 and not rj_out(B)
+             and (class_of(type_of(B)) = constructor or class_of(type_of(B)) = commander)
+             and (B = trp_worst or B.idle and unit_within(B, pos(trp_x), bar.door_reclaim_elmos) and reach_ok(B, pos(trp_x)))
+
+-- Units that trp_exit walks out of a blocked yard count as that yard's try too, as those of cmf_door_exit do.
+rule trn_yard_tried "a blocked factory whose trapped units walk out of a pocket notes that it tried"
+  do       mark cmf_door_tried(door_yard(U)) for bar.cmf_exit_s
+             for U in {U in own(combat) + own(constructor) : owned_by(U, own_trp)
+                                                           and door_yard(U) != none and door_blocked(door_yard(U))}
+  priority P3
+
+-- The check of every yard: who stands in it without work, since when and where, and whether the yard is truly blocked
+-- (blocked_now).
+-- door_blocked: this factory's yard is blocked (renewed each think)
+rule door_note "units standing still in a factory's yard with their orders out of reach mark it as blocked"
+  do       mark door_in(U) for bar.sc_mark_s for U in door_units  -- a unit of ours stands in a factory's yard
+             if door_yard(U) != none and not door_work(U)
+                and (noted(U, door_spot) = none or dist(pos(U), noted(U, door_spot)) <= bar.door_move_elmos);
+           micro_note(unit: U, as: door_spot, at: pos(U))
+             for U in door_units if door_yard(U) != none and (not door_in(U) or noted(U, door_spot) = none);
+           mark door_blocked(F) for bar.sc_mark_s for F in own(factory) if F.done and blocked_now(F)
+  priority P3
+  -- The yard is truly blocked: door_trap_n units stand in it with their orders out of reach, neither moving nor working, one
+  -- of them for door_stuck_s; or a single one for door_long_s.
+  with     blocked_now(F: own_unit) = count(door_now(F)) >= bar.door_trap_n and count(door_trapped(F)) >= 1
+             or some U in door_trapped(F) : since(door_in(U)) >= bar.door_long_s
+           door_now(F: own_unit): set(own_unit) =
+             {U in door_units : door_yard(U) = F and door_in(U) and (door_out(U) or door_on_plant(U, F))
+                                and door_spell_ok(U, F)}
+
+-- A jam is seen by who stands there, with or without an order.
+-- yj_in: a fighter stands in a land factory's yard; yj_full: door_trap_n of them have for door_stuck_s. Counted only who can
+-- and should clear it: no ship, no hovercraft unless the plant's own fighters hover; an island's plant is left out.
+-- yj_jam: the plant's stop, at most yj_hold_s from the yard's filling; the next one only after the yard was clear once.
+rule yj_note "fighters that stay long in a land factory's yard mark it as jammed, whatever their orders"
+  do       mark yj_in(U) for bar.sc_mark_s for U in own(combat)
+             if U.done and type_of(U).speed > 0 and not type_of(U).air and not type_of(U).water
+                and (some F in yj_facs : unit_within(U, pos(F), bar.door_yard_elmos));
+           mark yj_full(F) for bar.sc_mark_s for F in yj_facs if count(yj_long(F)) >= bar.door_trap_n;
+           mark yj_jam(F) for bar.sc_mark_s for F in yj_facs if yj_full(F) and since(yj_full(F)) < bar.yj_hold_s
+  priority P3
+  with     yj_facs: set(own_unit) = {F in own(factory) : F.done and not unit_is(F, construction_turret) and not ap_fac(F)
+                                                       and not type_of(F).water and not isf_fac(F)}
+           yj_long(F: own_unit): set(own_unit) =
+             {U in own(combat) : yj_in(U) and since(yj_in(U)) >= bar.door_stuck_s
+                                 and unit_within(U, pos(F), bar.door_yard_elmos)
+                                 and (move_domain(type_of(U)) != bar.mg_dom_hover or nvm_hover_fac(type_of(F)))}
+
+-- One reclaim per yard at a time, then a pause in which the yard can clear.
+-- door_cool: a reclaim in its lane, or one ended door_cool_s ago
+rule door_cool_note "a factory with a reclaim in its lane stays cooled while it runs and door_cool_s after"
+  do       mark door_cool(F) for bar.door_cool_s for F in own(factory) if F.done and door_reclaiming(F)
+  priority P3
+
+-- A blocked yard whose lane one of our own energy or other buildings bars: the nearest idle builder takes that building
+-- away.
+goal door_reclaim "a builder near a blocked factory reclaims our building that stands in its lane nearest its door"
+  twin     com(B, pos(X), bar.com_long_s)
+  each     B in {RX in idle_builders : not com_is(RX)}
+           for F in own(factory) : F.done and (door_shut(F) or lane_peace(F)) and not door_cool(F)
+                                     and not door_reclaiming(F)
+                                     and lane_building(F) != none
+                                     and builder_ok(B, F, lane_building(F))
+  where    X = lane_building(F)
+  score    -dist(pos(B), pos(X))
+  do       reclaim(unit: B, ours: X); mark door_cool(F) for bar.door_cool_s;
+           mark lc_down(X) for bar.lc_down_s
+  with     lane_building(F: own_unit): own_unit =
+             argmin over X in {X in own(energy_maker) + own(other) : X.done and door_lane_of(F, pos(X))
+                                                                     and lane_may(F, X)}
+               of dist(pos(X), pos(F))
+           builder_ok(B: own_unit, F: own_unit, X: own_unit) = builder_base(B, F, X)
+             and B = argmin over B2 in {B2 in idle_builders : builder_base(B2, F, X)} of dist(pos(B2), pos(X))
+           builder_base(B: own_unit, F: own_unit, X: own_unit) = B.done and B.idle and count(options(B)) > 0
+             and (class_of(type_of(B)) = constructor or class_of(type_of(B)) = commander)
+             and unit_within(B, pos(F), bar.door_reclaim_elmos)
+             and reach_ok(B, pos(X)) and safe_at(pos(X)) and flc_job_ok(B, pos(X)) and comm_rec_ok(B, pos(X))
+
+-- A step along the unit's own way out of the yard; its place, when it has none.
+query cmf_exit(U: own_unit): point =
+    walk_toward(type_of(U), pos(U), exit_goal, bar.cmf_exit_elmos) else pos(U)
+  with     exit_goal: point = (command_at(U) if command_at(U) != none and reachable(type_of(U), pos(U), command_at(U));
+              mg_centre(type_of(U)) otherwise)
+
+query trp_stuck(U: own_unit): bool = trp_in(U) and since(trp_in(U)) >= bar.door_stuck_s and trp_still(U)
+
+-- The building that goes: the cheapest that may, on the unit's way to its order.
+query trp_block(U: own_unit): own_unit =
+    trp_block_to(U, command_at(U) else trp_drop_goal(U) else noted(U, trp_out))
+-- For the commander stopped on his own site, who may have no order: then toward the place last asked for him, or the
+-- map's centre.
+query trp_com_block(U: own_unit): own_unit =
+    trp_block_to(U, command_at(U) else noted(U, gen_asked) else mg_centre(type_of(U)))
+query trp_block_to(U: own_unit, G: point): own_unit =
+    argmin over X in {X in own(energy_maker) + own(other) : trp_may(X) and unit_within(X, pos(U), bar.trp_near_elmos)
+                                                             and trp_way(X)}
+      of type_of(X).cost + dist(pos(U), pos(X)) / bar.one_elmos * bar.one_metal * bar.trp_tie_w
+  with     trp_may(X: own_unit) = X.done and type_of(X).speed <= 0 and type_of(X).cost <= bar.trp_max_metal
+             and not unit_is(X, radar_tower) and not unit_is(X, construction_turret)
+           trp_way(X: own_unit) = G != none
+             and dist(pos(U), pos(X)) + dist(pos(X), G) <= dist(pos(U), G) + bar.trp_way_elmos
+-- A unit whose order was dropped, with none now: toward the last one noted (trp_note).
+query trp_drop_goal(U: own_unit): point = noted(U, trp_was) if trp_dropped(U)
+-- The commander stopped on his own site has no order far out and may stand by no plant: the drop is the evidence.
+-- trp_exit_s after it (and within bf_hold_s) he still stands there on no work with our buildings round him: a building
+-- goes for him first.
+query com_own(U: own_unit): bool =
+    com_is(U) and sx_own_stands(U) and noted_s(U, sx_own) >= bar.trp_exit_s
+    and not door_work(U) and not bh_helps(U) and trp_walled(U)
+-- The note of the drop holds for bf_hold_s while he stays on its spot: a second drop there does not set it anew, so
+-- the trp_exit_s run on.
+query sx_own_stands(U: own_unit): bool =
+    noted(U, sx_own) != none and noted_s(U, sx_own) <= bar.bf_hold_s
+    and dist(pos(U), noted(U, sx_own)) <= bar.door_move_elmos
+query trp_own: own_unit =
+    argmax over U in {U in own(commander) : com_own(U) and not trp_cool(noted(U, sx_own)) and trp_com_block(U) != none}
+      of noted_s(U, sx_own)
+-- What the pause after a reclaim is keyed by (trp_cool): the unit's spot.
+query trp_key(U: own_unit): point = noted(U, sx_own) if U = trp_own; noted(U, trp_spot) otherwise
+query trp_worst: own_unit = trp_own if trp_own != none; trp_long otherwise
+query trp_long: own_unit =
+    argmax over U in {U in trp_units : trp_left(U) and trp_block(U) != none} of since(trp_in(U))
+  -- Still trapped long after its walk out, with buildings of ours all round: something must be reclaimed. The commander
+  -- needs no walk out nor trp_verify_s: stuck (door_stuck_s) with its order out and buildings all round is enough. So is a
+  -- unit whose order was dropped (trp_dropped): a walk out would be dropped too.
+  with     trp_left(U: own_unit) = trp_stuck(U)
+             and (com_is(U) and trp_far(U) and trp_walled(U)
+                  or trp_dropped(U) and not trp_shut(U)  -- while it is passed over nothing more goes for it
+                  or not com_is(U) and trp_tried(U) and trp_wall(U) and since(trp_tried(U)) >= bar.trp_exit_s
+                     and since(trp_in(U)) >= bar.trp_verify_s)
+             and not trp_cool(noted(U, trp_spot))
+query trp_x: own_unit = trp_com_block(trp_own) if trp_own != none; trp_block(trp_long) if trp_long != none
+-- The place the commander's copy of trp_reclaim weighs (com_take): none for its own rescue, so that nothing there
+-- holds it back (com_why); it reclaims from where it stands.
+query trp_com_at(B: own_unit): point = none if trp_worst = B; pos(trp_x) otherwise
+
+-- The land units near a factory on no work whose order is out of their reach: trapped if they stand still. The
+-- commander is one of them.
+query trp_units: set(own_unit) =
+    {U in ({U in own(combat) + own(constructor) + own(commander) : U.done and type_of(U).speed > 0
+                                          and not type_of(U).air and not type_of(U).water and near_fac(U)})
+       : not door_work(U) and not bh_helps(U) and (door_out(U) or trp_pent(U))}
+  -- A trapped unit stands still near a factory, on no work, with its order out of reach (trp_stuck). It first walks out;
+  -- if that fails, a builder reclaims the building in its way.
+  -- A constructor and the commander are watched anywhere in the base.
+  with     near_fac(U: own_unit) = (some F in own(factory) : F.done and unit_within(F, pos(U), bar.trp_yard_elmos))
+             or (class_of(type_of(U)) = constructor or com_is(U))
+                and unit_within(U, my_start(self), bar.trp_con_elmos)
+
+-- The unit has not moved from its noted spot. The spot counts only while the unit is marked (trp_in): an older one is stale.
+query trp_still(U: own_unit): bool =
+    not door_work(U) and not bh_helps(U) and (door_out(U) or trp_pent(U))
+    and (not trp_in(U) or noted(U, trp_spot) = none
+         or dist(pos(U), noted(U, trp_spot)) <= bar.door_move_elmos)
+
+query door_units: set(own_unit) =
+    {U in own(combat) + own(constructor) : U.done and type_of(U).speed > 0 and not type_of(U).air}
+
+-- P lies in the factory's lane: the box in front of its door, toward the map's centre.
+query door_lane_of(F: own_unit, P: point): bool =
+    door_along(F, P) >= door_half(F) and door_along(F, P) <= door_half(F) + bar.fx_lane_elmos
+    and door_across(F, P) <= door_half(F) + bar.fx_side_elmos
+
+-- The yard is shut, by trapped units or by fighters that stay.
+query door_shut(F: own_unit): bool = door_blocked(F) or yj_full(F)
+-- In peace only while energy keeps up and the income is large: then a solar or a wind turbine in a lane is no loss.
+query lane_peace(F: own_unit): bool = energy_keeps_up and inc_e >= bar.lc_income_energy
+                                      and not ap_fac(F) and not type_of(F).water and not unit_is(F, construction_turret)
+-- Nothing dear goes. In peace only small energy makers go: converters and turrets would be built again at once.
+query lane_may(F: own_unit, X: own_unit): bool =
+    type_of(X).cost <= bar.trp_max_metal and not unit_is(X, construction_turret) and (door_shut(F) or class_of(type_of(X)) = energy_maker)
+
+query door_trapped(F: own_unit): set(own_unit) =
+    {U in door_units : door_yard(U) = F and door_in(U) and since(door_in(U)) >= bar.door_stuck_s
+                      and (door_out(U) or door_on_plant(U, F)) and door_spell_ok(U, F)}
+
+-- U stands on our land plant F with an order away from there: the plant makes nothing while it stands there, so it
+-- counts as out, however near the order is.
+query door_on_plant(U: own_unit, F: own_unit): bool =
+    command_at(U) != none and dist(pos(U), command_at(U)) > bar.door_move_elmos and unit_within(F, pos(U), door_half(F))
+    and not ap_fac(F) and not type_of(F).water
+
+query door_reclaiming(F: own_unit): bool =
+    some B in own(constructor) + own(commander) :
+      current_command(B) = task_reclaim and command_at(B) != none and door_lane_of(F, command_at(B))
+
+-- idle commander and constructors; a new island builder on its rally counts as idle
+query idle_builders: set(own_unit) = {B in own(commander) + own(constructor) : (B.idle or isl_door(B)) and B.done
+                                                                             and not unit_is(B, construction_turret)}

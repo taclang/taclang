@@ -1,0 +1,116 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- builder > repair_trail: the repairers that follow the army while it is out. They repair its hurt units, reclaim
+-- its wrecks, stand behind it and withdraw when it dwindles.
+
+-- The army's repairers: while the army is out, the pool's repairers nearest its body are the trail's, up to rpt_want. One
+-- built for the trail is its member from its frame on; one that rpt_all drops is free at once.
+tactic repair_trail(K: bjr_key) "the army's repairers: the nearest of the pool follow the army, repair its hurt units and reclaim its wrecks"
+  grouped
+  priority P1
+  wants    reserve: bar.rpx_max_n own_unit as: own_rpt
+  give by  dist(pos(U), rpt_body) if U in rpt_units
+  max      rpt_want
+  leaves   when U.done and not (U in rpt_all)
+  continue while K in bjr_keys(self)
+  with     rpt_all: set(own_unit) = rpt_units + rpt_backs
+
+-- What a trail repairer does, the first that holds: walk home when the army dwindles or an armed enemy comes near,
+-- repair its patient, reclaim a wreck near the army, stand behind the army. One patient each: a repairer that is the
+-- extra one on its patient (another, nearer, works on it) takes the most hurt army unit within rpt_spread_elmos that no
+-- other works on; with none such it stays on its patient.
+-- rpt_sent_to: the trail ordered this repairer to that patient lately; rpt_had: the trail gave it that patient within
+-- rpt_had_s
+rule bjr_trail "a trail repairer withdraws from danger, else repairs the army's hurt, else reclaims a wreck near it, else stands behind it"
+  when     count(task_units(my_task())) > 0
+  do       move_to(unit: R, to: rpt_home(R)) for R in task_units(my_task())
+             if R in rpt_backs and due_by(R, rpt_home(R), bar.aal_arrive_elmos, bar.aal_reorder_elmos);
+           repair(unit: R, target: patient(R)) for R in task_units(my_task())
+             if R in rpt_units and patient(R) != none
+                and not (current_command(R) = task_repair and command_unit(R) = patient(R))
+                and not rpt_going(R, patient(R));
+           mark rpt_sent_to(R, patient(R)) for bar.rpt_sent_to_s for R in task_units(my_task())
+             if R in rpt_units and patient(R) != none
+                and not (current_command(R) = task_repair and command_unit(R) = patient(R));
+           mark rpt_had(R, patient(R)) for bar.rpt_had_s for R in task_units(my_task())
+             if R in rpt_units and patient(R) != none
+                and not (current_command(R) = task_repair and command_unit(R) = patient(R))
+                and not rpt_going(R, patient(R));
+           reclaim(unit: R, target: wreck(R)) for R in task_units(my_task())
+             if R in rpt_units and patient(R) = none and wreck(R) != none and current_command(R) != task_reclaim;
+           move_to(unit: R, to: station(R)) for R in task_units(my_task())
+             if R in rpt_units and patient(R) = none and wreck(R) = none and station(R) != none
+                and due_by(R, station(R), bar.aal_arrive_elmos, bar.aal_reorder_elmos)
+  tier     seen
+  priority P1
+  -- A trail repairer's patient, one each: rpx_hurt, unless a nearer repairer works on it and an untaken patient is near.
+  with     patient(R: own_unit): own_unit = sp_cur(R) else (rpx_hurt(R)    if rpx_hurt(R) = none or not rpt_sp_extra(R, rpx_hurt(R));
+              (sp_alt(R) else rpx_hurt(R)) otherwise)
+           -- R is on its way to its patient X. Not when it repairs a unit the trail never gave it lately: then the order did not
+           -- hold.
+           rpt_going(R: own_unit, X: own_unit) = rpt_sent_to(R, X) and not R.idle
+             and not (current_command(R) = task_repair and command_unit(R) != none and command_unit(R) != X
+                      and not rpt_had(R, command_unit(R)))
+           wreck(R: own_unit): feature = (argmin over X in {X in features_near(pos(R), bar.rpt_wreck_elmos) :
+                                  feature_metal(X) >= bar.rpt_wreck_metal and dist(feature_pos(X), rpt_body) <= bar.rpt_wreck_elmos
+                                  and safe_at(feature_pos(X)) and mr_rep_safe(feature_pos(X))}
+                of dist(pos(R), feature_pos(X))
+                  if rpt_body != none)
+           station(R: own_unit): point =
+             (aside(st0, rpt_body, abs(slot(R)) * bar.rpt_gap_elmos, slot(R)) if st0 != none and dist(st0, rpt_body) > 0;
+              st0 otherwise)
+           -- R's patient beyond rpx_hurt's reach, still hurt and no other's: it stays on it.
+           sp_cur(R: own_unit): own_unit =
+             argmin over X in {X in own(combat) : rpt_on(R, X) and not unit_within(X, pos(R), bar.rpt_reach_elmos) and rpt_sp_ok(R, X)
+                                 and not gsh_self_heal(type_of(X))}
+               of hp_share(X)
+           -- The patient R takes: the most hurt, its own first, then units that stand, then those falling back, a shared one last;
+           -- never a type that heals itself.
+           rpx_hurt(R: own_unit): own_unit = argmin over X in {X in own(combat) : ok(R, X) and not gsh_self_heal(type_of(X))}
+               of hp_share(X) + pen(R, X) + sh(R, X)
+           -- The most hurt untaken patient near R.
+           sp_alt(R: own_unit): own_unit =
+             argmin over X in {X in own(combat) : rpt_sp_ok(R, X) and not gsh_self_heal(type_of(X))} of hp_share(X) - rpt_fall(X)
+           st0: point =
+             (toward(rpt_body, my_start(self), bar.rpt_back_elmos)     if rpt_body != none and mr_rep_safe(toward(rpt_body, my_start(self), bar.rpt_back_elmos));
+              toward(rpt_body, my_start(self), bar.rpt_back2_elmos)    if rpt_body != none)
+           slot(R: own_unit): 1 = rpt_rank(R) - (min(rpt_want, count(rpt_pool)) - 1) * bar.half
+           ok(R: own_unit, X: own_unit) = X.done and X != R and not type_of(X).air and hp_share(X) < bar.rpt_share
+             and unit_within(X, pos(R), bar.rpt_reach_elmos) and mr_rep_safe(pos(X))
+             and (in_build_range(R, pos(X)) or not rpx_gone(X) and not rpx_other(R, X) and rpx_walk(R, X))
+             and rpx_ahead(R, X) < rpx_cap(R, X)
+           pen(R: own_unit, X: own_unit): 1 = (0 - 1        if rpx_own(R, X); rpt_fall(X)  otherwise)
+           sh(R: own_unit, X: own_unit): 1 = (1 + 1 if rpx_ahead(R, X) > 0; 0 otherwise)
+           rpx_other(R: own_unit, X: own_unit) = micro_held(X) and micro_repairer(X) != none and micro_repairer(X) != R
+           rpx_cap(R: own_unit, X: own_unit): 1 = (bar.rpx_per if big(R, X); 1 otherwise)
+           big(R: own_unit, X: own_unit) = (1 - hp_share(X)) * type_of(X).build_time > bar.rpx_work_s * type_of(R).build_power
+
+query bjr_keys(Pl: player): set(bjr_key) = {K in {bjr_army} : rpt_body != none}
+
+-- V works on X. Read from last think's work, not this think's picks (the load check refuses those), so two repairers may
+-- pick one patient in one think; the farther moves on in the next.
+query rpt_on(V: own_unit, X: own_unit): bool = rpt_sent_to(V, X) or rpx_mine(V, X)
+
+-- Another trail repairer nearer to X works on X. "Nearer" matters: of two on one patient the nearest keeps it; with "any
+-- other" both would leave it together, think after think.
+query rpt_sp_extra(R: own_unit, X: own_unit): bool =
+    some V in rpt_units : V != R and rpt_on(V, X) and dist(pos(V), pos(X)) < dist(pos(R), pos(X))
+query rpt_sp_ok(R: own_unit, X: own_unit): bool =
+    X.done and X != R and not type_of(X).air and hp_share(X) < bar.rpt_share
+    and unit_within(X, pos(R), bar.rpt_spread_elmos) and not rpt_sp_extra(R, X)
+    and mr_rep_safe(pos(X)) and not rpx_gone(X) and rpx_walk(R, X)
+
+query rpt_backs: set(own_unit) = {R in rpt_pool : rpt_back(R) and owned_by(R, own_rpt)}
+
+-- 1 for a unit its own micro holds: it falls back, and rpx_hurt takes it after those that stand. A unit held by unit
+-- safety is no faller here: it walks to a repairer or waits at one, so it is a patient like one that stands.
+query rpt_fall(X: own_unit): 1 = 1 if micro_held(X); 0 otherwise
+
+-- How many repairers have the patient X before R: those at work on it, or once R is too, the nearer ones.
+query rpx_ahead(R: own_unit, X: own_unit): 1 =
+    count({V in rpt_pool : V != R and rpx_mine(V, X) and (not rpx_mine(R, X) or dist(pos(V), pos(X)) < dist(pos(R), pos(X)))})
+query rpx_own(R: own_unit, X: own_unit): bool = micro_held(X) and micro_repairer(X) = R
+
+-- X is worth a walk: it stands, or it falls back as R's own patient or within a few seconds' walk.
+query rpx_walk(R: own_unit, X: own_unit): bool =
+    rpt_fall(X) = 0 or rpx_own(R, X)
+    or dist(pos(R), pos(X)) <= type_of(R).build_range + type_of(R).speed * bar.rpx_chase_s

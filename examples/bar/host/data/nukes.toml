@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Made from the unit definitions of Beyond All Reason (GPL-2.0-or-later)
+# The nuclear missiles' facts, built into the host: used only where a definition from the bridge lacks the key.
+
+# Unit definition -> how far its anti-nuke weapon covers, elmos. Absent: 0.
+[intercept_range]
+armamd = 2000
+corfmd = 2000
+legabm = 2000
+armscab = 1400
+cormabm = 1750
+legavantinuke = 1575
+legrampart = 1600
+armantiship = 1600
+corantiship = 1600
+armcarry = 1600
+corcarry = 1600
+
+# Unit definition -> the radius of its nuclear missile, elmos (damageAreaOfEffect). Absent: 0.
+[nuke_radius]
+armsilo = 640
+armseadragon = 640
+corsilo = 960
+legsilo = 960
+cordesolator = 960

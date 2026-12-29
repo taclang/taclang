@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# The micro rule set's parameters (micro.tacl), to add to a version's params.toml. A starting point, not tuned.
+[bar]
+micro_s = 0.1                 # the micro loop's cycle: 0.1 s = 3 frames, ten micro ticks a game second
+micro_record_s = 30           # how long the micro loop's record keeps the situations' vectors
+kite_watch_elmos = 100        # an armed enemy this far beyond a unit's ground range is its threat
+kite_margin_elmos = 40        # kite when the threat is closer than the unit's ground range less this
+tower_margin_elmos = 40       # kite from a tower only while closer than the tower's ground range plus this
+kite_step_elmos = 120         # how far one kite or escape step goes
+pull_back_share = 0.35        # a micro unit below this health share steps back while under fire
+pull_back_elmos = 200         # how far one pull-back step goes toward home
+outranged_s = 3               # a hit from beyond the unit's reach marks it outranged this long
+outranged_slack_elmos = 24    # beyond the reach by more than this (the units' size)
+charge_s = 3                  # a charge at a kiting enemy lasts this long
+kited_share_max = 0.3         # above this share of fighters in combat outranged, the base is marked kited
+kited_s = 30
+
+[host]
+micro_reach_elmos = 200       # a fighter is engaged with an enemy in sight within its range against it plus this
+micro_hold_s = 1              # a micro step keeps the 1-second forms of equal or lower priority off its unit this long
+micro_repeat_s = 1            # the same step is not sent again within this time (a set-target: never while it stands)
+micro_same_elmos = 48         # ... a step within this distance of the last one counts as the same
+hit_memory_s = 5              # how long a hit on one of our units is remembered
+fight_link_elmos = 400        # engaged fighters this near each other (by chains) are one fight
+# micro_frames = 3            # frames per micro tick (default: the micro loop's cycle; 2 = 15 Hz)

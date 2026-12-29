@@ -1,0 +1,61 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > unit_states: each new unit's standing states, sent once: fire state, manoeuvre, the hold position of
+-- guns and ships.
+
+-- Task under military_manager: state orders only, one each per unit; it moves nobody.
+tactic unit_states "each new unit's standing states, sent once: a gun's hold position, a ship's hold position, the fire state, the opening's manoeuvre"
+  rules    P3
+  runs     fs_mh_set, nv_hold_set, m_unit_states, op_manoeuvre
+
+-- Every gun is set to hold position once, after the opening's own manoeuvre state: the engine then fires at what comes in
+-- range, and every walk is an order of ours.
+-- fs_mh_sent: hold position was sent to this fire-support unit
+rule fs_mh_set "a fire-support gun holds its position: the engine does not walk it after a target"
+  do       move_state(unit: U, hold_position: 1) for U in own(combat) if mh_due(U);
+           mark fs_mh_sent(U) for bar.forever_s for U in own(combat) if mh_due(U)
+  with     mh_due(U: own_unit) = fs_class(U) and not fs_mh_sent(U) and (now() >= bar.op_window_s or op_manoeuvre_sent(U))
+
+-- By the engine's default a ship chases what it sees, alone and out of its group.
+rule nv_hold_set "each finished ship is set once to hold position, so that it does not chase on its own"
+  do       move_state(unit: U, hold_position: 1) for U in own(combat) if hold_due(U);
+           mark nv_hold_sent(U) for bar.forever_s for U in own(combat) if hold_due(U)  -- the hold position was sent to this ship
+  with     hold_due(U: own_unit) = U.done and mg_ship(type_of(U)) and not nv_hold_sent(U)
+
+-- Fighters and towers get the fire state "fire at all" (3), a retreating unit "fire at will", each sent once. An aircraft
+-- does not fly home for repair by itself.
+-- An aircraft stays in the air when idle, and a gunship or bomber holds its position: else an idle one
+-- attacks the nearest target within 1,000 elmos by itself, one by one. A fighter keeps its move state.
+-- m_fire_unres: fire state 3 was sent to the unit
+-- m_fire_free: fire at will was sent to the unit (a retreat)
+-- air_held: hold position was sent to this gunship or bomber
+rule m_unit_states "a fighter or tower fires at everything, a retreating one at will; an aircraft never returns to repair on its own"
+  do       fire_state(unit: U, mode: m_fire_want(U)) for U in own(combat) + own(defence) if fire_due(U);
+           mark m_fire_unres(U) for bar.forever_s for U in own(combat) + own(defence) if fire_due(U) and not m_in_retreat(U);
+           mark m_fire_free(U) for bar.forever_s for U in own(combat) + own(defence) if fire_due(U) and m_in_retreat(U);
+           auto_repair(unit: U, level: bar.mil_auto_repair_level)
+             for U in own(combat) if U.done and type_of(U).air and auto_repair_level(U) != bar.mil_auto_repair_level;
+           idle_mode(unit: U, level: 0) for U in air_units if idle_mode_level(U) != 0;
+           move_state(unit: U, hold_position: 1) for U in aws_units if not air_held(U);
+           mark air_held(U) for bar.forever_s for U in aws_units if not air_held(U)
+  with     fire_due(U: own_unit) =
+             U.done and not type_of(U).air and type_of(U).dps > 0 and fire_state_of(U) != m_fire_want(U) and not fire_sent(U)
+           fire_sent(U: own_unit) = (fire_last_free(U) if m_in_retreat(U); fire_last_unres(U) otherwise)
+           fire_last_free(U: own_unit) =
+             m_fire_free(U) and (not m_fire_unres(U) or since(m_fire_free(U)) < since(m_fire_unres(U)))
+           -- Which of the two fire states was sent last: the newer mark.
+           fire_last_unres(U: own_unit) =
+             m_fire_unres(U) and (not m_fire_free(U) or since(m_fire_unres(U)) <= since(m_fire_free(U)))
+
+-- The opening's fighters get the move state "manoeuvre": they do not run after every enemy they see across the map.
+-- op_manoeuvre_sent: the opening's move state was sent to this fighter
+rule op_manoeuvre "in the opening each of our fighters is set once to manoeuvre, not to roam"
+  do       move_state(unit: U, hold_position: 0, roam: 0) for U in own(combat) if manoeuvre_due(U);
+           mark op_manoeuvre_sent(U) for bar.forever_s for U in own(combat) if manoeuvre_due(U)
+  with     manoeuvre_due(U: own_unit) = now() < bar.op_window_s and U.done and not type_of(U).air and type_of(U).dps > 0
+             and not op_manoeuvre_sent(U)
+
+-- A far static gun holds fire and fires its ordered target only (lrt_fire), so the engine does not swing its turret.
+query m_fire_want(U: own_unit): fire_mode =
+    weapons_free if m_in_retreat(U);
+    weapons_hold if lrt_gun(U);
+    weapons_unrestricted otherwise

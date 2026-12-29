@@ -1,0 +1,68 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- builder > air_answer: once we fly ourselves, the anti-air towers at a group of ours under air threat go before the
+-- other towers. The same three jobs as tower_job's aas_post, aas_build and aas_yard, with a longer reach; they read the
+-- same marks, so a group they took is not taken twice.
+
+tactic air_answer "the anti-air towers once we fly ourselves: at outposts, metal clusters and water factories under air threat, before other towers"
+  rules    P0
+  runs     aa2_post, aa2_build, aa2_yard, aa2_leave
+
+goal aa2_post "once we fly, an idle builder builds anti-air at an outpost under air threat before other towers"
+  twin     com(B, aa2_place(B, pos(D)), com_build_s(B, T))  -- the commander may build these too
+  each    B in {RX in build_builders : not com_is(RX)} : aa2_air
+           for D in own(defence) : D.done and aas_due(pos(D)) and aas_anchor(D) and dist(pos(B), pos(D)) <= bar.aa2_reach_elmos
+                                 and aa2_place(B, pos(D)) != none and aa2_type(B, pos(D)) != none
+  where    T = aa2_type(B, pos(D))
+  score    -dist(pos(B), pos(D))
+  do       build(unit: B, type: T, at: aa2_place(B, pos(D)), search: bar.aas_search_elmos);
+           mark aas_taken(pos(D)) for bar.aas_hold_s  -- an anti-air tower was ordered at the group lately (keyed by its point)
+
+goal aa2_build "once we fly, an idle builder builds anti-air at a metal cluster of ours under air threat before other towers"
+  twin     com(B, aa2_place(B, cluster_centre(K)), com_build_s(B, T))
+  each     B in {RX in build_builders : not com_is(RX)} : aa2_air
+           for K in def_clusters : aas_due(cluster_centre(K)) and dist(pos(B), cluster_centre(K)) <= bar.aa2_reach_elmos
+                                 and aa2_place(B, cluster_centre(K)) != none and aa2_type(B, cluster_centre(K)) != none
+  where    T = aa2_type(B, cluster_centre(K))
+  score    -dist(pos(B), cluster_centre(K))
+  do       build(unit: B, type: T, at: aa2_place(B, cluster_centre(K)), search: bar.aas_search_elmos);
+           mark aas_taken(cluster_centre(K)) for bar.aas_hold_s
+
+goal aa2_yard "once we fly, an idle builder builds anti-air at a water factory of ours under air threat before other towers"
+  twin     com(B, aa2_place(B, pos(F)), com_build_s(B, T))
+  each     B in {RX in build_builders : not com_is(RX)} : aa2_air
+           for F in aas_yards : aas_due(pos(F)) and dist(pos(B), pos(F)) <= bar.aa2_reach_elmos
+                                and aa2_place(B, pos(F)) != none and aa2_type(B, pos(F)) != none
+  where    T = aa2_type(B, pos(F))
+  score    -dist(pos(B), pos(F))
+  do       build(unit: B, type: T, at: aa2_place(B, pos(F)), search: bar.aas_search_elmos);
+           mark aas_taken(pos(F)) for bar.aas_hold_s
+
+-- An attacked outpost with no idle builder in reach: a constructor that builds a Beamer leaves it, puts up the anti-air
+-- tower, and fkf_back brings it back to the begun Beamer.
+goal aa2_leave "once we fly, a constructor building a Beamer leaves it to build anti-air at an attacked outpost no idle builder reaches"
+  each     B in {RX in own(constructor) : aa2_beamer(RX)} : aa2_air
+           for D in own(defence) : D.done and aas_due(pos(D)) and aas_anchor(D) and dist(pos(B), pos(D)) <= bar.aa2_reach_elmos
+                                 and not (some V in build_builders : dist(pos(V), pos(D)) <= bar.aa2_reach_elmos
+                                                                    and aa2_place(V, pos(D)) != none)
+                                 and aa2_place(B, pos(D)) != none and aa2_type(B, pos(D)) != none
+  where    T = aa2_type(B, pos(D))
+  score    -dist(pos(B), pos(D))
+  do       build(unit: B, type: T, at: aa2_place(B, pos(D)), search: bar.aas_search_elmos);
+           mark aas_taken(pos(D)) for bar.aas_hold_s
+  with     aa2_beamer(B: own_unit) = sendable(B) and not B.idle and command_type(B) != none and type_is(command_type(B), beamer)
+             and not retreating(B) and not rp_booked(B) and not flc_held(B)
+
+-- Armed enemy aircraft are known, or they killed units of ours at a cluster lately: the next raid comes there too.
+query aa2_air: bool = (aas_air or (some K in clusters() : aa_hit(cluster_centre(K))))
+
+query aa2_place(B: own_unit, P: point): point =
+    ring(aas_n(P)) if can_build_near(B, ring(aas_n(P)));
+    ring(aas_n(P) + 1) if can_build_near(B, ring(aas_n(P) + 1));
+    ring(aas_n(P) + 1 + 1) if can_build_near(B, ring(aas_n(P) + 1 + 1));
+    toward(P, my_start(self), bar.aas_ring_elmos) if can_build_near(B, toward(P, my_start(self), bar.aas_ring_elmos))
+  -- The tower's place: the group's next ring point, else one of the two after it, else the side toward our start.
+  with     ring(I: 1): point = arc_point(P, far_side, bar.aas_ring_elmos + I * bar.aas_ring_step_elmos, I * bar.aas_step_deg)
+query aa2_type(B: own_unit, P: point): unit_type =
+    aas_type(B, P) if aa2_place(B, P) != none and wet_at(aa2_place(B, P)) = wet_at(aas_place(P));
+    argmin over T in aas_types(B, aa2_place(B, P)) of T.cost
+        if aa2_place(B, P) != none and count(aas_types(B, aa2_place(B, P))) > 0

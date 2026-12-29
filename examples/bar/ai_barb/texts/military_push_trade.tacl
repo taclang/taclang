@@ -1,0 +1,118 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > conquest: an attack's value trade decides whether it keeps going, for pushes and conquest groups on land:
+-- what it destroys against its own dead, counted from first contact. A push that trades well knows its next target
+-- before the first one falls and goes on to it without a stop.
+
+-- Keeps the clocks and the next target. Marks renewed each think end with what they say.
+-- pkg_ct: the group is in contact (since() is how long); it stays so to the end of the attack
+-- pkg_nxt: the next target of a push that trades well: its own push waits for that group and takes nobody else
+-- pkg_for: ... was its next target a moment ago
+-- pkg_run: the group handed on to this spot goes on without gathering
+-- atk_spent: the attack's spearhead has lost momentum: it takes nobody and lets go who is far from the fight
+-- atk_near: this member stood in that fight; it stays, also when the one who was hit is dead
+rule pkg_state "the trade of the groups that have gone in, and where they go on to"
+  when     count(pkg_keys) > 0
+  do       mark atk_spent(S) for bar.atk_steam_s for S in pkg_keys if atk_tired(S);
+           mark atk_near(U) for bar.atk_steam_s for U in own(combat)
+             if cq_pt(U) in pkg_keys and atk_tired(cq_pt(U)) and unit_within(U, pos(atk_front(cq_pt(U))), bar.cq_def_elmos);
+           mark pkg_ct(S) for bar.sc_mark_s for S in pkg_keys if pkg_ct(S) or pkg_touch(S);
+           mark pkg_low(S) for bar.sc_mark_s for S in pkg_keys if bad(S);  -- its trade is bad (since() is how long)
+           mark pkg_nxt(pkg_next) for bar.sc_mark_s if pkg_next != none;
+           mark pkg_nxt(cq_on_recv(K)) for bar.sc_mark_s for K in pkg_leads if pkg_waits(cq_on_recv(K)) and stays(cq_on_recv(K), K);
+           mark pkg_for(cq_on_recv(K)) for bar.pkg_run_s for K in pkg_leads if pkg_waits(cq_on_recv(K));
+           mark pkg_run(cq_on_recv(K)) for bar.pkg_run_s for K in pkg_leads if pkg_waits(cq_on_recv(K)) and dist(K, cq_on_recv(K)) <= bar.pkg_near_elmos;
+           -- A won push goes straight on, whatever its trade and the distance: the spot picked for the
+           -- won group (cq_on_next) is marked before its push exists, since that push starts in the think the won one ends.
+           mark pkg_run(cq_on_next) for bar.pkg_run_s if cq_on_next != none
+             and not (cq_onf(cq_on_next) and not cq_onx(cq_on_next));
+           -- A spot farther off (cq_onf): its push counts as having left our extractor, so nobody walks back; it walks closed,
+           -- closes up short of the spot and goes in from there.
+           mark cq_pu_off(cq_on_next) for bar.pkg_run_s if cq_on_next != none and cq_onf(cq_on_next) and not cq_onx(cq_on_next);
+           mark nxg_lg(S) for bar.sc_mark_s for S in pkg_keys if nxg_long(S);  -- the column of a big attack is long: its head waits
+           mark bod_w(S) for bar.bod_rest_s for S in pkg_keys if not bod_w(S) and (some U in bod_ms(S) : bod_ahead(U, S));  -- somebody waits (since() is how long)
+           mark atk_set(U) for bar.sc_mark_s for U in own(combat) if atk_sets(U)  -- it set out with the attack
+  tier     remembered
+  priority P3
+  -- Bad: pkg_delay_s after first contact it has lost pkg_share of the most it was worth and dealt less than pkg_min of that.
+  -- Good: it deals at least what it loses. Between the two it goes on, but not to a next target.
+  with     bad(S: point) = pkg_ct(S) and since(pkg_ct(S)) >= bar.pkg_delay_s
+             and pkg_lost(S) >= bar.pkg_share * task_peak(pkg_task(S)) and pkg_dealt(S) < bar.pkg_min * pkg_lost(S)
+           -- The next target is no promise: while its push waits for the group it stays only as long as the group may still go there and no
+           -- other spot is much nearer by its way. Else the waiting push ends and the choice is made anew.
+           stays(T: point, F: point) tier remembered =
+             win_ok(T, F) and not (some N in metal_spots() : N != T and win_way(N, F) + bar.cq_snap_elmos <= win_way(T, F) and cq_on_ok(N, F))
+
+-- ---- the trade ------------------------------------------------------------------------------------------------------
+
+-- the groups on land that have gone in, and the pushes that have set out from our extractor
+query pkg_keys: set(point) =
+    {S in metal_spots() : (live(pd_push, S) or live(conquest_task, S)) and (task_gathered_s(pkg_task(S)) != none or cq_pu_off(S))}
+query pkg_task(S: point): task kept =
+    task_of(pd_push, S)       if live(pd_push, S);
+    task_of(conquest_task, S) otherwise
+
+query pkg_touch(S: point): bool =
+    (some U in tv_units(S) : met(U) or dealt_near(pos(U), type_of(U).range, bar.sc_mark_s) > 0)
+    or pkg_dead(S, bar.sc_mark_s) > 0
+  -- First contact: a member is hit with an armed enemy in view near it, damage is done within a member's own reach, or the
+  -- group has lost a member. Neither shells from afar on the way in nor others' fights ahead start the clock.
+  with     met(U: own_unit) tier seen = m_hit_now(U) and enemy_force_near(pos(U), bar.cq_out_elmos, seen) > 0
+
+-- the group's middle (the spot when nobody is left), from there to its member nearest the spot, and the circle its fight
+-- is counted in
+query pkg_mid(S: point): point kept = tv_mid(S) if count(tv_units(S)) > 0; cq_site_pt(S) otherwise
+query pkg_r(S: point): elmos = pkg_front + bar.tv_pad_elmos + bar.tv_reach_elmos
+  with     pkg_front: elmos kept =
+             (dist(tv_mid(S), pos(argmin over U in tv_units(S) of dist(pos(U), S))) if count(tv_units(S)) > 0;
+              0 otherwise)
+
+-- Its own dead in the last W seconds, round the group or at the spot: the ones left may be newcomers still far back.
+query pkg_dead(S: point, W: s): metal kept =
+    min((task_lost(pkg_task(S)) + task_lost_left(pkg_task(S), bar.pkg_left_s)), max(lost_near(pkg_mid(S), pkg_r(S), W), lost_near(cq_site_pt(S), bar.cq_def_elmos, W)))
+
+-- The trade since first contact, at most the last tv_win_s. Lost are only its own dead: a unit that leaves to be repaired
+-- is no loss, and what others lose near the spot is not the attack's.
+query pkg_span(S: point): s = min(bar.tv_win_s, since(pkg_ct(S)) + bar.sc_mark_s) if pkg_ct(S); 0 otherwise
+query pkg_dealt(S: point): metal kept =
+    max(dealt_near(pkg_mid(S), pkg_r(S), pkg_span(S)), dealt_near(cq_site_pt(S), bar.cq_def_elmos, pkg_span(S))) if pkg_ct(S);
+    0 otherwise
+query pkg_lost(S: point): metal kept =
+    pkg_dead(S, pkg_span(S)) if pkg_ct(S);
+    0 otherwise
+
+query pkg_good(S: point): bool kept = pkg_dealt(S) >= bar.pkg_good_min * pkg_lost(S) and not pkg_low(S)
+
+-- The one verdict of a group: its trade was bad for pkg_hold_s together, it is wiped out, or the enemy in view at the
+-- spot is stronger than the group; one that trades well in a fight bears up to pkg_out_mult times its own metal. When
+-- we are far ahead (lv_bold) a bad trade alone breaks nothing off.
+query pkg_beaten(S: point): bool = not lv_bold and pkg_low(S) and since(pkg_low(S)) >= bar.pkg_hold_s or wiped or pkg_out
+  -- Wiped out: nobody is left and it lost pkg_share of the most it was worth. Its job ends at once, else newcomers would
+  -- join a group that has gone in and walk in one by one.
+  with     wiped = count(tv_units(S)) = 0 and task_lost(pkg_task(S)) > 0
+             and pkg_dead(S, bar.tv_win_s) >= bar.pkg_share * task_peak(pkg_task(S))
+           pkg_out = enemy_force_near((cq_site_pt(S) if live(pd_push, S); cq_task_pt(S) otherwise), bar.cq_out_elmos, seen)
+               > bar.cq_out_beat * (bar.pkg_out_mult if pkg_dealt(S) > 0 and pkg_good(S); 1 otherwise)
+                 * (max(cq_pu_gm(S), cq_pu_here(S)) + wy_mates(S) if live(pd_push, S); cq_gmetal(S) otherwise)
+
+-- ---- the next target ------------------------------------------------------------------------------------------------
+
+-- The pushes that trade well, in contact or with their spot cleared.
+query pkg_leads: set(point) =
+    {K in live_keys(pd_push) : cq_pu_went(K) and not cq_pu_bt(K)
+                               and (pkg_ct(K) or cq_clr(K)) and pkg_good(K)}
+
+-- A push started for such a group waits, without members.
+query pkg_waits(T: point): bool = T != none and pkg_nxt(T) and live(pd_push, T) and count(task_units(cq_pu_task(T))) = 0
+
+query pkg_next: point tier remembered =
+    argmin over T in {T in metal_spots() : dist(T, pkg_from) <= bar.cq_on_elmos and not ebs_no(T) and cq_on_ok(T, pkg_from)} of win_way(T, pkg_from) if pkg_from != none and not ebs_low(pkg_from)
+  -- The next target of the leading push without one, of the spots a won push may go on to (cq_on_ok).
+  with     pkg_from: point =
+             (argmin over K in {K in pkg_leads : not pkg_waits(cq_on_recv(K))} of dist(K, cq_anchor_pt) if count(pkg_leads) > 0)
+
+-- the push waited for a group that did not come (it was broken off): it ends
+query pkg_orphan(S: point): bool = pkg_for(S) and not pkg_nxt(S) and count(task_units(cq_pu_task(S))) = 0
+
+-- The group goes straight on: handed on from a near spot while it traded well, or from a won push, and it holds the
+-- new spot's need.
+query pkg_on(S: point): bool kept = pkg_run(S) and not pkg_waits(S) and cq_lkp(S)

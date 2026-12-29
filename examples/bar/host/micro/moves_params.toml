@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# The micro layer's moves (micro/moves.tacl), to add to a version's params.toml beside micro/repair_params.toml (which
+# holds the default table's numbers). The switches are off: with them off the moves do nothing.
+[bar]
+mk_gap_tenths_s = 3           # a unit's steps of this layer at most this often, in tenths of a second
+mk_scan_elmos = 600           # the enemies looked at: within the unit's range plus this
+mk_step_min_elmos = 40        # the shortest step
+mk_dive = 0                   # 1: bait and dive against slow-reloading enemies that outrange us
+mk_slow_reload_s = 4          # ... an enemy reloading this long or longer
+mk_outranged_elmos = 40       # ... that outranges the unit by this much
+mk_flight_s = 1               # ... its volley's flight: its hit on ours lags its shot by about this
+mk_hold_margin_elmos = 80     # ... the waiting units stand this far outside its range (it walks toward them meanwhile)
+mk_dive_loaded_share = 0.34   # ... they wait while more than this share of those enemies near are loaded, dive below
+mk_dive_share = 0.8           # ... a unit dives if it gets within its range in this share of the reload left
+mk_dive_close = 0.8           # ... to this share of its range from the enemy
+mk_kite = 0                   # 1: kite enemies we outrange
+mk_kite_margin_elmos = 30     # ... an enemy outranged by this much
+mk_kite_keep_elmos = 60       # ... about to reach us: within its range plus this; we back off to that distance
+mk_kite_slack_elmos = 20      # ... and stay within our own range less this
+mk_kite_speed_share = 1       # ... an enemy it outruns: its speed at least this share of the enemy's
+mk_kite_reload_tenths_s = 4   # ... while our weapon has this much of its reload left, in tenths of a second
+mk_spread = 0                 # 1: spread against splash
+mk_splash_min_elmos = 20      # ... an enemy whose effective blast is this large
+mk_splash_max_elmos = 1000    # ... (the largest blast there is: the splashiest enemy is the one nearest it)
+mk_spread_reach_elmos = 150   # ... whose range plus this reaches the unit
+mk_spread_slack_elmos = 10    # ... spaced its blast plus both bodies plus this
+mk_spread_look_elmos = 300    # ... the nearest unit of ours within this distance

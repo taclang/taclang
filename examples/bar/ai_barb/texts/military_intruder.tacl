@@ -1,0 +1,185 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > intruder, one a small enemy group on our side: the nearest fighters that outweigh it fight it, the main
+-- body stays. military > incursion: the same against a larger one, more as it grows.
+
+-- A small enemy group on our side is met by the nearest fighters that can hit it, until they and the force already there
+-- hold about spl_ratio times its metal; the rest of the army keeps its station. Threats nearer our start fill first.
+tactic intruder(E: enemy) "the answer to one small intruder on our side: just enough of the nearest fighters"
+  grouped
+  priority P0
+  score    bar.spl_task_score + bar.ans_rank_step * spl_rank
+  -- To joiners whose fight the answer leads it away from, to the island factory's escort, and near a mass to the mass answer.
+  yields   to join_fight(V) when led_away(U, V), island_task, mass_guard(X) when mm_way(U) or pr_mass_pt != none and dist(enemy_pos(E, remembered), pr_mass_pt) <= bar.pr_warn_elmos
+  wants    main_group: until ans_own_m(main_group, tk) + ans_held_m(enemy_pos(E, remembered), tk) >= spl_goal(E) of own_unit as: own_spl
+  -- `remembered`, as the keys and the fit: read as `seen`, the place of a threat out of sight is a fault
+  give by  ans_rank(U, E) if spl_jfit(U, E)
+  trims
+  leaves   when not spl_jfit(U, E)
+  continue while E in intruder_task_keys(self)
+  with     spl_rank: 1 = (1 + 1 + 1 + 1 if E = spl_t0;
+              1 + 1 + 1     if E = spl_t1;
+              1 + 1         if E = spl_t2;
+              1             otherwise)
+           -- The answer sends its member U away from the fight at our unit V: then the joiners at V may take it.
+           led_away(U: own_unit, V: own_unit) tier remembered =
+             dist(intruder_pt(U, key_of(task_of_unit(U), intruder)), pos(V)) > bar.jf_guard_elmos
+           tk: task = (task_of(intruder, E) if live(intruder, E))
+
+-- The intruder task's members go at the small enemy group E in our territory; the main body keeps its station.
+rule spl_answer "a few fighters go at a small enemy group in our territory"
+  when     count(task_units(my_task())) > 0
+  do       fight_to(unit: U, to: intruder_pt(U, E)) for U in task_units(my_task()) if ans_goes(U, E, my_task()) and m_chase_due(U, intruder_pt(U, E));
+           move_to(unit: U, to: ans_meet(U, E)) for U in task_units(my_task()) if not ans_goes(U, E, my_task()) and m_order_due(U, ans_meet(U, E));
+           mark ans_held(U) for bar.fpu_in_s for U in ans_there(E, my_task()) if bar.ans_n > 1 and not ans_held(U);
+           mark gwy_called(U) for bar.gwy_keep_s for U in task_units(my_task()) if not ans_goes(U, E, my_task()) and not ans_enough(E, my_task());
+           mark ans_in(U) for bar.fpu_in_s for U in task_units(my_task()) if bar.ans_n > 1 and (ans_near(U) or U in ans_there(E, my_task()) and ans_ready(E, my_task()))
+  tier     remembered
+  priority P1
+
+-- An enemy group on our side too big for the small answer is met at first sight by the nearest fighters, until they and the
+-- force already there hold about spl_ratio times its metal, more as it grows. It takes conquest and defend members too.
+tactic incursion(E: enemy) "the answer to one big incursion on our side: enough of the nearest fighters at first sight, more as it grows"
+  grouped
+  priority P0
+  score    bar.esc_task_score + bar.ans_rank_step * esc_rank
+  yields   to mass_guard(X) when mm_way(U) or pr_mass_pt != none and dist(enemy_pos(E, remembered), pr_mass_pt) <= bar.pr_warn_elmos
+  wants    main_group: until ans_own_m(main_group, tk) + ans_held_m(enemy_pos(E, remembered), tk) >= esc_goal(E, gm) of own_unit as: own_esc
+  give by  ans_rank(U, E) if esc_jfit(U, E)
+  trims
+  leaves   when not esc_jfit(U, E)
+  continue while E in incursion_task_keys(self)
+  with     esc_rank: 1 = (1 + 1 + 1 if E = esc_t1; 1 + 1     if E = esc_t2; 1         otherwise)
+           tk: task = (task_of(incursion, E) if live(incursion, E))
+           gm: metal tier remembered = enemy_force_near(enemy_pos(E), bar.esc_group_elmos, remembered)
+
+-- The incursion task's members go at the enemy group E on our side; the task takes more units as the group grows.
+rule esc_answer "an enemy incursion on our side is fought at first sight, by more units as it grows"
+  when     count(task_units(my_task())) > 0
+  do       fight_to(unit: U, to: intruder_pt(U, E)) for U in task_units(my_task()) if ans_goes(U, E, my_task()) and m_chase_due(U, intruder_pt(U, E));
+           move_to(unit: U, to: ans_meet(U, E)) for U in task_units(my_task()) if not ans_goes(U, E, my_task()) and m_order_due(U, ans_meet(U, E));
+           mark ans_held(U) for bar.fpu_in_s for U in ans_there(E, my_task()) if bar.ans_n > 1 and not ans_held(U);
+           mark gwy_called(U) for bar.gwy_keep_s for U in task_units(my_task()) if not ans_goes(U, E, my_task()) and not ans_enough(E, my_task());
+           mark ans_in(U) for bar.fpu_in_s for U in task_units(my_task()) if bar.ans_n > 1 and (ans_near(U) or U in ans_there(E, my_task()) and ans_ready(E, my_task()))
+  tier     remembered
+  priority P1
+
+-- The field push's target, where it is a small group in the water: it gets an answer too.
+query spl_t0: enemy tier remembered = fpu_target if fpu_on and spl_small(fpu_target)
+  -- The field push's target is a small group in the water or on the sea floor. (Against one on land the push takes every
+  -- free fighter.)
+  with     fpu_on tier remembered = spl_gate and fpu_target != none and fpu_their(fpu_goal) <= bar.spl_small_metal
+             and (ground_height(fpu_goal) != none and ground_height(fpu_goal) < 0
+                  or enemy_type(fpu_target) != none and move_domain(enemy_type(fpu_target)) = bar.mg_dom_floor)
+
+query intruder_keys(Pl: player): set(enemy) tier remembered =
+    {E in enemies() : E = spl_t0 or E = spl_t1 or E = spl_t2 or E = spl_t3}
+
+-- The small threats without those a hunt answers or that stand at an enemy mass, which the mass answer meets.
+query intruder_task_keys(Pl: player): set(enemy) = {E in intruder_keys(Pl) : not live(hunt, E) and not pr_at_mass(E)}
+
+-- Who does not go to a small intruder after the opening: a defend task's member, and a conquest group's or a push's unless
+-- the threat is within our base's range.
+define spl_spares(U: own_unit, E: enemy): bool tier remembered =
+    now() >= bar.cq_keep_from_s
+    and (cq_sk_mine(U) or (cq_kept(U) or cq_pu_mine(U)) and dist(enemy_pos(E, remembered), my_start(self)) > m_base_range)
+define spl_jfit0(U: own_unit, E: enemy): bool tier remembered =
+    task_fighter(U) and unit_within(U, enemy_pos(E), spc_reach(U, E)) and spl_fit0(U)
+    and spl_can(U, E) and not uf_away(U) and not spl_spares(U, E) and not ans_gone(U, enemy_pos(E, remembered))
+-- ... and one that would have to turn back for the threat only while the others are too few (spl_rear).
+define spl_jfit(U: own_unit, E: enemy): bool tier remembered =
+    spl_jfit0(U, E) and (fnt_lets(U, enemy_pos(E, remembered)) or not spl_rear(E))
+
+-- U is out in an attack that has gone in: no answer calls it back, unless the threat is at our main base.
+query ans_gone(U: own_unit, P: point): bool tier remembered =
+    dist(P, my_start(self)) > m_base_range
+    and (cq_pt(U) != none and (cq_pu_off(cq_pt(U)) or cq_pu_went(cq_pt(U)) or live(conquest_task, cq_pt(U)) and cq_went_at(cq_pt(U)))
+         or fpu_in and key_of(task_of_unit(U), field_push) != none)
+
+-- Those the threat does not lie behind are enough against it, by the hunt's measure (op_hunt_beat times its metal):
+-- then nobody turns back for it, so that no whole army turns round for a small raid, and they fill the answer's whole
+-- need. Else those ahead fill up to that measure only.
+query spl_rear(E: enemy): bool tier remembered =
+    (sum over V in {V in own(combat) : spl_jfit0(V, E) and fnt_lets(V, enemy_pos(E, remembered))} of type_of(V).cost)
+    >= bar.op_hunt_beat * spl_gm(E)
+query spl_goal(E: enemy): metal tier remembered =
+    (spl_need(spl_gm(E)) if spl_rear(E); max(bar.spl_floor_metal, bar.op_hunt_beat * spl_gm(E)) otherwise)
+query esc_rear(E: enemy, M: metal): bool tier remembered =
+    (sum over V in {V in own(combat) : esc_jfit0(V, E) and fnt_lets(V, enemy_pos(E, remembered))} of type_of(V).cost)
+    >= bar.op_hunt_beat * M
+query esc_goal(E: enemy, M: metal): metal tier remembered =
+    (spl_need(M) if esc_rear(E, M); max(bar.spl_floor_metal, bar.op_hunt_beat * M) otherwise)
+
+-- The metal other tasks already have at the threat: an answer takes only what is missing. Counted are fighters standing
+-- at it, and fighting tasks' members within the answer's reach. T: the answer's own task.
+query ans_held_m(P: point, T: task): metal =
+    sum over V in {V in own(combat) : task_fighter(V) and not free(V)
+                   and (unit_within(V, P, bar.spl_group_elmos) or ans_fights(V) and unit_within(V, P, bar.spl_reach_elmos))
+                   and not ans_other(V) and not (T != none and task_of_unit(V) = T)} of type_of(V).cost
+
+-- The metal of a candidate group that is free or already the answer's.
+define ans_own_m(G: group, T: task): metal =
+    sum over V in G of (type_of(V).cost if free(V) or T != none and task_of_unit(V) = T; 0 otherwise)
+
+query incursion_keys(Pl: player): set(enemy) tier remembered =
+    {E in enemies() : E = esc_t1 or E = esc_t2 or E = esc_t3}
+query incursion_task_keys(Pl: player): set(enemy) = {E in incursion_keys(Pl) : not pr_at_mass(E)}
+
+define esc_jfit0(U: own_unit, E: enemy): bool tier remembered =
+    task_fighter(U) and unit_within(U, enemy_pos(E), bar.spl_reach_elmos) and spl_fit0(U)
+    and spl_can(U, E) and not ans_gone(U, enemy_pos(E, remembered))
+define esc_jfit(U: own_unit, E: enemy): bool tier remembered =
+    esc_jfit0(U, E) and (fnt_lets(U, enemy_pos(E, remembered))
+                         or not esc_rear(E, enemy_force_near(enemy_pos(E), bar.esc_group_elmos, remembered)))
+
+-- The order in which an answer takes them: first those the threat does not lie behind (the front), the
+-- nearest first; one that would have to turn back comes only when those are too few, and only as many as are needed.
+query ans_rank(U: own_unit, E: enemy): elmos tier remembered =
+    dist(pos(U), enemy_pos(E, remembered)) + ship_rank(U, E)
+    + (0 if fnt_lets(U, enemy_pos(E, remembered)); bar.spl_reach_elmos otherwise)
+
+-- Where an answering unit goes: to the threat, or to the shore nearest it when the unit cannot hit it (a submarine); always
+-- out of an outranging tower's reach (ptc_pt).
+query intruder_pt(U: own_unit, E: enemy): point tier remembered =
+    sea_snap(U, ptc_pt(U, spl_shore)) if not hit_lets(U, E);
+    sea_snap(U, ptc_pt(U, uw_pt(U, trk_pt(U, enemy_pos(E))))) otherwise
+  -- The shore nearest the enemy: a submerged one we cannot hit is shadowed from there.
+  with     spl_shore: point tier remembered = uw_shore(enemy_pos(E)) else enemy_pos(E)
+
+-- How far a unit goes to answer an intruder: our ships go farther for a Construction Ship. Only for one in view: a
+-- remembered one far away must not pull the whole fleet.
+query spc_cs(E: enemy): bool tier remembered =
+    enemy_type(E) != none and sea_type(enemy_type(E)) and enemy_class(E) = constructor
+    and in_view(E)
+query spc_reach(U: own_unit, E: enemy): elmos tier remembered =
+    bar.spc_reach_elmos if spc_cs(E) and sea_type(type_of(U)) and not aan_ship_t(type_of(U));
+    bar.spl_reach_elmos otherwise  -- the anti-air ships stay with the fleet
+
+-- The answers in our own land engage with ans_n units together: the members meet on our side of the group, out of its reach.
+-- No attack reads this. ans_held: since when a member stands at the meeting place; ans_in: it has gone in and does not go back
+query ans_goes(U: own_unit, E: enemy, T: task): bool tier remembered =
+    bar.ans_n <= 1 or sea_type(type_of(U)) or E = spl_t0 or ans_in(U) or ans_near(U)
+    or count(task_units(T)) < bar.ans_n
+    or enemy_force_near(enemy_pos(E), bar.esc_group_elmos, remembered) < bar.rda_min_metal  -- a small raid
+    or dist(enemy_pos(E), my_start(self)) <= bar.gw_home_elmos
+    or (some X in own(extractor) : hit_s(X) < bar.jf_hit_s and unit_within(X, enemy_pos(E), bar.pr_field_elmos))
+-- The unit is in a fight already: hit lately, or an armed enemy is in its range or it in that enemy's.
+query ans_near(U: own_unit): bool tier remembered =
+    hit_s(U) < bar.jf_hit_s
+    or (some D in enemies_near(pos(U), bar.fpu_rally_elmos) : armed_mover(D) and last_seen_s(D) <= bar.fpu_seen_s
+          and (in_reach(pos(U), D, bar.trk_pad_elmos) or dist(pos(U), enemy_pos(D)) <= type_of(U).ground_range))
+query ans_meet(U: own_unit, E: enemy): point tier remembered = sea_snap(U, dz_pt(U, uw_pt(U, fpu_rally_at(E))))
+query ans_there(E: enemy, T: task): set(own_unit) tier remembered =
+    {V in task_units(T) : not ans_goes(V, E, T) and unit_within(V, ans_meet(V, E), bar.fpu_at_elmos)}
+-- The answer, with those of ours that stand at the group already, is worth what is known of the group; else it waits at the
+-- meeting place for more.
+query ans_enough(E: enemy, T: task): bool tier remembered =
+    (sum over V in task_units(T) of type_of(V).cost) + force_near(enemy_pos(E), bar.spl_group_elmos)
+       >= bar.ans_beat * enemy_force_near(enemy_pos(E), bar.gwy_elmos, remembered)
+-- Those at the meeting place go in: enough of them, or the missing ones cannot come in time, or one has waited long enough;
+-- never against more than they are worth (ans_enough).
+query ans_ready(E: enemy, T: task): bool tier remembered =
+    ans_enough(E, T)
+    and (count(ans_there(E, T)) >= bar.ans_n or count(soon) < bar.ans_n
+         or (some V in ans_there(E, T) : ans_held(V) and since(ans_held(V)) >= bar.ans_wait_s))
+  with     soon: set(own_unit) tier remembered = {V in task_units(T) : not ans_goes(V, E, T)
+                    and dist(pos(V), ans_meet(V, E)) <= bar.fpu_at_elmos + type_of(V).speed * bar.ans_wait_s}

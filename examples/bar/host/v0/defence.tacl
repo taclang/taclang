@@ -1,0 +1,50 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The defence (campaign defence): fighters at home answer intruders, constructors build a few towers in front of the
+-- base, the commander stays near home and walks back when hurt. A refused build marks its spot for a while.
+
+-- While an armed enemy is remembered near our base, each finished fighter at home (not in a wave, not already
+-- defending) attack-moves to the one nearest to it, and stays marked as defending for defend_s seconds.
+goal defend_base "while armed enemies are remembered near the base, each fighter at home attack-moves to the nearest"
+  each     U in own(combat) : U.done and not in_wave(U) and not defending(U)
+  where    E = argmin over X in intruders of dist(enemy_pos(X, remembered), pos(U))
+  score    -dist(enemy_pos(E, remembered), pos(U))
+  do       fight_to(unit: U, to: enemy_pos(E, remembered)); mark defending(U) for bar.defend_s
+  claims   command(U)
+  owns     class line
+  priority P1
+
+-- Once we have towers_after_extractors extractors, an idle constructor builds the cheapest land tower in front of the
+-- base, until there are towers_max towers.
+goal build_towers "with enough extractors, an idle constructor builds the cheapest tower in front of the base"
+  each     B in idle_builders : class_of(type_of(B)) = constructor
+  where    T = tower_for(B)
+  when     extractors >= bar.towers_after_extractors and towers < bar.towers_max
+  score    -dist(pos(B), tower_point)
+  do       build(unit: B, type: T, at: tower_point, search: bar.base_search_elmos)
+  claims   command(B)
+  owns     class worker
+  owns     infra_class defence
+  priority P3
+
+-- A commander below commander_low_share of its health, with an enemy in sight within danger_elmos, walks back to the
+-- start position. The mark keeps the order from being repeated for retreat_s seconds.
+rule commander_retreat "a hurt commander with enemies in sight near it walks back to the start position"
+  do       move_to(unit: C, to: my_start(self)) for C in own(commander) if in_danger(C);
+           mark retreating(C) for bar.retreat_s for C in own(commander) if in_danger(C)
+  owns     class key_piece
+  priority P1
+  with     in_danger(C: own_unit) = hp_share(C) < bar.commander_low_share and not retreating(C)
+                                    and count(enemies_near(pos(C), bar.danger_elmos, seen)) > 0
+
+-- Whatever another rule asks, the commander never builds farther than leash_elmos from the start position.
+constraint commander_leash "the commander never builds far from the start position"
+  refuse   build(unit: U, at: P) where class_of(type_of(U)) = commander and dist(P, my_start(self)) > bar.leash_elmos
+  priority P0
+
+-- An order was refused, mostly a build whose place is blocked: the place counts as taken for blocked_s seconds, so that
+-- no builder tries it again at once.
+reaction blocked_spot
+  on       refused(U) at P
+  do       mark spot_taken(P) for bar.blocked_s
+  within   1 thinks
+  priority P3

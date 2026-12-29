@@ -1,0 +1,66 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- How far we are ahead: one level overall, and one each on land, at sea and in the air. 0 a hole, 1 careful, 2
+-- pressing, 3 no holding back. The land level says what an attack on land needs, how much of the free army may go, and
+-- whether one that trades badly goes on.
+
+enum  lv_sign { lv_half, lv_most, lv_full, lv_won, lv_land_hole, lv_sea_hole, lv_air_hole, lv_step, lv_arm };
+
+rule lv_note "the signs of how far we are ahead are marked, each for a while, so that no level flickers"
+  do       mark lv_is(K) for bar.lv_hold_s for K in signs if lv_now(K)  -- it was true within the last lv_hold_s
+  tier     remembered
+  priority P3
+  -- ---- the signs ------------------------------------------------------------------------------------------------------
+  with     signs: set(lv_sign) = {lv_half, lv_most, lv_full, lv_won, lv_land_hole, lv_sea_hole, lv_air_hole, lv_step, lv_arm}
+           lv_now(K: lv_sign) tier remembered =
+             (lv_share > bar.lv_half                                                          if K = lv_half;
+              -- our fit land army against the enemy's known one (ebs_theirs); the least metal only to rise, lv_arm_keep to
+              -- hold
+              cq_army0 >= (bar.lv_arm_keep * ebs_theirs if lv_is(lv_arm); max(bar.lv_arm_metal, bar.lv_arm_ratio * ebs_theirs) otherwise) if K = lv_arm;
+              lv_share > (bar.lv_most_keep if lv_is(lv_most); bar.lv_most otherwise)          if K = lv_most;  -- once reached it holds down to lv_most_keep
+              lv_is(lv_most)                                          if K = lv_step;  -- it was true within the last two lv_hold_s
+              metal_stock(self) > bar.lv_full * metal_cap(self)                               if K = lv_full;
+              lv_killed(1) >= bar.lv_min_metal and wins(1)
+                and (not sea_start or wins(1 + 1) and nvm_ours >= nvm_theirs)              if K = lv_won;
+              bleeds(1)                                                                    if K = lv_land_hole;
+              sea_start and (bleeds(1 + 1) or nvm_theirs > nvm_ours)                       if K = lv_sea_hole;
+
+              aal_due                                                                        otherwise)  -- the enemy's aircraft outweigh the anti-air that moves
+           wins(D: 1) = lv_killed(D) >= bar.lv_good * lv_lost(D)
+           bleeds(D: 1) = lv_lost(D) >= bar.lv_min_metal and lv_killed(D) < bad * lv_lost(D)
+           -- The further ahead we are, the worse a trade we bear: we turn our economy into progress by force.
+           bad: 1 = (bar.lv_bad_3 if lv_base > 1 + 1; bar.lv_bad_2 if lv_base > 1; bar.lv_bad_1 otherwise)
+
+-- ---- the levels -----------------------------------------------------------------------------------------------------
+-- Before any hole: 1 up to half of the spots, 2 above; 2 also while our land army is clearly the stronger one (lv_arm), which
+-- never raises it further. One more above two thirds or when every front is won; one less while metal piles up, for then a lost
+-- army is not replaced (above two thirds there is metal to spare).
+query lv_base: 1 =
+    1  if not lv_is(lv_half) and not lv_is(lv_arm);
+    max(1, 1 + 1 + (1 if lv_is(lv_most) or lv_is(lv_won) and lv_is(lv_half); 0 otherwise)
+                 - (1 if lv_is(lv_full) and not lv_is(lv_most) and not lv_is(lv_step); 0 otherwise))  otherwise  -- one step at a time
+-- Overall: one less while a front is a hole. The land falls by one step only, whatever it loses.
+query lv_over: 1 =
+    max(1, lv_base - (1 if lv_is(lv_land_hole) or lv_is(lv_air_hole); 0 otherwise))
+query lv_land: 1 = lv_base - 1 if lv_is(lv_land_hole); lv_over otherwise
+query lv_sea: 1 = 0 if lv_is(lv_sea_hole); lv_over otherwise
+query lv_air: 1 = 0 if lv_is(lv_air_hole); lv_over otherwise
+
+-- Our finished extractors' share of the spots somebody can use. It needs no sight of the enemy.
+query lv_share: 1 = count(cq_ours_spots) / max(1, count({S in metal_spots() : cq_land(S) or sea_spot(S) or mg_isl_spot(S)}))
+-- What a domain lost and destroyed in the last lv_win_s, by the unit's own domain (1 land, 2 water).
+query lv_lost(D: 1): metal = lost_in(D, bar.lv_win_s)
+query lv_killed(D: 1): metal = killed_in(D, bar.lv_win_s)
+
+-- ---- what the attacks read ------------------------------------------------------------------------------------------
+-- What is enough for an attack on land: this many times the enemy's known metal, and at least this much; both fall with
+-- the level. At sea the careful row counts.
+query lv_ratio(S: point): 1 =
+    bar.cq_ratio if cq_sea(S) or lv_land <= 1;  bar.lv_ratio_3 if lv_bold;  bar.lv_ratio_2 otherwise
+query lv_enough(S: point): metal =
+    bar.cq_enough_metal if cq_sea(S) or lv_land <= 1;  bar.lv_enough_3_metal if lv_bold;  bar.lv_enough_2_metal otherwise
+-- The share of a careful attack's need that is enough at S now.
+query lv_need(S: point): 1 = lv_ratio(S) / bar.cq_ratio
+-- The share of the free army that may attack; the rest stands at the posts.
+query lv_army: 1 = 1 if lv_bold; 1 - bar.cq_post_share otherwise
+-- No holding back: the whole free army may go, and an attack goes on whatever it has lost, while it is stronger than what it sees.
+query lv_bold: bool = lv_land > 1 + 1

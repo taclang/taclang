@@ -1,0 +1,367 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- The root, one a player, once a second: the picture every campaign reads (stores, the sea economy, the island
+-- spots), the constraints that guard every order, the reactions, and its answer where unspent metal goes. It spawns
+-- the four campaigns and the commander's own task.
+
+enum  bud_why { bud_why_threat, bud_why_energy, bud_why_spots, bud_why_none };  -- why the budget goes where it does
+
+-- A constraint refuses any loop's order: its place only says whose rule it is.
+strategy root "the root: the player's picture (the stores, the sea economy, the island spots), the constraints that guard every order, the unspent metal's budget, the four campaigns and the commander's task"
+  rules    P3
+  cycle    bar.root_s
+  goals
+    economy: any
+    production: any
+    military: any
+  runs     lv_note, eh_note, syt_note, ffl_note, nt2_note, mg_isl_note, bud_answer, ck_keep, cw_keep, mh_keep, uwr_keep,
+             blind_keep, bw_keep, com_alive_keep, kout_keep
+  -- When a store counts as unspent. The answers: ffl_note (metal), converter_due (energy).
+  spend    metal when metal_stock(self) >= bar.ffl_metal
+  spend    energy when energy_full
+  -- The order decides: at equal priority the earlier one's rules take the unit (the next factory before the builders'
+  -- towers, the commander's own jobs before the army's claims on it).
+  spawn    campaign economy_manager for self
+  spawn    campaign builder_manager for self
+  spawn    campaign factory_manager for self
+  -- the commander's task serves all four campaigns, so it stands beside them (one task: its key is a constant)
+  spawn    tactic commander_job for cj_keys(self)
+  spawn    campaign military_manager for self
+  with     cj_keys(Pl: player): set(cj_key) = {cjk_main}
+
+-- An escaping commander takes no order but a move toward our start, to dry ground or its escape step. The D-gun and the
+-- micro's steps pass.
+constraint ck_keep "an escaping commander takes no order that keeps it in the fight until its escape's hold ends"
+  refuse   move_to(unit: U, to: P) where ck_on(U) and ck_away(U, P) and not land_ok(U, P)
+                                         and not esc_ok(U, P)
+  refuse   fight_to, attack, attack_at, patrol_to, assist, stop, build, repair, reclaim, resurrect(unit: U) where ck_on(U)
+  priority P0
+  -- P is neither near our start nor clearly nearer it than U stands.
+  with     ck_away(U: own_unit, P: point) = dist(P, my_start(self)) > bar.haven_elmos
+             and dist(P, my_start(self)) > dist(pos(U), my_start(self)) - bar.ck_nearer_elmos
+           land_ok(U: own_unit, P: point) = P = cw_land(U)
+           esc_ok(U: own_unit, P: point) tier remembered = P = ce_esc_to(U)
+
+-- While an enemy torpedo unit was seen lately, the commander takes no order into the water, nor to help across it; its
+-- flight and an escape step no torpedo reaches pass.
+constraint cw_keep "the commander takes no order into the water where a torpedo unit was seen lately"
+  refuse   move_to, fight_to(unit: U, to: P) where cw_bad(U, P)
+  refuse   build(unit: U, at: P) where cw_bad(U, P)
+  refuse   assist(unit: U, target: X) where cw_bad(U, pos(X))
+  refuse   assist(unit: U, target: X) where way_bad(U, pos(X))
+  refuse   repair(unit: U, target: X) where cw_bad(U, pos(X))
+  refuse   reclaim(unit: U, at: P) where cw_bad(U, P)
+  refuse   reclaim(unit: U, target: X) where cw_bad(U, feature_pos(X))
+  refuse   reclaim(unit: U, ours: X) where cw_bad(U, pos(X))
+  refuse   resurrect(unit: U, at: P) where cw_bad(U, P)
+  refuse   resurrect(unit: U, target: X) where cw_bad(U, feature_pos(X))
+  priority P0
+  -- The commander's way to P crosses water while enemy torpedoes were seen lately.
+  with     way_bad(U: own_unit, P: point) = class_of(type_of(U)) = commander and not cw_due(U) and P != none
+             and cw_torp_seen(my_start(self)) and way_wet(U, P)
+           way_wet(U: own_unit, P: point) =
+             wet_at(toward(pos(U), P, dist(pos(U), P) * bar.cg_q1)) or wet_at(toward(pos(U), P, dist(pos(U), P) * bar.cg_q2))
+             or wet_at(toward(pos(U), P, dist(pos(U), P) * bar.cg_q3))
+
+-- Factories pause while energy is empty (eh_low, read by fp_empty), unless a full metal bank lets them run on (eh_ep,
+-- read by ep_on). Both marks stand for eh_hold_s, keyed by our start.
+rule eh_note "empty energy and the bank's permission to build on are marked, so that neither flips every think"
+  do       mark eh_low(my_start(self)) for bar.eh_hold_s if energy_empty;
+           mark eh_ep(my_start(self)) for bar.eh_hold_s if ep_on0
+
+-- The gate to the advanced shipyard opens once the enemy has dominated the sea for syt_hold_s, and stays open for
+-- syt_latch_s; until then tier-1 ships and hovercraft answer it.
+-- syt_low: the sea measure was under the threshold lately (keyed by our start)
+-- syt_went: the gate is open (keyed by our start; renewed while the measure holds)
+rule syt_note "the advanced shipyard waits until the enemy has dominated the sea for a while"
+  when     sea_start
+  do       mark syt_low(my_start(self)) for bar.syt_hold_s if not syt_high;
+           mark syt_went(my_start(self)) for bar.syt_latch_s if syt_high and not syt_low(my_start(self))
+
+-- uwr_zc: the centre of the zone where units were hit by fire they cannot answer (noted by uwr_note). While it is
+-- fresh, no unit that cannot hit under water is ordered into the water there.
+constraint uwr_keep "land units stay out of water where they were hit and could not answer"
+  refuse   move_to, fight_to(unit: U, to: P) where bad(U, P)
+  priority P0
+  with     bad(U: own_unit, P: point) =
+             uwr_zc != none and uwr_victim(type_of(U)) and wet_at(P) and dist(P, uwr_zc) <= bar.uwr_zone_elmos
+
+-- The metal store is marked as floating while it is unspent, that is while it holds at least ffl_metal (keyed by our
+-- start); the mark's age tells how long (factory_line's ffl_draw).
+rule ffl_note "a full metal store is marked as floating"
+  when     unspent(metal)
+  do       mark ffl_fl(my_start(self)) for bar.sc_mark_s
+
+-- The last guard for every order that did not test the weight itself.
+constraint bw_keep "no unit or building of build weight 0 is ordered"
+  refuse   build(unit: U, type: T, at: P) where not bw_ok(T) and not gho_type(T)  -- a Ghost is ordered by gho_draw alone
+  priority P0
+
+-- An enemy navy is known and our income carries an Advanced Shipyard: it may be built, a lost one again.
+-- nt2_went: the economy supports the Advanced Shipyard (keyed by our start)
+rule nt2_note "the Advanced Shipyard is open while the economy supports it against a known navy"
+  when     nt2_high
+  do       mark nt2_went(my_start(self)) for bar.think_s + bar.think_s
+  with     nt2_high = sea_start and nsp_known and metal_income_mean(self, bar.nvs_mean_n) * bar.one_s >= bar.nt2_inc_metal
+
+-- No order sends a land unit, a few at a time, back to where an unseen shooter hurt us lately. Free of it: scouts, an
+-- assault on the shooter, an attack or a probe that has gone in, ways home, our base, and places our
+-- strength already holds.
+constraint blind_keep "no land unit is ordered into a place where unseen fire hurt us lately, until the shooter is seen"
+  refuse   move_to, fight_to(unit: U, to: P) where bad(U, P)
+  refuse   attack(unit: U, target: E) where bad(U, enemy_pos(E, remembered))
+  priority P0
+  -- A place of heavy blind fire, worse than where the unit stands, outside our base and with little of our strength there.
+  with     bad(U: own_unit, P: point) = P != none and blind_hits(P) >= bar.blind_health and blind_hits(P) > blind_hits(pos(U))
+             and type_of(U).speed > 0 and not type_of(U).air and not m_scout(U) and not in_assault(U) and not atk_in(U) and not gho_type(type_of(U))  -- an assault's member fights the shooter; a Ghost only watches the enemy
+             and not homeward(U, P)
+             and not at_base(P) and power_near(P, bar.blind_elmos) < bar.blind_power
+           -- The health our units lost near P lately to shooters we could not see (nothing once the shooter is seen).
+           blind_hits(P: point): health = blind_fire_near(P, bar.blind_elmos, bar.blind_s)
+           -- A way to safety, never refused: a rescued, retreating or micro-moved unit's, or any order nearer our start.
+           homeward(U: own_unit, P: point) = rescued(U)
+             or m_retreat(U) or micro_held(U)
+             or dist(P, my_start(self)) < dist(pos(U), my_start(self))
+           at_base(P: point) = dist(P, my_start(self)) <= m_base_range + bar.blind_base_pad_elmos
+             or (some X in m_defend_towers : X.done and dist(pos(X), P) < m_tower_reach(type_of(X)))
+
+-- A held unit takes no order from any form until its hold ends; the micro's own commands and the model's orders pass. One
+-- constraint, so a new form cannot forget it.
+constraint mh_keep "a unit the micro layer holds takes no order that changes its queue from any form until the hold ends"
+  refuse   move_to, fight_to, attack, attack_at, patrol_to, assist, stop, build, repair, reclaim, resurrect, step_to, step_group, manual_fire(unit: U)
+      where micro_held(U)
+  priority P0
+
+-- The root's answer to the economy's report: the pick and its reason, in force for bud_spend_s; with no need it answers
+-- "later" and sets no budget.
+-- bud_set: the root answered lately: the report waits (the budget outlasts it by bud_overlap_s, so no think is without one)
+-- bud_spend_army: the bank goes to fighters
+-- bud_spend_energy: the root's budget: the bank goes to energy (keyed by our start)
+-- bud_spend_builders: the bank goes to constructors
+rule bud_answer "the root answers the bank's report by its goal weights: the budget goes to the army, energy or constructors, with its reason"
+  when     bud_asked
+  do       answer_request(request: R, verdict: rq_granted, choice: bud_pick, why: why_of) for R in requests()
+             if request_option(R, bud_bank_where) and bud_pick != none;
+           answer_request(request: R, verdict: rq_later, for: bar.bud_spend_s, why: bud_why_none) for R in requests()
+             if request_option(R, bud_bank_where) and bud_pick = none;
+           mark bud_set(P) for bar.bud_spend_s for P in {my_start(self)};
+           mark bud_spend_army(P) for bar.bud_spend_s + bar.bud_overlap_s for P in {my_start(self)} if bud_pick = bud_to_army;
+           mark bud_spend_energy(P) for bar.bud_spend_s + bar.bud_overlap_s for P in {my_start(self)} if bud_pick = bud_to_energy;
+           mark bud_spend_builders(P) for bar.bud_spend_s + bar.bud_overlap_s for P in {my_start(self)} if bud_pick = bud_to_builders
+  with     bud_asked = some R in requests() : request_option(R, bud_bank_where)
+           why_of: bud_why = (bud_why_threat if bud_pick = bud_to_army;
+              bud_why_energy if bud_pick = bud_to_energy;
+              bud_why_spots  if bud_pick = bud_to_builders;
+              bud_why_none   otherwise)
+
+constraint com_alive_keep "late, the commander takes no order to a place deadlier than where it stands, where the enemies seen there could kill it"
+  refuse   move_to, fight_to, patrol_to(unit: U, to: P) where alive_bad(U, P)
+  refuse   build(unit: U, at: P) where alive_bad(U, P)
+  refuse   assist, repair(unit: U, target: X) where alive_bad(U, pos(X))
+  refuse   reclaim(unit: U, at: P) where alive_bad(U, P)
+  priority P0
+  -- The commander stays alive: late in the game no form sends it to a place deadlier than where it stands, where the armed
+  -- enemies seen lately could kill it within com_kill_late_s. Free: a place near our start, and its own escapes.
+  -- (commander_job weighs its own offers with com_why; this guards every other form.)
+  with     alive_bad(U: own_unit, P: point) = com_late and P != none and class_of(type_of(U)) = commander
+             and not ck_on(U) and not cw_due(U) and not ce_due(U)
+             and dist(P, my_start(self)) > bar.haven_elmos
+             and com_threat_dps(P) * bar.com_kill_late_s >= health_of(U)
+             and com_threat_dps(P) > com_threat_dps(pos(U))
+
+-- The keepout: no move, fight, patrol or attack order into the towers' reach without the force for it (kout_bad), nor
+-- one whose own travelling group is too small for the way (kout_route_bad).
+constraint kout_keep "no armed ground unit takes an order whose goal or way enters the reach of remembered towers, unless it outranges them or the force beside it outweighs them"
+  refuse   move_to, fight_to, patrol_to(unit: U, to: P) where kout_bad(U, P) or kout_route_bad(U, P)
+  refuse   attack(unit: U, target: E) where kout_bad(U, enemy_pos(E, remembered)) and not built_tower(E) and not cgd_attack(U, E)  -- not the tower itself, not a grouped guard's shooter
+  refuse   attack_at(unit: U, at: P) where kout_bad(U, P) and not at_tower(P)  -- not a built tower's place
+  priority P0
+  -- The centre guard may attack its shooter inside a tower's reach when at least two guards stand.
+  with     cgd_attack(U: own_unit, E: enemy) tier remembered = owned_by(U, own_cg) and E = cgd_target
+             and count({V in own(combat) : owned_by(V, own_cg)}) > 1
+           at_tower(P: point) tier remembered = some T in enemies_near(P, bar.spot_elmos) : built_tower(T)
+
+-- The island spots are marked for good, since the terrain does not change. Read the mark: the set itself costs every
+-- reader too much.
+rule mg_isl_note "the metal spots that only an island builder reaches are marked"
+  do       mark mg_isl_spot(S) for bar.forever_s for S in mg_island_spots
+
+-- A place where the game refused a build is left out for a while: as a spot for spot_hold_s, as any place for bf_hold_s.
+reaction note_refused_spot
+  on       refused(U) at P
+  do       mark spot_taken(P) for bar.spot_hold_s;
+           mark bf_refused(P) for bar.bf_hold_s
+  priority P3
+
+-- The engine ends a move whose path stops short of its goal, and the unit idles far from it. For a while no task takes that
+-- unit for a place, and the tasks that hold it let it go, so that another takes over.
+reaction rch_miss_note
+  on       unreached(U) at P
+  when     P != none
+  do       mark rch_miss(U) for bar.rch_miss_s
+  priority P1
+
+-- A unit lost on the water to fire that none of ours could see: a submarine is there. It counts as seen, and a sonar and
+-- anti-submarine ships go to the place.
+reaction asw_loss
+  on       lost(U) at P
+  when     ground_height(P) != none and ground_height(P) < 0
+           and blind_fire_near(P, bar.asw_blind_elmos, bar.asw_blind_s) >= bar.asw_blind_health
+  do       mark as_sub_seen(my_start(self)) for bar.as_seen_s;
+           mark asw_seen(my_start(self)) for bar.asw_keep_s;
+           micro_note(unit: our_com, as: asw_at_key, at: P) if our_com != none
+                                                                       and not sea_start;  -- on a sea start a loss marks a zone, not a place
+           micro_note(unit: lane_anchor, as: asw_at_key, at: P) if lane_anchor != none and not sea_start
+  priority P1
+
+-- A unit or building of ours lost near an armed aircraft seen just before counts as the air's: its metal adds to the air
+-- threat there, and to the fleet's when it was near the fleet.
+-- aa_hit: a unit of ours died here while armed aircraft were seen (keyed by the cluster's centre)
+-- aan_hit: the same within aan_near_elmos of our strongest fleet (keyed by our start)
+reaction aa_loss
+  on       lost(U) at P
+  when     flyer_now(P, bar.aa_kill_elmos)
+  do       mark aa_hit(aa_key(P)) for bar.aa_kill_s if aa_key(P) != none;
+           mark aan_hit(my_start(self)) for bar.aa_kill_s if aan_base != none and dist(P, aan_base) <= bar.aan_near_elmos
+  priority P1
+  with     flyer_now(P: point, R: elmos) tier remembered =
+             P != none and (some E in enemies_near(P, R) : aa_flyer(E) and last_seen_s(E) <= bar.aa_kill_seen_s)
+
+-- A unit whose orders are refused three times in quick succession is let go for rj_hold_s (rj_out): what claims it
+-- gives it back. The commander's refusals for a vanished object do not count, or it would stand idle for them.
+reaction rj_note
+  on       refused(U) at P
+  when     not rj_gone(U, P)
+  do       mark rj3(U) for bar.rj_hold_s if rj2(U);  -- three times: its claims give it back for rj_hold_s
+           mark rj2(U) for bar.rj_s if rj1(U);  -- twice in a row
+           mark rj1(U) for bar.rj_s  -- an order of the unit was refused lately
+  priority P3
+
+-- A land unit hit by a submarine, or in the water by a shooter nobody sees where a submarine may be (uwr_may_be_sub),
+-- makes that place a zone of fire it cannot answer: such units leave its water and stay out of it, and our
+-- anti-submarine ships are sent there.
+reaction uwr_note
+  on       hurt(U, D, E) at P
+  when     our_com != none and uwr_victim(type_of(U)) and cant(E, P)
+  do       mark uwr_hit(U) for bar.uwr_flee_s;  -- the unit was hit lately by fire it cannot answer
+           micro_note(unit: our_com, as: uwr_zc_key, at: src(E, P));
+           mark uwr_live(my_start(self)) for bar.uwr_zone_s;  -- the zone of unanswerable fire is fresh (keyed by our start)
+           micro_note(unit: our_com, as: asw_at_key, at: src(E, P)) if asw_ok(src(E, P));
+           mark asw_seen(my_start(self)) for bar.asw_keep_s;
+           mark as_sub_seen(my_start(self)) for bar.as_seen_s
+  priority P1
+  with     cant(E: enemy, P: point) = uwr_sub(E) or not uwr_known(E) and wet_at(P) and uwr_may_be_sub(P)
+           src(E: enemy, P: point): point tier remembered = (enemy_pos(E) if uwr_known(E) and enemy_pos(E) != none; P otherwise)
+           asw_ok(P: point) =
+             asw_at = none or dist(asw_at, P) <= bar.asw_move_elmos or noted_s(our_com, asw_at_key) >= bar.asw_move_s
+           uwr_sub(E: enemy) tier remembered = uwr_known(E) and enemy_type(E) != none and as_sub(enemy_type(E))
+
+-- A builder's refused order notes its place; refused there twice, the place is bad for rjb_s (rjb_keep).
+reaction rjb_note
+  on       refused(U) at P
+  when     P != none and U in own(constructor) + own(commander)  -- keep this test: a note on a dead builder is a fault
+  do       micro_note(unit: U, as: rjb_bad_key, at: P) if rjb_two(U, P);
+           micro_note(unit: U, as: rjb_last, at: P)
+  -- keep P1 or higher: a note is an action, and in this binding only P0 and P1 reactions act
+  priority P1
+  -- The unit's last refused order was at this same place, a short time ago.
+  with     rjb_two(U: own_unit, P: point) = noted(U, rjb_last) != none and noted_s(U, rjb_last) <= bar.rjb_s
+             and dist(noted(U, rjb_last), P) <= bar.rjb_elmos
+
+-- A unit lost to heavy fire from an enemy nobody saw makes its place a danger place, which chases avoid for ptc_dz_s.
+reaction ptc_loss
+  on       lost(U) at P
+  when     our_com != none and blind_loss(P)
+           and blind_fire_near(P, bar.ptc_blind_elmos, bar.ptc_blind_s) >= bar.ptc_blind_health
+  do       micro_note(unit: our_com, as: ptc_d1, at: P) if ptc_s1;
+           micro_note(unit: our_com, as: ptc_d2, at: P) if ptc_s2;
+           micro_note(unit: our_com, as: ptc_d3, at: P) if ptc_s3;
+           micro_note(unit: our_com, as: ptc_d4, at: P) if s4
+  priority P1
+  -- No armed enemy in sight near P explains the loss (an unknown contact may be armed: it explains it).
+  with     blind_loss(P: point) tier seen =
+             count({E in enemies_near(P, bar.ptc_dz_elmos) : enemy_type(E) = none or enemy_type(E).ground_range > 0}) = 0
+           s4 = not ptc_s1 and not ptc_s2 and not ptc_s3
+
+-- A ship of ours under heavy fire from an enemy nobody saw notes its place as the submarine's, as its loss does.
+reaction asw_hit
+  on       hurt(U, D, E) at P
+  when     mg_ship(type_of(U)) and not uwr_known(E) and wet_at(P) and not sea_start
+           and blind_fire_near(P, bar.asw_blind_elmos, bar.asw_blind_s) >= bar.asw_blind_health
+  do       mark as_sub_seen(my_start(self)) for bar.as_seen_s;
+           mark asw_seen(my_start(self)) for bar.asw_keep_s;
+           micro_note(unit: our_com, as: asw_at_key, at: P) if our_com != none;
+           micro_note(unit: lane_anchor, as: asw_at_key, at: P) if lane_anchor != none
+  priority P1
+
+-- Marks our income as fresh for fresh_income_s when an energy maker or extractor finishes (keyed by our start): the
+-- engine's income shows it a second or two late, so inc_m and inc_e count at least the nominal income meanwhile.
+reaction note_fresh_income
+  on       finished(U) at P
+  when     class_of(type_of(U)) = energy_maker or class_of(type_of(U)) = extractor
+  do       mark fresh_energy(my_start(self)) for bar.fresh_income_s if class_of(type_of(U)) = energy_maker;
+           mark fresh_metal(my_start(self)) for bar.fresh_income_s if class_of(type_of(U)) = extractor
+  priority P3
+
+query ck_on(U: own_unit): bool = (ck_esc(U) or cfh_held(U))
+
+query syt_ours: metal = nvm_ours + our_wdef
+  with     our_wdef: metal = sum over U in {U in own(defence) : U.done and syd_wdef(U)} of type_of(U).cost
+
+query syt_high: bool =
+    syt_theirs >= bar.syt_min_metal and syt_theirs >= bar.syt_ratio * syt_ours
+
+-- A refusal reported at the commander's own place: the order's object was gone (a wreck already taken).
+query rj_gone(U: own_unit, P: point): bool = U != none and com_is(U) and P != none and dist(pos(U), P) <= 1 elmos
+
+-- Keep this test: the attacker a hurt event names need not be in our memory, and then it counts as unseen.
+query uwr_known(E: enemy): bool tier remembered = E != none and E in enemies()
+
+-- A hit from nowhere in the water is a submarine's only where one may be: an enemy one was lately near the place, or no
+-- enemy we know has the place in its reach and water deep enough for a submarine lies near.
+query uwr_may_be_sub(P: point): bool tier remembered =
+    uwr_sub_near(P)
+    or uwr_deep_near(P) and not uwr_gun_near(P)
+query uwr_sub_near(P: point): bool tier remembered =
+    some S in enemies() : enemy_type(S) != none and as_sub(enemy_type(S)) and last_seen_s(S) <= bar.uwr_sub_s
+                          and enemy_pos(S) != none and dist(enemy_pos(S), P) <= bar.uwr_sub_elmos
+-- An enemy of known type, not a submarine, seen at any time, reaches the place: it explains the hit.
+query uwr_gun_near(P: point): bool tier remembered =
+    some E in enemies() : enemy_type(E) != none and not as_sub(enemy_type(E)) and reach_of(enemy_type(E)) > 0
+                          and enemy_pos(E) != none and dist(enemy_pos(E), P) <= reach_of(enemy_type(E)) + bar.uwr_gun_elmos
+-- Water at least uwr_depth_elmos deep within uwr_deep_elmos: looked at in eight directions, there and half way.
+query uwr_deep_near(P: point): bool tier remembered =
+    uwr_deep_ring(P, bar.uwr_deep_elmos) or uwr_deep_ring(P, bar.uwr_deep_elmos * bar.half)
+define uwr_deep_ring(P: point, R: elmos): bool =
+    uwr_deep_at(P, R, 0) or uwr_deep_at(P, R, bar.uwr_ring_deg) or uwr_deep_at(P, R, 0 - bar.uwr_ring_deg)
+    or uwr_deep_at(P, R, bar.uwr_ring_deg + bar.uwr_ring_deg) or uwr_deep_at(P, R, 0 - bar.uwr_ring_deg - bar.uwr_ring_deg)
+    or uwr_deep_at(P, R, bar.uwr_ring_deg + bar.uwr_ring_deg + bar.uwr_ring_deg)
+    or uwr_deep_at(P, R, 0 - bar.uwr_ring_deg - bar.uwr_ring_deg - bar.uwr_ring_deg)
+    or uwr_deep_at(P, R, bar.uwr_ring_deg + bar.uwr_ring_deg + bar.uwr_ring_deg + bar.uwr_ring_deg)
+define uwr_deep_at(P: point, R: elmos, A: 1): bool =
+    ground_height(arc_point(P, my_start(self), R, A)) != none
+    and ground_height(arc_point(P, my_start(self), R, A)) <= 0 - bar.uwr_depth_elmos
+
+-- Up to four danger places are noted on our_com; a new one overwrites the oldest (a never-noted slot first).
+query ptc_s1: bool =
+    noted_s(our_com, ptc_d1) >= noted_s(our_com, ptc_d2)
+    and noted_s(our_com, ptc_d1) >= noted_s(our_com, ptc_d3)
+    and noted_s(our_com, ptc_d1) >= noted_s(our_com, ptc_d4)
+query ptc_s2: bool =
+    not ptc_s1
+    and noted_s(our_com, ptc_d2) >= noted_s(our_com, ptc_d3)
+    and noted_s(our_com, ptc_d2) >= noted_s(our_com, ptc_d4)
+query ptc_s3: bool =
+    not ptc_s1 and not ptc_s2
+    and noted_s(our_com, ptc_d3) >= noted_s(our_com, ptc_d4)
+
+query bud_pick: bud_goal =
+    bud_to_army     if need_army > 0 and need_army >= need_energy and need_army >= need_spots;
+    bud_to_energy   if need_energy > 0 and need_energy >= need_spots;
+    bud_to_builders if need_spots > 0
+  with     need_army: 1 = (bar.bud_w_army if bud_raid; 0 otherwise)
+           need_energy: 1 = (bar.bud_w_economy if energy_stock(self) < energy_cap(self) * bar.bud_e_short_share; 0 otherwise)
+           need_spots: 1 = (bar.bud_w_map if count(open_spots) >= bar.bud_map_spots; 0 otherwise)
+-- armed enemies stand at our base, enough of them to matter
+query bud_raid: bool tier remembered =
+    (sum over E in {E in enemies_near(my_start(self), bar.bud_base_elmos) : last_seen_s(E) <= bar.com_seen_s and armed_mover(E)}
+       of enemy_type(E).dps) * bar.com_kill_late_s >= bar.bud_threat_health

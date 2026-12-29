@@ -1,0 +1,44 @@
+# The tests' own counter table: made-up types and strengths, not BAR's (the real table is data/counters.toml).
+
+[table]
+bar = "tests"
+engine = "tests"
+max = 3
+
+[roles]
+fast = "a fast raider"
+slow = "a slow gun"
+flyer = "an aircraft"
+aa = "anti-air"
+tower = "a tower"
+boss = "a commander"
+
+[units]
+dart = "fast"
+lob = "slow"
+flak = "aa"
+boat = "fast"
+e_slow = "slow"
+e_bird = "flyer"
+e_tower = "tower"
+e_boss = "boss"
+
+[fallback]
+air = "flyer"
+defence = "tower"
+combat = "fast"
+
+[vs.fast]
+slow = 3
+fast = 1
+boss = 3
+
+[vs.slow]
+tower = 3
+fast = 1
+
+[vs.aa]
+flyer = 3
+
+[vs.boat]
+slow = 3

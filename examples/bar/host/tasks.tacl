@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The BAR binding's tasks, part of the built-in binding beside handover.tacl, loaded for a version whose parameters set
+-- `host.tasks` to 1 (with `host.handover` and `host.owners` 1).
+--
+-- A task is an instance of a loop per element that holds its units as a group: a tactic spawned `for started` (its
+-- instances begin with `start T(K)`), or one spawned `for q(self)` with the clause `grouped`. Its members are the units
+-- it holds for its life (a grant `to:`, the allocation of its `wants`, a build `to:`, its own claim `life: 1`). A member
+-- leaves when it dies, when the task ends, when the task releases it, by `leaves when`, when another owner takes it under
+-- the task's policy, or when a micro hold takes it.
+binding bar {
+  kind        task: asset;
+  enum        task_tag { task_member };       -- the tag of a member whose claim named none
+  enum        task_via { joined_grant, joined_claim, joined_alloc, joined_build, joined_handed };
+  event       emptied(),                    -- the task's last member left (to the task alone)
+              member_lost(own_unit);        -- a member died (to the task alone)
+  command     task_release(unit: own_unit);  -- the evaluating task lets the member go (it is free)
+  query       my_task(): task "the evaluating form's task (none: it runs in no task)",
+              task_of_unit(own_unit): task "the task the unit is a member of (none: none)",
+              task_units(task): set(own_unit) "a task's members, finished or not, ascending",
+              task_value(task): metal "the metal cost of a task's finished members",
+              task_power(task): 1 "the strength of a task's finished members, as power reads a set",
+              task_centre(task): point "the median place of a task's finished members (x and z apart; none: no member)",
+              task_gathered(task, elmos, 1): bool "at least the share of the value stands within the distance of the centre",
+              task_spread(task): elmos "the largest distance of a finished member from the centre (0: none)",
+              task_lost(task): metal "the metal cost of the members that died while members",
+              task_lost_left(task, s): metal "the metal cost of the units a micro hold took out of the task that died within the seconds of leaving it, in no task since (not in task_lost)",
+              task_peak(task): metal "the largest task_value it had",
+              task_age_s(task): s "the seconds since the task started",
+              task_lent(task): 1 "the units taken from the task under its `lends` and not free again",
+              ordered_to(task, unit_type): 1 "the build orders `to:` the task not yet linked to a unit (type none: every type)",
+              task_gathered_s(task): s "the seconds since the task's gathering ended (`together ... at` or `until`; none: not yet)",
+              task_joined_s(own_unit): s "the seconds since the unit joined the task it is a member of (none: it is in no task)",
+              task_joined_by(own_unit): task_via "how the unit joined its task (none: it is in no task)",
+              rescued(own_unit): bool "a rescuing form's claim holds the unit (no other form claims or orders it)",
+              joined_at(own_unit): point "the place of the unit's task's key when it joined (an enemy's seen place, a unit's place, the point; none: in no task, or a key of no place)";
+  -- The core words of tasks this host runs (check 51; bar.tacl's subset lists the rest): soft, takes_free, trims,
+  -- restart, min_until (`min until C`), yields_when (`yields ... T(X) ... when C`), key_of, squad (`squad MISSION,
+  -- ...`: a started tactic whose instances are the squads of those missions), soft_except, soft_until (`soft except L,
+  -- ... until C`), yields_never_to (`yields never to L, ...`) and ends (`ends stop [if C]`: a task's end stops the
+  -- leftover orders of the members it lets go).
+  subset      clauses grouped, rescues, lends, pace, leaves, hands, soft, takes_free, trims, min_until, yields_when,
+              squad, soft_except, soft_until, yields_never_to, ends;
+  subset      actions start, restart;
+  subset      reads live, live_keys, ended_as, ended_s, started_s, last_started_s, task_of, instance_of, key_of,
+              task_left_s;
+}

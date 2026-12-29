@@ -1,0 +1,139 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > aircraft: under heavy fire the whole flight turns away at once, all of it in the same think; below that it
+-- ignores the fire. The threshold is aws_most in maa_in_s, the same for seeing and for feeling.
+
+-- brk_on: the flight is on its way out (keyed by our start); brk_hot: the place brk_at is shut; brk_tg: the target it
+-- left
+-- brk_by: it flies round the place by the point brk_v; brk_came: it reached that point, the normal choice has it again
+-- A target whose way touches the shut place gets the mark of the enemy's mobile anti-air (maa_shut): every choice of
+-- the strike reads it already, and the strike's choice is near the step limit.
+-- One rule at a time orders the flight: the turn (brk_go), a raid on our buildings, the way round (brk_round), the
+-- strike's attack, the way home; brk_busy tells the strike that one of the first is on.
+-- The strike's target as it was marked the think before (aws_kept). The strike's choice itself (aws_tgt) is near the
+-- step limit, so no form here asks it.
+query brk_aim: enemy tier remembered =
+    argmin over E in {E in enemies() : aws_kept(E)} of since(aws_kept(E))
+-- The flight G loses more than Most of its health in In seconds, at the rate of the last brk_feel_s: the damage on the
+-- living, or the aircraft that died in that time (their damage cannot be read any more; their metal's share). The
+-- larger of the two counts, not their sum: a dead aircraft's whole health is more than what it lost in that time.
+query brk_feel(G: set(own_unit), Most: 1, In: s): bool =
+    count(G) > 0 and max(hurt, dead) * In > Most * bar.brk_feel_s
+  with     hurt: 1 = (sum over U in G of hit_damage_in(U, bar.brk_feel_s / bar.one_s)) / (sum over U in G of health_of(U))
+           -- aircraft of ours lost near the flight: what both readings of the losses hold
+           lost: metal = min(lost_in(bar.abl_dom_air, bar.brk_feel_s), lost_near(median_of(G), bar.brk_r_elmos, bar.brk_feel_s))
+           dead: 1 = lost / (lost + (sum over U in G of type_of(U).cost))
+-- Seen: the enemy's mobile anti-air only. No loss is forecast for the target under way: once a flight has lost a few
+-- aircraft, two Shredders would turn it back. Newly seen standing anti-air is left to the feeling and to the strike's
+-- own hold (aws_held).
+query brk_see: bool tier remembered =
+    brk_aim != none and maa_on_way(brk_aim, aws_from, aws_ready_m)
+    -- only near it: farther off the target is shut (maa_shut) and given up without a turn
+    and dist(maa_p, aws_from) <= maa_r + bar.brk_ahead_elmos
+-- The defence of our base does not turn: it may cost the whole flight.
+query brk_now: bool tier remembered =
+    count(aws_fly) > 0 and not brk_on(my_start(self))
+    and not (brk_aim != none and dist(enemy_pos(brk_aim), my_start(self)) <= m_base_range)
+    and (brk_feel(aws_fly, bar.aws_most, bar.maa_in_s) or brk_see)
+-- The danger place: the enemy's mobile anti-air where it is near or where the way out from the other danger leads into
+-- it, else the middle of the anti-air that hit us, else a Shredder's range ahead.
+query brk_new: point tier remembered =
+    maa_p if maa_heavy(aws_ready_m)
+             and (dist(maa_p, aws_from) <= maa_r + bar.brk_free_elmos
+                  or dist(brk_hit, aws_from) > 0
+                     and leg_into(maa_p, maa_r, aws_from, toward(brk_hit, aws_from, bar.brk_r_elmos + bar.brk_free_elmos)));
+    brk_hit otherwise
+query brk_hit: point tier remembered =
+    enemy_mid(hitters, remembered) if count(hitters) > 0;
+    maa_p if maa_p != none and dist(maa_p, aws_from) <= maa_r + bar.brk_r_elmos;
+    toward(aws_from, enemy_pos(brk_aim), bar.brk_ahead_elmos) if brk_aim != none;
+    aws_from otherwise
+  with     hitters: set(enemy) tier remembered = {E in ad_set : enemy_hit_s(E) <= bar.brk_feel_s and dist(enemy_pos(E), aws_from) <= bar.brk_r_elmos}
+-- brk_hot: shut for brk_keep_s; brk_far: shut because the way home of the aircraft leads into it, at most brk_long_s
+-- after the turn (brk_long)
+query brk_p: point =
+    noted(our_com, brk_at) if our_com != none and (brk_hot(my_start(self)) or brk_far(my_start(self)));
+    none otherwise
+
+-- The way home: the strike aircraft away from the waiting place, and their middle.
+query brk_ret: set(own_unit) = {U in aws_units : not unit_within(U, air_home_pt, bar.aws_form_elmos)}
+query brk_ret_p: point = median_of(brk_ret)
+-- The leg from A to B leads into R round D: it comes within, and nearer than A is (who already flies away from D needs no
+-- other way). Every leg is asked: the turn, the way round, the way home.
+query leg_into(D: point, R: elmos, A: point, B: point): bool =
+    D != none and m_seg_dist(D, A, B) <= R and m_seg_dist(D, A, B) < dist(D, A)
+-- The next point from A to B round D: beside D, on B's side. Chosen anew each think, it leads round in a bow.
+query leg_by(D: point, A: point, B: point): point =
+    aside(D, A, bar.brk_side_elmos, 1) if dist(aside(D, A, bar.brk_side_elmos, 1), B) <= dist(aside(D, A, bar.brk_side_elmos, -1), B);
+    aside(D, A, bar.brk_side_elmos, -1) otherwise
+query brk_into(D: point, R: elmos): bool = brk_ret_p != none and leg_into(D, R, brk_ret_p, air_home_pt)
+-- The place turned away from, for brk_long_s after the turn.
+query brk_old: point = noted(our_com, brk_at) if our_com != none and brk_long(my_start(self)); none otherwise
+-- The way round is under way, and its point still leads through neither the mobile anti-air nor the place turned away
+-- from. A raid on our buildings goes before it.
+query brk_rnd: bool tier remembered =
+    brk_by(my_start(self)) and not brk_on(my_start(self)) and brk_p != none and not brk_came(my_start(self)) and count(aws_fly) >= bar.aws_keep_n
+    and rda_tgt = none and brk_leg_ok(noted(our_com, brk_v)) and not leg_into(brk_p, bar.brk_ahead_elmos, aws_from, noted(our_com, brk_v))
+query brk_leg_ok(P: point): bool = not (maa_heavy(aws_ready_m) and leg_into(maa_p, bar.brk_r_elmos, aws_from, P))
+query brk_busy: bool tier remembered = brk_on(my_start(self)) and brk_p != none or brk_rnd
+
+rule brk_state "the targets whose way touches the shut place are shut, but not what stands at our base; whoever flies home flies round the place and round the enemy's mobile anti-air"
+  when     count(aws_units) > 0
+  do       mark maa_shut(E) for bar.think_s + bar.think_s
+             for E in aws_aims
+             if brk_p != none and dist(enemy_pos(E), my_start(self)) > m_base_range
+                and m_seg_dist(brk_p, aws_from, enemy_pos(E)) <= bar.brk_r_elmos;
+           mark brk_far(my_start(self)) for bar.think_s + bar.think_s
+             if brk_old != none and brk_into(brk_old, bar.brk_r_elmos);
+           micro_note(unit: U, as: brk_h, at: leg_by(block(U), pos(U), aws_home(U))) for U in det;
+           mark brk_det(U) for bar.think_s + bar.think_s for U in det
+  tier     remembered
+  priority P3
+           -- each aircraft by its own way: two groups come home from two sides
+  with     body: point = (maa_p if maa_heavy(sum over U in brk_ret of type_of(U).cost); none otherwise)
+           block(U: own_unit): point tier remembered =
+             (body if leg_into(body, maa_r, pos(U), aws_home(U)); brk_p if leg_into(brk_p, bar.brk_r_elmos, pos(U), aws_home(U)); none otherwise)
+           det: set(own_unit) tier remembered = {U in brk_ret : block(U) != none}
+
+rule brk_go "a flight under more fire than it can stand turns away at once, all of it, and the place is shut for a while"
+  -- (without a commander nothing can be noted: one order out, no place)
+  when     brk_now or brk_on(my_start(self)) and brk_p != none
+  claims   unit(leave, as: own_air, hold: bar.air_hold_s)
+  do       micro_note(unit: our_com, as: brk_at, at: brk_new) if brk_now and our_com != none;
+           mark brk_on(my_start(self)) for bar.brk_out_s if brk_now;
+           mark brk_hot(my_start(self)) for bar.brk_keep_s if brk_now;
+           mark brk_long(my_start(self)) for bar.brk_long_s if brk_now;
+           mark brk_tg(E) for bar.brk_keep_s for E in {brk_aim} if brk_now and brk_aim != none;
+           mark aws_in(U) for bar.think_s + bar.think_s for U in aws_fly;
+           move_to(unit: U, to: out(U)) for U in leave if due_by(U, out(U), bar.air_arrive_elmos, bar.air_reorder_elmos)
+  tier     remembered
+  priority P0
+  with     place: point tier remembered = (brk_new if brk_now; brk_p otherwise)
+           out(U: own_unit): point tier remembered = toward(place, pos(U), max(bar.brk_r_elmos, dist(place, pos(U))) + bar.brk_free_elmos)
+           -- a bomber about to drop finishes first
+           drops(U: own_unit): bool tier remembered =
+             af_bomb_t(type_of(U)) and (brk_now or since(brk_on(my_start(self))) < bar.brk_drop_s)
+             and (some E in aws_tgts : (brk_tg(E) or E = brk_aim) and dist(pos(U), enemy_pos(E)) <= type_of(U).speed * bar.brk_drop_s)
+           leave: set(own_unit) tier remembered = {U in aws_fly : not drops(U)}
+
+-- At the side point the way to the target no longer touches the place, so the normal choice takes it by itself.
+rule brk_round "the flight that turned away flies round the place and takes the same target from the side, if that pays"
+  when     brk_rnd
+           or not brk_by(my_start(self)) and not brk_on(my_start(self)) and brk_p != none and count(aws_fly) >= bar.aws_keep_n and not brk_came(my_start(self))
+              and rda_tgt = none and left != none and side != none
+  claims   unit(aws_fly, as: own_air, hold: bar.air_hold_s)
+  do       micro_note(unit: our_com, as: brk_v, at: side) if not brk_by(my_start(self));
+           mark brk_by(my_start(self)) for bar.brk_by_s if not brk_by(my_start(self));
+           mark brk_came(my_start(self)) for bar.brk_by_s if brk_by(my_start(self)) and there;
+           mark aws_in(U) for bar.think_s + bar.think_s for U in aws_fly;
+           move_to(unit: U, to: via) for U in aws_fly if not there and due_by(U, via, bar.air_arrive_elmos, bar.air_reorder_elmos)
+  tier     remembered
+  priority P0
+  with     left: enemy tier remembered = argmax over E in {E in aws_tgts : brk_tg(E) and m_seg_dist(brk_p, aws_from, enemy_pos(E)) <= bar.brk_r_elmos and not aws_void(E)} of aws_gain(E)
+           at_side(K: 1): point = aside(brk_p, aws_from, bar.brk_side_elmos, K)
+           ok(K: 1): bool tier remembered =
+             m_seg_dist(brk_p, at_side(K), enemy_pos(left)) > bar.brk_r_elmos and aws_pays(left, at_side(K), aws_ready_m)
+             and not maa_on_way(left, at_side(K), aws_ready_m)
+             and brk_leg_ok(at_side(K))
+           side: point tier remembered = (at_side(1) if left != none and ok(1); at_side(-1) if left != none and ok(-1); none otherwise)
+           via: point tier remembered = (noted(our_com, brk_v) if brk_by(my_start(self)); side otherwise)
+           there: bool = unit_within(argmin over U in aws_fly of dist(pos(U), via), via, bar.aws_over_elmos)

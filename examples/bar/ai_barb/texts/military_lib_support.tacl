@@ -1,0 +1,407 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- Shared names of the military tasks: the special units. Fire-support guns, long-range units, anti-air, the ships and
+-- the bombarding group, the wounded and their repairers.
+
+enum        lwn_notes { lwn_tp_key, lwn_st_key };
+-- a hold's cause and how it ends, as the record names them (the host drops the prefix `mc_`)
+enum mc_why { mc_low, mc_mend, mc_found, mc_healed, mc_quiet, mc_timeout, mc_rep_unsafe, mc_rep_lost };
+-- a unit's own clocks
+enum mc_clock { mc_mend_try, mc_search, mc_noisy, mc_dodge, mc_quiet };
+enum        hk_notes { hk_from_key, hk_at_key };  -- where a chase began; the enemy a unit would kill first (noted on the unit, hk_mark)
+
+-- ---- fire-support guns and long-range units -------------------------------------------------------------------------
+
+-- The nearest enemy in view and in range that it can damage; a gun with a tower that stands in the way (gtw_on) takes
+-- that tower, and none while it is out of view, so that fs_known shells its place.
+query fs_seen(U: own_unit): enemy tier seen =
+    argmax over E in {E in near : gtw(E)} of enemy_cost(E) if gtw_on(U);
+    ((argmin over E in {E in near : lfd_bld(E)} of dist(enemy_pos(E), pos(U)))
+      else (argmin over E in near of dist(enemy_pos(E), pos(U)))) otherwise
+  with     near: set(enemy) tier seen =
+             {E in enemies_near(pos(U), type_of(U).ground_range) :
+                in_view(E) and enemy_type(E) != none and not enemy_type(E).air}
+             - hit_cant(U)
+
+-- A target's worth: its metal, an armed one's several times over.
+query fs_value(E: enemy): metal tier remembered =
+    enemy_cost(E) * bar.fs_armed_w if enemy_type(E).dps > 0;
+    enemy_cost(E)                  otherwise
+
+-- Shelled for a while without anything confirming it still stands: no target until seen again.
+query fs_gf_gone(E: enemy): bool tier remembered =
+    fs_gf_dead(E) and last_seen_s(E) >= bar.fs_gf_blind_s
+
+-- The remembered buildings in range, out of view, that it may shell; fs_known is the most valuable, one reported just now
+-- before the others.
+query fs_known_set(U: own_unit): set(enemy) tier remembered =
+    {E in enemies_near(pos(U), type_of(U).ground_range - bar.fs_gf_in_elmos) :
+       not in_view(E) and enemy_type(E) != none
+       and enemy_type(E).speed <= 0 and not enemy_type(E).air
+       and last_seen_s(E) <= bar.fs_known_s and not fs_gf_gone(E)
+       and fgc_ok(U, enemy_pos(E))
+       and not dmf_dead(E)}
+    - hit_cant(U)
+query fs_known(U: own_unit): enemy tier remembered =
+    gtw_now else blocker else known_on else argmax over E in fs_known_set(U) of fs_value(E)
+  with     gtw_now: enemy tier remembered = (gtw_in(U) if gtw_on(U); none otherwise)  -- the tower in the way, also unseen
+           blocker: enemy tier remembered = argmax over E in {E in fs_known_set(U) : lfd_bld(E)} of fs_value(E)
+           known_on: enemy tier remembered =
+             argmax over E in {E in fs_known_set(U) : last_seen_s(E) <= bar.fs_blip_s} of fs_value(E)
+
+-- The radar contact to fire at when nothing better is in range: the nearest standing one without a type; a gun whose shots
+-- are free takes any contact (rc_pick).
+query fs_blip(U: own_unit): enemy tier remembered =
+    rc_pick if fs_rc_free(U);
+    argmin over E in {E in enemies_near(pos(U), type_of(U).ground_range - bar.fs_gf_in_elmos) :
+                        enemy_type(E) = none and last_seen_s(E) <= bar.fs_blip_s
+                        and enemy_speed(E) * bar.blip_still_s <= bar.blip_still_elmos}
+      of dist(enemy_pos(E), pos(U)) otherwise
+  with     rc_pick: enemy tier remembered =
+             argmax over E in ({E in enemies_near(pos(U), type_of(U).ground_range - bar.fs_gf_in_elmos) :
+                                  last_seen_s(E) <= bar.fs_blip_s and fs_rc_ok(E)}
+                               - hit_cant(U))
+               of fs_rc_n(E) + rc_cur(E) * bar.fs_rc_tie
+           rc_cur(E: enemy): 1 tier remembered = (1 if current_command(U) = task_attack and command_at(U) != none
+                   and dist(command_at(U), enemy_pos(E)) <= bar.fs_retarget_elmos;
+              0 otherwise)
+
+-- A gun whose shots cost no energy also fires at bare radar contacts, standing or moving, the densest clump first, and
+-- keeps the one it fires at on a tie; where the type is known, not at aircraft.
+query fs_rc_free(U: own_unit): bool = type_of(U).energy_per_shot <= 0
+query fs_rc_ok(E: enemy): bool tier remembered =
+    (enemy_type(E) = none or not enemy_type(E).air) and enemy_speed(E) * bar.one_s <= bar.fs_rc_air_elmos
+query fs_rc_n(E: enemy): 1 tier remembered =
+    count({F in enemies_near(enemy_pos(E), bar.fs_rc_blast_elmos) : last_seen_s(F) <= bar.fs_blip_s})
+
+-- The unit the gun stands behind: our foremost strong unit that is not a gun (gpo_ahead).
+query gun_front(U: own_unit): own_unit = gpo_ahead(U) if cq_gm_spot != none
+
+-- A called gun's post: in range of its attack's spot, but always fs_front_share of its range behind the front it stands
+-- behind; no call without one. Never behind the gun itself.
+query fs_call_pt(U: own_unit): point tier remembered =
+    fnt_own(U, toward(cq_gm_spot, pos(gun_front(U)),
+                      max(type_of(U).ground_range * bar.fs_call_share,
+                          dist(pos(gun_front(U)), cq_gm_spot) + type_of(U).ground_range * bar.fs_front_share)))
+      if gun_front(U) != none;
+    pos(U) otherwise
+
+-- The unit may fire at P: it has not spent its fgc_shots there yet, or something is seen there.
+query fgc_ok(U: own_unit, P: point): bool tier remembered =
+    P = none or not fgc_fired(U, P) or since(fgc_fired(U, P)) < win or fgc_clear
+  -- The time a unit needs for about fgc_shots shots.
+  with     win: s = bar.fgc_aim_s + (bar.fgc_shots - 1) * type_of(U).reload_time
+           -- Something is seen or on radar at P now.
+           fgc_clear tier remembered = some E in enemies_near(P, bar.fgc_place_elmos) : last_seen_s(E) <= bar.fgc_seen_s
+
+-- The seconds a half turn takes, as a plain number.
+query lrs_turn_s(T: unit_type): 1 =
+    T.half_turn / bar.one_s if T.half_turn != none;
+    bar.half_turn_s_default otherwise
+
+-- ---- anti-air -------------------------------------------------------------------------------------------------------
+
+-- P is water near a noted submarine and the unit has no water weapon: it waits on the shore, not over the submarine.
+query a2_wetpt(U: own_unit, P: point): bool =
+    asw_at != none and P != none and type_of(U).water_dps <= 0 and not type_of(U).air
+    and class_of(type_of(U)) != commander and not mg_ship(type_of(U))  -- a ship has no shore
+    and ground_height(P) != none and ground_height(P) < 0 and dist(P, asw_at) <= bar.asw_tgt_elmos
+
+query aa_flyer_near(P: point, R: elmos): enemy tier remembered =
+    argmin over E in {E in enemies_near(P, R) : aa_flyer(E) and aa_fresh(E) > 0} of dist(enemy_pos(E), P) if P != none
+
+-- The mobile anti-air that neither a rescue nor an order from outside (model_posture) holds.
+query aal_units: set(own_unit) = {U in aal_mobile : not rescued(U) and model_posture(U) < 1}
+query aal_scr_n(Q: squad): 1 = count({V in lb_units(Q) : not type_of(V).air and not aal_mob(type_of(V)) and type_of(V).dps > 0})  -- a squad of our aircraft is no screen
+query aal_scr(U: own_unit): squad =
+    argmin over Q in screens of dist(pos(U), squad_centre(Q))
+  with     screens: set(squad) = {Q in squads_with(mt_defend) : aal_scr_n(Q) >= bar.aal_min_n}
+query aal_scr_c(U: own_unit): point = squad_centre(aal_scr(U)) if aal_scr(U) != none
+
+query aal_air(U: own_unit): enemy tier remembered = aa_flyer_near(aal_scr_c(U), bar.aal_air_elmos)
+
+-- Armed ground units near the anti-air screen it without a squad too: enough of them (aal_min_n), and it stays.
+query aal_cover_set(U: own_unit): set(own_unit) =
+    {V in own(combat) : V.done and type_of(V).speed > 0 and not type_of(V).air and type_of(V).dps > 0
+                              and not aal_mob(type_of(V)) and unit_within(V, pos(U), bar.aal_cover_elmos)}
+query aal_cover_n(U: own_unit): 1 = count(aal_cover_set(U))
+
+query aal_held_air(U: own_unit): enemy tier remembered =
+    aa_flyer_near(pos(U), bar.aal_air_elmos) if aal_scr(U) = none and aal_cover_n(U) >= bar.aal_min_n
+
+query aal_falls(U: own_unit): bool = falls_q(aal_scr(U)) or alone_air
+  -- The screen falls: few armed units left, or more metal lost near it lately than it has left.
+  with     falls_q(Q: squad) =
+             Q != none and (aal_scr_n(Q) < bar.aal_min_n or lost_near(squad_centre(Q), bar.aal_screen_elmos, bar.aal_loss_s) > aal_force(Q))
+           -- Without a screen, and with aircraft near: it withdraws at once. Do not hold the cover for a time: a lone unit would stay.
+           alone_air tier remembered =
+             aal_scr(U) = none and aa_flyer_near(pos(U), bar.aal_air_elmos) != none and aal_cover_n(U) < bar.aal_min_n
+           aal_force(Q: squad): metal =
+             sum over V in {V in lb_units(Q) : not aal_mob(type_of(V)) and type_of(V).dps > 0} of type_of(V).cost
+
+-- What the anti-air at a cluster still lacks, and the struck cluster that lacks most: the one to escort.
+query aal_short(K: cluster): 1 =
+    aas_need(cluster_centre(K)) - aas_have(cluster_centre(K))
+    - sum over V in {V in aal_units : unit_within(V, cluster_centre(K), bar.aal_esc_near_elmos)} of aad(type_of(V))
+
+query aal_esc_t: cluster =
+    esc_kk if esc_kk != none and (esc_k = none or aal_short(esc_k) <= bar.aal_esc_switch * max(aal_short(esc_kk), 0));
+    esc_k otherwise
+  -- The escort stays with the cluster it was sent to unless another lacks much more (aal_esc_t).
+  with     esc_kk: cluster =
+             argmax over K in {K in clusters() : aal_esc_kept(cluster_centre(K)) and aa_hit(cluster_centre(K))} of aal_short(K)
+           esc_k: cluster = argmax over K in {K in clusters() : aa_hit(cluster_centre(K)) and aal_short(K) > 0} of aal_short(K)
+query aal_esc_c: point = cluster_centre(aal_esc_t) if aal_esc_t != none
+query aal_free(U: own_unit): bool = aal_air(U) = none and aal_held_air(U) = none and not aal_back(U) and not aal_falls(U)
+query aal_esc(U: own_unit): bool =
+    aal_esc_c != none and aal_free(U)
+    and ahead_dps < aal_short(aal_esc_t)
+  with     ahead_dps: 1 =
+             sum over V in {V in aal_units : aal_free(V) and dist(pos(V), aal_esc_c) < dist(pos(U), aal_esc_c)} of aad(type_of(V))
+query aal_escs(U: own_unit): bool =
+    aal_esc_c != none and not aal_back(U) and not aal_falls(U) and (aal_escd(U) or aal_esc(U))
+
+-- ---- the ships and what stands in the water -------------------------------------------------------------------------
+
+query uw_shore(P: point): point = build_place(kind_type(sentry), P, bar.uw_shore_elmos)
+query uw_pt(U: own_unit, P: point): point =
+    rch_pt(U, P)                if not deep;
+    rch_pt(U, uw_shore(P))      if uw_shore(P) != none;
+    rch_pt(U, uw_shore(pos(U))) if uw_shore(pos(U)) != none;
+    pos(U)                      otherwise
+  -- P is no goal for U: uw_pt gives it the shore instead. Keep it lean: it is near the step limit.
+  with     deep = (amph(type_of(U)) and uw_under(type_of(U), P) or a2_wetpt(U, P)) or gwet
+           -- No fights under water: a sea-floor fighter without a water weapon goes to no place deeper than its height (uw_pt moves
+           -- the place to the shore), and no fighter without a water weapon is sent at a submerged enemy (uw_sub).
+           amph(T: unit_type) =
+             T.speed > 0 and not T.air and class_of(T) = combat and move_domain(T) = bar.mg_dom_floor and T.water_dps <= 0
+           -- The goal P lies in the water and the land unit U cannot fight there.
+           gwet = P != none and move_domain(type_of(U)) = 1 and type_of(U).water_range <= 0
+             and ground_height(P) != none and ground_height(P) < 0
+
+query lwn_land_at(P: point): bool =
+    P != none and ground_height(P) != none and ground_height(P) >= 0 and lwn_area > 0
+    and move_area(mg_land_type, P) = lwn_area
+  with     lwn_area: 1 = (move_area(mg_land_type, my_start(self)) if mg_land_type != none; 0 otherwise)
+
+-- An enemy off our land that the guns on the shore can hit; not a submarine, which is under water.
+query lwn_prey(E: enemy): bool tier remembered =
+    enemy_type(E) != none and not enemy_type(E).air and not as_sub(enemy_type(E)) and lwn_off(enemy_pos(E))
+    and not lwn_nope(enemy_pos(E)) and (enemy_type(E).speed <= 0 or last_seen_s(E) <= bar.lwn_fresh_s)
+  with     lwn_off(P: point) = P != none and ground_height(P) != none and not lwn_land_at(P)
+query lwn_cands: set(own_unit) =
+    {U in own(combat) : lwn_act and U.done and lwn_long(type_of(U)) and texts_fit(U) and not micro_held(U)
+                        and model_posture(U) < 1}
+
+query lwn_pick: point tier remembered = enemy_pos(tgt) if tgt != none
+  with     tgt: enemy tier remembered = (argmin over E in {E in enemies() : lwn_prey(E)} of dist(enemy_pos(E), ref) if lwn_act)
+           -- The target: the prey nearest the long-range units' centre (the shortest walk for the group), kept while a
+           -- prey stays near it.
+           ref: point = (centre(lwn_cands) if count(lwn_cands) > 0; my_start(self) otherwise)
+query lwn_kept: point tier remembered =
+    noted(our_com, lwn_tp_key)
+        if lwn_act and our_com != none and lwn_aim(my_start(self)) and noted(our_com, lwn_tp_key) != none
+           and lwn_live(noted(our_com, lwn_tp_key))
+  with     lwn_live(P: point) tier remembered = some E in enemies_near(P, bar.lwn_aim_elmos) : lwn_prey(E)
+query lwn_tp: point tier remembered = lwn_kept else lwn_pick
+
+query lwn_stn(U: own_unit): point =
+    noted(U, lwn_st_key)
+        if lwn_tp != none and lwn_stok(U) and noted(U, lwn_st_key) != none
+           and dist(noted(U, lwn_st_key), lwn_tp) <= type_of(U).ground_range
+
+-- The general flight from fire (uf_goes, uf_out_to) treats a land unit in the water that cannot hit back there in its
+-- own way: it does not assault the shooter, and its way out ends on dry ground, not in the shallows.
+query uwr_uf(U: own_unit): bool tier remembered =
+    uwr_victim(type_of(U)) and wet_at(pos(U)) and (uf_src(U) = none or wet_at(uf_src(U)))
+
+query ptc_dz(P: point): bool =
+    P != none and our_com != none and (hot(ptc_d1) or hot(ptc_d2) or hot(ptc_d3) or hot(ptc_d4))
+  with     hot(K: ptc_notes) = noted(our_com, K) != none and noted_s(our_com, K) <= bar.ptc_dz_s
+             and dist(noted(our_com, K), P) <= bar.ptc_dz_elmos
+
+-- P, or where it is no place for U the point stepped out of it toward our start (pt0), made a place U reaches. Where
+-- that lies in the tower's reach again, U stays where it is.
+query ptc_pt(U: own_unit, P: point): point tier remembered =
+    pt0              if P = none;
+    sea_snap(U, pt0) if far_tower(P, type_of(U).ground_range, bar.ptc_pad_elmos) = none
+                                  or far_tower(sea_snap(U, pt0), type_of(U).ground_range, bar.ptc_pad_elmos) = none;
+    pos(U)                     otherwise
+  with     pt0: point tier remembered = (toward(enemy_pos(far_tower(P, type_of(U).ground_range, bar.ptc_pad_elmos)), my_start(self),
+                     enemy_type(far_tower(P, type_of(U).ground_range, bar.ptc_pad_elmos)).ground_range + bar.ptc_pad_elmos + bar.trk_out_elmos)
+                if P != none and far_tower(P, type_of(U).ground_range, bar.ptc_pad_elmos) != none;
+              toward(P, my_start(self), bar.ptc_dz_elmos) if ptc_dz(P);
+              P otherwise)
+
+-- Squads are of one domain, land or sea (by the squad's lead).
+query sea_unit(U: own_unit): bool = sea_type(type_of(U))
+
+-- A land task is there to do: a metal spot to take or a job at one, a tower nest, a building to strike, or an enemy of the
+-- land in our territory. Costly, so lg_ar_mv_note marks it once a think and the rest reads the mark.
+query land_due: bool = land_due_m(my_start(self))
+
+-- The land unit U leaves the ship E alone: a land task is there, and the ship is not right beside it (its own range and
+-- mr_reach_elmos), or a task holds it: then it shoots as it stands or walks and stays with its task. Every rule that
+-- sends units at an enemy reads this; it is never true against an enemy of the land.
+query ship_waits(U: own_unit, E: enemy): bool tier remembered =
+    E != none and enemy_type(E) != none and sea_type(enemy_type(E))
+    and not sea_type(type_of(U)) and not type_of(U).air
+    and not (ship_beside and ship_free) and land_due
+  with     ship_beside tier remembered = dist(pos(U), enemy_pos(E)) <= type_of(U).ground_range + bar.mr_reach_elmos
+           ship_free =
+             free(U) or owned_by(U, own_spl) or owned_by(U, own_esc) or owned_by(U, own_op) or owned_by(U, own_lg) or owned_by(U, own_uf)
+             or owned_by(U, own_pu)
+
+-- Who goes at a ship first: our ships, then the guns, then the other land units, each group after the one before it.
+query ship_rank(U: own_unit, E: enemy): elmos tier remembered =
+    0 if E = none or enemy_type(E) = none or not sea_type(enemy_type(E)) or sea_type(type_of(U));
+    bar.spl_reach_elmos if type_of(U).ground_range >= bar.lg_ar_min_range_elmos;
+    bar.spl_reach_elmos + bar.spl_reach_elmos otherwise
+
+-- U's weapons can hit E: torpedoes hit ships, submarines and what stands in water; guns hit surface ships, never a
+-- submarine.
+query sea_can_hit(U: own_unit, E: enemy): bool tier remembered =
+    not sea_type(enemy_type(E))
+      and (enemy_type(E) = none or type_of(U).air or type_of(U).water_range <= 0
+           or reach_against(type_of(U), enemy_type(E)) > 0)
+    or sea_type(enemy_type(E)) and type_of(U).water_range > 0
+    or type_of(U).ground_range > 0 and move_domain(enemy_type(E)) = bar.mg_dom_float and not as_sub(enemy_type(E))
+
+-- ---- the wounded and their repairers --------------------------------------------------------------------------------
+
+-- A repairer the micro may book for a patient at P: free, or building near it, on safe ground. While crep_on, no
+-- constructor with a build job: the hurt go to the repair units.
+query rp_cand(R: own_unit, P: point): bool =
+    (mr_free and not far_busy or build_ok) and mr_rep_safe(pos(R)) and comm_ok and not fac_walker(R)
+    and (not crep_on or not (crep_ctor(R) and crep_has_build(R)))
+  -- A repairer is free: fewer patients than mr_per_repairer, idle/guarding/repairing a finished unit.
+  with     mr_free = micro_patients(R) - mr_leaving(R) < bar.mr_per_repairer
+             and (current_command(R) = task_none or current_command(R) = task_guard
+                  or (current_command(R) = task_repair and command_unit(R) != none and command_unit(R).done))
+           far_busy = not R.idle and dist(P, pos(R)) > bar.rp_build_elmos
+           -- A constructor at its build near the patient is a repairer too (it repairs first, then goes on with its build).
+           build_ok = class_of(type_of(R)) != commander and type_of(R).speed > 0
+             and current_command(R) = task_build and dist(P, pos(R)) <= bar.rp_build_elmos
+             and micro_patients(R) - mr_leaving(R) < bar.mr_per_repairer
+           -- The commander repairs only a patient near it.
+           comm_ok = class_of(type_of(R)) != commander or dist(P, pos(R)) <= bar.rp_comm_elmos
+
+-- A repairer of the repair trail (the repairers that follow the army): it picks its patients itself, so the micro books it
+-- for none.
+query hurt_trails(R: own_unit): bool = owned_by(R, own_rpt)
+
+-- A trail repairer is near enough to take a patient at P (rpt_spread_elmos).
+query hurt_trail_near(P: point): bool =
+    P != none
+    and some R in repairers() : owned_by(R, own_rpt) and dist(P, pos(R)) <= bar.rpt_spread_elmos
+
+query mr_units: set(own_unit) = micro_units()
+
+-- By health, not hp_share, which is rounded to thousandths.
+query mr_under(U: own_unit, S: 1): bool = health_of(U) < S * max_health_of(U)
+
+-- In a fight: hit lately, or an armed enemy within the longer of the two ranges plus the reach.
+query mr_engaged(U: own_unit): bool tier seen =
+    hit_s(U) <= bar.mr_hit_s
+    or some E in enemies_near(pos(U), type_of(U).ground_range + bar.mr_reach_elmos + bar.mr_scan_elmos) :
+        mr_armed(E)
+        and dist(pos(U), enemy_pos(E))
+            <= max(type_of(U).ground_range, enemy_type(E).ground_range) + bar.mr_reach_elmos
+
+-- The repairer's patients that leave it in this tick, healed or losing it: another may take it in the same tick.
+query mr_leaving(R: own_unit): 1 =
+    count({V in mr_held : micro_repairer(V) = R
+                          and (not mr_under(V, bar.mr_high) or mr_lost(V) or not mr_rep_safe(pos(R)))})
+
+-- The repairer for a patient at P: while we have enough repair units a free one of them first, else the nearest repairer
+-- that may go (rp_cand). None where a repairer of the army's trail is near: it picks its patients itself.
+query mr_best(P: point): own_unit =
+    none if hurt_trail_near(P);
+    best_ded if crep_on and best_ded != none;
+    argmin over R in {R in repairers() : dist(P, pos(R)) < bar.mr_repair_dist_elmos and rp_cand(R, P)
+                                         and not hurt_trails(R)}
+    of dist(P, pos(R)) otherwise
+  -- The nearest free repair unit (Lazarus or Butler) for a patient at P.
+  with     best_ded: own_unit = argmin over R in {R in repairers() : dist(P, pos(R)) < bar.mr_repair_dist_elmos and rp_cand(R, P)
+                                                  and crep_rep_unit(R) and not hurt_trails(R)}
+             of dist(P, pos(R))
+
+-- U would kill its enemy first (hk_win): hk_mark notes the enemy's place on U in the micro loop (a note, not a
+-- mark: marks set in micro states do not reach the thinks, notes do), fresh for hk_mark_s.
+query hk_win(U: own_unit): bool =
+    noted(U, hk_at_key) != none and noted_s(U, hk_at_key) <= bar.hk_mark_s
+
+-- A prey slower than the unit is followed farther and longer (a Blitz that hunts down a Pawn does not turn
+-- away). A member of a group that gathers for an attack is not: it stays with its group.
+query hk_fast(U: own_unit, E: enemy): bool tier seen =
+    type_of(U).speed > enemy_type(E).speed and key_of(task_of_unit(U), conquest_task) = none
+
+-- Finish the kill: the enemy ground unit in view within the unit's range + hk_reach_elmos
+-- (hk_fast_reach_elmos for a slower one) that the micro loop judges the duel on -- with the enemy's true health there,
+-- which only the micro states carry.
+query hk_foe(U: own_unit): enemy tier seen =
+    argmin over E in {E in enemies_near(pos(U), type_of(U).ground_range + max(bar.hk_reach_elmos, bar.hk_fast_reach_elmos)) :
+                        mr_armed(E) and enemy_type(E).speed > 0
+                        and (hk_fast(U, E) or dist(enemy_pos(E), pos(U)) <= type_of(U).ground_range + bar.hk_reach_elmos)}
+      of dist(enemy_pos(E), pos(U))
+
+-- U beats them all: the sum of their health times the sum of their dps, times the margin, is less than its health times
+-- its dps. The margin is hurt_margin to begin and 1 while the duel is held (hk_win), so that a won one is not given up on
+-- the way.
+query hg_beats(U: own_unit, F: enemy): bool tier seen =
+    (sum over E in foes of enemy_hp(E)) * (sum over E in foes of enemy_type(E).dps)
+      * (1 if hk_win(U); bar.hurt_margin otherwise) < health_of(U) * type_of(U).dps
+  -- The duel against all of them: F, the armed enemies within hurt_alone_elmos of U, those in
+  -- whose reach it stands, and the known towers that reach it.
+  with     foes: set(enemy) tier seen = {E in enemies_near(pos(U), bar.lg_tw_look_elmos) :
+                 E = F
+                 or mr_armed(E) and (dist(enemy_pos(E), pos(U)) <= bar.hurt_alone_elmos or in_reach_seen(pos(U), E, 0))
+                 or tw_known(E) and in_reach(pos(U), E, 0)}
+
+-- A new chase may begin: the unit's first one, or hk_rest_s after the last one began (hk_fast_rest_s after a slower
+-- prey, which its longer chase must outlast).
+query hk_chase_new(U: own_unit): bool =
+    noted(U, hk_from_key) = none
+    or noted_s(U, hk_from_key) > (bar.hk_fast_rest_s if hk_fast(U, hk_foe(U)); bar.hk_rest_s otherwise)
+
+-- The healthy micro units of ours near it, not held: the line it steps behind.
+query mr_cover(U: own_unit): set(own_unit) =
+    {O in mr_units : O != U and not micro_held(O) and not mr_under(O, bar.mr_cover_share)
+                     and unit_within(U, pos(O), bar.mr_cover_dist_elmos)}
+query mr_retreats(U: own_unit): bool =
+    not micro_held(U) and mr_under(U, mr_low(type_of(U)))
+    and mr_engaged(U) and escapes and not hurt_stays(U)
+    and count(mr_cover(U)) >= bar.mr_cover_min
+  -- Its low share: the type's, but never above the share at which its type goes home.
+  with     mr_low(T: unit_type): 1 = min(mt_low(T), m_retreat_hp(T))
+           -- It outlives the walk out: at the recent damage rate its health lasts mr_escape_time.
+           escapes = hit_damage_in(U, bar.mr_rate_window) <= 0
+             or health_of(U) * bar.mr_rate_window >= bar.mr_escape_time * hit_damage_in(U, bar.mr_rate_window)
+           -- Retreat below this share of its health in a fight (0: never).
+           mt_low(T: unit_type): 1 = (0 if gsh_self_heal(T); type_param(T, tp_low) otherwise)
+
+-- Never a probe's unit: its group goes on together; only the retreat in a fight takes it.
+query mr_mend_due(U: own_unit): bool =
+    not micro_held(U) and mr_under(U, mt_mend(type_of(U))) and not hk_win(U)
+    and not mr_engaged(U)
+    and micro_stamp_s(U, mc_mend_try) >= bar.mr_search_s
+    and not cqp_held(U)
+query mr_held: set(own_unit) = {U in mr_units : micro_held(U)}
+
+query mr_lost(U: own_unit): bool = micro_repair_ordered(U) and not repairs_unit(micro_repairer(U), U)
+
+-- The shot it steps away from: the one that passes it first.
+query mr_shot(U: own_unit): projectile =
+    argmin over P in {P in projectiles_near(pos(U), bar.mr_dodge_scan_elmos) : shot_at(P)} of pass_s(P, U)
+  -- A slow, straight enemy shot that would hit the unit within mr_dodge_time, early enough for its type to step clear.
+  with     shot_at(P: projectile) = not projectile_tracks(P) and not projectile_beam(P)
+             and projectile_speed(P) > 0 and projectile_speed(P) < bar.mr_dodge_speed
+             and passes_within(P, U, bar.mr_dodge_time) and pass_s(P, U) * bar.mt_tenths >= mt_clear_tenths(type_of(U))
+             and pass_miss(P, U) <= projectile_aoe(P) + type_of(U).radius + bar.mr_dodge_slack_elmos
+
+-- The shot is tested before the holds: that is cheaper.
+query mr_dodges(U: own_unit): bool =
+    not micro_held(U) and not psh_m(U)  -- no dodge in an attack that has set out
+    and micro_stamp_s(U, mc_dodge) >= bar.mr_dodge_gap_s
+    and mr_shot(U) != none
+    and not mr_retreats(U) and not (mr_mend_due(U) and mr_best(pos(U)) != none) and not lg_ps_shooting(U)
+    and not back(U)  -- it is stepping back already

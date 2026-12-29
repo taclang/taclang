@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: fmt, clippy, test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --all-targets
+
+  msrv:
+    name: library on the minimum Rust version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Keep equal to `rust-version` in Cargo.toml (the tests' toml dev-dependency needs a newer Rust).
+      - uses: dtolnay/rust-toolchain@1.82
+      - name: Library
+        run: cargo check --lib
+
+  # The worked example without the game: the host builds, its tests pass, and it accepts the texts of both AIs.
+  example-bar:
+    name: examples/bar on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Formatting
+        run: cargo fmt --manifest-path examples/bar/host/Cargo.toml --check
+      - name: Tests
+        run: cargo test --manifest-path examples/bar/host/Cargo.toml
+      - name: Build
+        run: cargo build --release --manifest-path examples/bar/host/Cargo.toml
+      - name: The starter AI's texts
+        run: python examples/bar/play.py check --ai examples/bar/host/v0
+      - name: The full AI's texts
+        run: python examples/bar/play.py check

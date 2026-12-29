@@ -1,0 +1,497 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- Shared names: the towers. Where a tower may stand, the fence and its gaps, the factory lanes kept clear, the pairs at
+-- the spots, which kind by its worth.
+
+enum        bw_field { bw_key, limit, not_before };  -- a type's build weight, limit and start time, from the parameters
+
+-- ---- where a tower stands -------------------------------------------------------------------------------------------
+
+query stw_tower(T: unit_type): bool = T != none and class_of(T) = defence and T.speed <= 0 and (T.range > 0 or T.water_range > 0)
+query stw_in(Q: point): bool =
+    now() < bar.stw_until_s and Q != none and dist(Q, my_start(self)) <= bar.op_home_elmos
+
+-- The Sprinter scouts in the Tick's place: the Tick cannot reach the enemy's side, the Sprinter can, and an advanced bot
+-- lab stands. Keep it parameterless (once a think).
+query spr_on: bool =
+    (some F in own(factory) : F.done and unit_is(F, armada_advanced_bot_lab))
+    and scr_tick_short and kind_type(sprinter) != none
+    and reachable_near(kind_type(sprinter), my_start(self), far_side, bar.mg_reach_pad_elmos)
+
+-- Every land factory keeps a zone free of buildings: its yard and the lane its units leave by.
+query nbz_facs: set(own_unit) =
+    {F in own(factory) : type_of(F).speed <= 0 and not type_of(F).water and not unit_is(F, construction_turret)}
+query nbz_lane(F: own_unit): elmos = min(bar.cf_lane_elmos * door_half(F) / bar.nbz_unit_half_elmos, bar.door_face_elmos)
+query nbz_fac(P: point, Pad: elmos): own_unit =
+    argmin over F in {F in nbz_facs : unit_within(F, P, bar.nbz_scan_elmos) and nbz_in(F)} of dist(pos(F), P)
+  with     nbz_in(F: own_unit) = door_along(F, P) >= 0 - door_half(F) - Pad and door_along(F, P) <= door_half(F) + nbz_lane(F)
+             and door_across(F, P) <= door_half(F) + bar.fx_side_elmos + Pad
+query nbz_pad(T: unit_type): elmos = T.radius if T != none; bar.nbz_pad_elmos otherwise
+
+-- P moved sideways out of F's zone (nbz_out), measured from the point on the lane's middle line beside it (nbz_foot).
+query nbz_back(F: own_unit): point = away_from(pos(F), door_face_pt(F), bar.nbz_back_elmos)
+query nbz_foot(F: own_unit, P: point): point = toward(nbz_back(F), door_face_pt(F), bar.nbz_back_elmos + door_along(F, P))
+query nbz_out(F: own_unit, P: point, Pad: elmos): point =
+    aside(nbz_foot(F, P), nbz_back(F), door_half(F) + bar.fx_side_elmos + Pad + bar.nbz_gap_elmos,
+          side_from(nbz_foot(F, P), nbz_back(F), P))
+
+-- The place Q that nbz_fix gave for P; where Q lies in another factory's zone, P moved to the other side of its first one.
+-- Read it in do lines only.
+query nbz_alt(T: unit_type, P: point, Q: point): point =
+    Q      if P = none or Q = none or nbz_fac(Q, nbz_pad(T)) = none;
+    Q      if first = none;
+    alt    if nbz_fac(alt, nbz_pad(T)) = none;
+    Q      otherwise
+  with     first: own_unit = nbz_fac(P, nbz_pad(T))
+           alt: point =
+             aside(nbz_foot(first, P), nbz_back(first), door_half(first) + bar.fx_side_elmos + nbz_pad(T) + bar.nbz_gap_elmos,
+                   0 - side_from(nbz_foot(first, P), nbz_back(first), P) - bar.half)
+
+-- The move out of a zone alone; a build order's place goes through nbz_fix, which adds the hovercraft platform's lane.
+query nbz_zone_fix(T: unit_type, P: point): point =
+    P                                     if P = none;
+    P                                     if nbz_fac(P, nbz_pad(T)) = none;
+    nbz_out(nbz_fac(P, nbz_pad(T)), P, nbz_pad(T)) otherwise
+
+-- Where B really builds a tower T wanted at P for the site A (radius K): out of the enemy's fire, dry, in the fence, and
+-- out of the factories' zones.
+-- (nbz_try, not nbz_fix: cf_place is read in conditions, where nbz_alt costs ten times the budget)
+query cf_place(B: own_unit, T: unit_type, P: point, A: point, K: elmos): point = nbz_try(T, fnc_place(B, T, twd_place(place_fire), A, K))
+  -- Q, or where it is too deep for T the nearest place that is not.
+  with     twd_place(Q: point): point =
+             (build_place(T, Q, bar.twd_search_elmos) if twd_wet(T, Q) and build_place(T, Q, bar.twd_search_elmos) != none;
+              Q otherwise)
+           -- The place for a direct-fire tower ordered at P for the site A: where the ground blocks much of its fire, a place near by
+           -- (within K of A) it can fire clearly better from. Costly: read it in do lines only.
+           place_fire: point = (cf_pick(fire_place(T, P, cf_radius)) if direct and fire_share(T, P) < bar.cf_share_min;
+              P otherwise)
+           cf_pick(Q: point): point = (Q if ok(Q); P otherwise)
+           cf_radius: elmos = min(bar.cf_radius_elmos, T.ground_range * bar.cf_range_share)
+           direct = T != none and T.ground and (type_is(T, tower_light) or type_is(T, tower_heavy))
+           ok(Q: point) = Q != P and fire_share(T, Q) >= fire_share(T, P) + bar.cf_gain_min and dist(Q, A) <= K
+             and can_build_near(B, Q)
+             and flc_job_ok(B, Q) and not tower_near(Q) and not in_lane(Q)
+           -- A known enemy tower, finished or not, reaches Q.
+           tower_near(Q: point) tier remembered = some E in enemies_near(Q, bar.cf_tower_scan_elmos) :
+                 static_armed(E) and in_reach(Q, E, bar.cf_tower_pad_elmos)
+           -- Q lies in front of a factory of ours, on its units' way out.
+           in_lane(Q: point) =
+             some F in own(factory) : dist(Q, pos(F)) <= bar.cf_lane_elmos and dist(Q, far_side) < dist(pos(F), far_side)
+
+-- The tower fence: towers stand in a line across the enemy's direction, never in a cluster, so far apart (fnc_gap) that
+-- one Fatboy shell cannot hit two of them.
+query fnc_tower_t(T: unit_type): bool =
+    T != none and T.ground and T.speed <= 0
+    and (type_is(T, tower_light) or type_is(T, tower_heavy) or type_is(T, tower_artillery))
+query fnc_gap: elmos = bar.fnc_splash_elmos + bar.fnc_half_elmos + bar.fnc_splash_elmos + bar.fnc_half_elmos
+query fnc_step: elmos = fnc_gap + bar.fnc_tol_elmos
+
+query fnc_near(P: point, R: elmos): set(own_unit) =
+    {D in (own_within(defence, P, R) if P != none; own(defence) otherwise) : fnc_tower_t(type_of(D)) and unit_within(D, P, R)}
+
+query fnc_at(N: own_unit, S: 1): point = aside(pos(N), far_side, fnc_step, S) if N != none
+query fnc_back(N: own_unit): point = away_from(pos(N), far_side, fnc_step)
+
+-- The tower fits at Q beside the tower E: within the site, clear of every tower, the two covering each other.
+query fnc_ok(B: own_unit, T: unit_type, A: point, K: elmos, E: own_unit, Q: point): bool =
+    E != none and Q != none and dist(Q, A) <= fnc_span(K) and count(fnc_near(Q, fnc_gap)) = 0
+    and dist(Q, pos(E)) <= min(T.ground_range, type_of(E).ground_range)
+    and can_build_near(B, Q) and flc_job_ok(B, Q)
+
+-- Of two places, the one that fits, the nearer to the site first.
+query fnc_best(B: own_unit, T: unit_type, A: point, K: elmos, E1: own_unit, Q1: point, E2: own_unit, Q2: point): point =
+    Q1 if fnc_ok(B, T, A, K, E1, Q1) and (not fnc_ok(B, T, A, K, E2, Q2) or dist(Q1, A) <= dist(Q2, A));
+    Q2 if fnc_ok(B, T, A, K, E2, Q2)
+
+-- How far a site's fence may reach along its line, a little beyond the site's radius.
+query fnc_span(K: elmos): elmos = K + fnc_step * bar.fnc_ext
+
+-- A far gun: a static ground gun of very long reach at a price we can pay (the Basilica, not the Ragnarok).
+query fnc_far_t(T: unit_type): bool =
+    T != none and T.speed <= 0 and T.ground and not T.water and T.dps > 0
+    and T.ground_range >= bar.fnc_far_elmos and T.cost <= bar.fnc_far_max_metal
+query fnc_far_own: set(own_unit) = {D in own(defence) + own(other) : fnc_far_t(type_of(D))}
+query fnc_crowd(Q: point): bool =
+    count(fnc_near(Q, fnc_gap)) > 0 or (some D in fnc_far_own : unit_within(D, Q, fnc_gap))
+
+-- After the opening: another builder has a ground tower ordered or queued, not begun yet, within the gap of Q.
+query fnc_ord_bad(B: own_unit, Q: point): bool =
+    now() >= bar.op_window_s and Q != none
+    and (some V in own(constructor) + own(commander) :
+            V != B
+            and ((current_command(V) = task_build and command_type(V) != none and fnc_tower_t(command_type(V))
+                  and command_at(V) != none and dist(command_at(V), Q) <= fnc_gap)
+                 or (tow_queued(V) and queued_builds(V) > 0 and queue_end(V) != none and dist(queue_end(V), Q) <= fnc_gap)))
+
+-- A new tower T at Q would stand too near one of ours, standing or ordered.
+query fnc_new_bad_b(B: own_unit, T: unit_type, Q: point): bool =
+    Q != none and T != none and (fnc_tower_t(T) or fnc_far_t(T)) and (fnc_crowd(Q) or fnc_ord_bad(B, Q))
+
+query fnc_las_at(A: point, K: elmos): set(own_unit) =
+    {D in fnc_near(A, K) : type_of(D).ground_range < bar.fnc_long_elmos and not type_is(type_of(D), tower_artillery)}
+
+query lane_anchor: own_unit =
+    argmin over F in own(factory) of dist(pos(F), my_start(self))
+
+query strip_blocked(T: unit_type, Q: point): bool =
+    Q != none and T != none
+    and (some F in {F in own(factory) : unit_within(F, Q, bar.strip_scan_elmos)
+                                        and type_of(F).speed <= 0
+                                        and not unit_is(F, construction_turret)} : strip_in(F))
+  with     strip_in(F: own_unit) = door_along(F, Q) >= 0 - door_half(F) - bar.fx_lane_elmos - nbz_pad(T) - bar.strip_pad_elmos
+             and door_along(F, Q) <= door_half(F) + bar.fx_lane_elmos + nbz_pad(T) + bar.strip_pad_elmos
+             and side_off(F) <= door_half(F) + bar.fx_side_elmos + nbz_pad(T) + bar.strip_pad_elmos
+           -- The host moves a building out of a factory's lane by itself, after our tests, and could so put a fence tower too near
+           -- another: the fence takes no place behind a tower inside a lane (strip_blocked). Our texts cannot read the factory's
+           -- facing, so the strip runs both ways.
+           -- How far Q lies from the lane's line. Do not use door_across here: behind the factory it gives the distance to the
+           -- factory.
+           side_off(F: own_unit): elmos = sqrt(max(dist(Q, pos(F)) * dist(Q, pos(F)) - door_along(F, Q) * door_along(F, Q), 0))
+
+-- Where a building wanted at P goes so that no factory is shut in. Keep nbz_zone_fix last: the platform's move can end in
+-- another factory's zone.
+-- Where that is still in a zone (between two factories) and nbz_keep would refuse the order, nbz_alt's other side.
+query nbz_fix(T: unit_type, P: point): point = nbz_alt(T, P, nbz_try(T, P))
+query nbz_try(T: unit_type, P: point): point =
+    nbz_zone_fix(T, lane_fix) if not fnc_tower_t(T);
+    nbz_zone_fix(T, P) otherwise
+  with     lane_fix: point = (P                     if P = none;
+              P                     if fac = none;
+              lane_out(fac, nbz_pad(T)) otherwise)
+           fac: own_unit =
+             argmin over F in {F in nbz_facs : (unit_is(F, armada_hovercraft_platform) or unit_is(F, armada_naval_hovercraft_platform))
+                                            and unit_within(F, P, bar.nbz_scan_elmos + bar.lane_search_elmos)
+                                            and lane_in(F)} of dist(pos(F), P)
+           -- Keep side_from on pos(F): reading foot a second time costs the host too much.
+           lane_out(F: own_unit, Pad: elmos): point = aside(foot(F, Pad), nbz_back(F),
+                   door_half(F) + bar.fx_side_elmos + Pad + bar.lane_search_elmos + bar.nbz_gap_elmos,
+                   side_from(pos(F), nbz_back(F), P))
+           -- Round a hovercraft platform the zone kept free is wider by the engine's search radius: the engine looks for ground
+           -- round a place it cannot build on, and could so end up in the platform's lane. A place inside is moved across to the
+           -- wider zone's edge.
+           lane_in(F: own_unit) = door_along(F, P) >= 0 - door_half(F) - nbz_pad(T) - bar.lane_search_elmos
+             and door_along(F, P) <= door_half(F) + nbz_lane(F) + nbz_pad(T) + bar.lane_search_elmos
+             and door_across(F, P) <= door_half(F) + bar.fx_side_elmos + nbz_pad(T) + bar.lane_search_elmos
+           -- The point on the lane's line beside P, so the move goes across only; for an energy maker farther back, toward the
+           -- factory's rear, so that it stays clear of the lane ahead.
+           foot(F: own_unit, Pad: elmos): point = (toward(pos(F), door_face_pt(F),
+                     max(door_along(F, P) - min(min(bar.lane_search_elmos, max(0, door_half(F) - door_along(F, P))),
+                                                max(0, door_along(F, P) + door_half(F) + Pad)),
+                         0 - door_half(F) - Pad))
+                if class_of(T) = energy_maker;
+              toward(pos(F), door_face_pt(F), door_along(F, P)) otherwise)
+
+-- A builder walking to a factory's site stays on that walk.
+query tc_keep(B: own_unit): bool = command_type(B) != none and class_of(command_type(B)) = factory
+
+-- The place of a tower ordered at P for the site A, moved at most K so that it keeps the spacing from our other towers.
+query fnc_place(B: own_unit, T: unit_type, P: point, A: point, K: elmos): point =
+    P if xt_noted_own(A); P if P = none or far_side = none or not fnc_tower_t(T);
+    (bk else (P if nb = none;
+              fnc_from(nb) otherwise)) otherwise
+  with     bk: point = ((fnc_back(nl)
+                  if T != none and T.ground_range >= bar.fnc_long_elmos and nl != none
+                     and fnc_ok(B, T, A, K, nl, fnc_back(nl))
+                     and (not strip_blocked(T, fnc_back(nl)));
+              none otherwise) if bw_art0 = none or T = none or not bw_art_sub_t(T);
+              fnc_at(lone, 1)  if lone != none and fnc_ok(B, T, A, K, lone, fnc_at(lone, 1));
+              fnc_at(lone, -1) if lone != none and fnc_ok(B, T, A, K, lone, fnc_at(lone, -1));
+              (fnc_back(nl)
+                  if T != none and T.ground_range >= bar.fnc_long_elmos and nl != none
+                     and fnc_ok(B, T, A, K, nl, fnc_back(nl))
+                     and (not strip_blocked(T, fnc_back(nl)));
+              none otherwise) otherwise)
+           -- Our tower nearest P, if one stands within the gap.
+           nb: own_unit = argmin over D in fnc_near(P, fnc_gap) of dist(pos(D), P)
+           -- The fence's place for a tower wanted at P too near the tower N: beside N, beyond an end of the fence, behind N, else P.
+           fnc_from(N: own_unit): point = fnc_side(N) else fnc_ends(N) else (fnc_back(N)                                if fnc_ok(B, T, A, K, N, fnc_back(N)) and (not strip_blocked(T, fnc_back(N)));
+              P otherwise)
+           -- The site's laser nearest the place P: a long-range tower stands one step behind it.
+           nl: own_unit = (argmin over D in fnc_las_at(A, K) of dist(pos(D), P) if P != none)
+           -- The first substitute of an incomplete set: the next one stands beside it where it fits (bk).
+           lone: own_unit =
+             (argmin over D in {D in own_kind(tower_artillery) : unit_within(D, A, K) and bw_art_sub_t(type_of(D))} of dist(pos(D), A)
+                  if A != none and bw_part(bw_eq_at(A, K)))
+           fnc_side(N: own_unit): point = fnc_best(B, T, A, K, N, fnc_at(N, 1), N, fnc_at(N, -1))
+           fnc_ends(N: own_unit): point = fnc_best(B, T, A, K, fnc_end(N, 1), fnc_at(fnc_end(N, 1), 1),
+                      fnc_end(N, -1), fnc_at(fnc_end(N, -1), -1))
+           -- The site's tower at the fence's end on side S.
+           fnc_end(N: own_unit, S: 1): own_unit =
+             argmax over D in fnc_near(A, fnc_span(K)) of across(pos(D), far_side, pos(N)) * S
+
+-- A tower for the site A fits: its place keeps the spacing from our towers and from those ordered, or A waits for its own
+-- turret. At the host's cost limit: A's state is read from the mark, not the sets.
+query fnc_fits(B: own_unit, T: unit_type, P: point, A: point, K: elmos): bool =
+    not nobmr and (xt_noted_own(A) or (T = none or not (fnc_tower_t(T) or fnc_far_t(T)) or not fnc_new_bad_b(B, T, cf_place(B, T, P, A, K))))
+  with     nobmr = xt_typ_live and T != none and T = xt_sen_t and option_of(B, param_kind(bar.xt_bmr_kind)) = none
+
+-- ---- the turrets at the spots, the factories and the posts ----------------------------------------------------------
+
+-- An anti-air tower, by the same test as the anti-air units, and ours. Keep them a set: computed once a think, while
+-- their readers ask per place, near the host's step limit.
+query aas_tower(T: unit_type): bool = aad(T) > 0 and aa_type(T, 0)
+query aas_towers: set(own_unit) = {D in own(defence) : aas_tower(type_of(D))}
+
+-- Anti-air towers are sized to the air threat at each place of ours: they are due (aas_due) until their damage a second
+-- against aircraft matches the threat there. A small threat gets the cheapest type, a big one the strongest.
+query aas_threat(P: point): metal = aa_air_at(P, bar.aas_near_elmos) + kill_at
+  with     kill_at: metal =
+             (lost_near(P, bar.aa_kill_elmos, bar.aa_kill_s) if P != none and aa_key(P) != none and aa_hit(aa_key(P));
+              0 otherwise)
+query aas_need(P: point): 1 = aas_threat(P) / bar.aas_dps_metal
+query aas_have(P: point): 1 =
+    sum over D in {D in aas_towers : unit_within(D, P, bar.aas_cover_elmos)} of aad(type_of(D)) if P != none;
+    0 otherwise
+
+-- The tower type follows the enemy we saw: the cheapest that reaches as far as its longest-ranged land unit (gtr_need),
+-- else the longest-reaching we can build.
+query gtr_mob(E: enemy): bool tier remembered =
+    enemy_type(E) != none and enemy_type(E).speed > 0 and not enemy_type(E).air and enemy_type(E).dps > 0
+    and enemy_type(E).ground_range > 0 and not mg_ship(enemy_type(E)) and enemy_class(E) != commander
+
+query gtr_t2_now: bool tier remembered = some E in enemies() : gtr_mob(E) and enemy_cost(E) >= bar.gtr_t2_metal
+query gtr_t2: bool = gtr_t2_now or gtr_t2k(my_start(self))
+
+query gtr_cost(T: unit_type): metal = T.cost if T != none; 0 otherwise
+
+-- An open extractor (oxg_open) stands on land without a finished armed tower of ours near it.
+query oxg_on: bool = now() >= bar.oxg_from_s
+
+query oxg_open: set(own_unit) =
+    {X in own(extractor) : oxg_on and X.done and ground_height(pos(X)) != none and ground_height(pos(X)) >= 0 and not towered(X)}
+  with     towered(X: own_unit) =
+             some D in own(defence) : unit_within(D, pos(X), bar.oxg_tower_elmos) and D.done and type_of(D).dps > 0
+                                      and type_of(D).ground_range > 0 and type_of(D).ground_range >= cover  -- keep the distance test first: it is the cheap one
+           -- The range a tower needs to count as cover: once a tier-2 enemy was seen, a short one no longer does.
+           cover: elmos = (bar.gtr_t2_elmos if gtr_t2; 0 otherwise)
+
+query oxg_cap: 1 = min(bar.oxg_max_n, n_fit * bar.oxg_share)
+  with     n_fit: 1 = count({U in own(combat) : oxg_on and ground_fighter(U)})
+
+-- Until tcap_until_s an extractor gets one ground tower, and no other ground tower is built.
+query tcap_now: bool = now() < bar.tcap_until_s
+
+-- Every tower rule asks this beside fnc_fits, which has no room for it under the host's cost limit.
+query tcap_fits(T: unit_type, P: point): bool = not tcap_bad(T, P, bar.tcap_elmos)
+
+-- A dear tower takes the metal of several fighters. A chain begins one only while our fighters are worth dear_army_k times
+-- our dear towers with it, the stores and xt_ovw_s of income pay it whole, no builder is at another one, and we lost
+-- something within its range lately.
+query dear_fits(T: unit_type, P: point): bool =
+    tcap_fits(T, P)
+    and (not dear_t(T)
+         or dear_free and bank_pays(T) and fighters_value(self) >= bar.dear_army_k * (dear_m + T.cost)
+            and lost_near(P, T.ground_range, bar.dear_lost_s) > 0)
+query dear_t(T: unit_type): bool = T != none and class_of(T) = defence and T.speed <= 0 and T.cost >= bar.dear_metal
+query dear_m: metal = sum over D in {D in own(defence) : dear_t(type_of(D))} of type_of(D).cost
+query dear_free: bool =
+    not energy_stalling
+    and not (some B in own(constructor) + own(commander) :
+               current_command(B) = task_build and command_type(B) != none and dear_t(command_type(B)))
+
+-- The stores plus xt_ovw_s of income pay T.
+query bank_pays(T: unit_type): bool =
+    T != none and metal_stock(self) + mean_m * bar.xt_ovw_s >= T.cost
+    and energy_stock(self) + mean_e * bar.xt_ovw_s >= T.energy_cost
+
+query map_large: bool = map_blocks >= bar.map_large_blocks
+
+query opn_cons_n: 1 = made(armada_construction_vehicle)
+query opn_raiders_n: 1 = made(blitz)
+
+-- The newest opener constructor without a Blitz.
+query opn_con_open: own_unit =
+    argmin over C in {C in own(constructor) : opn_con_noted(C) and not opn_con_paired(C) and not oesc_task_has(C) and not esr_cut(C) and not esr_off(C)} of since(opn_con_noted(C))
+
+-- The constructor the next Blitz is ordered for: one that just appeared at once, so that the Blitz ordered in the same
+-- think is already its escort's.
+query opn_con_next: own_unit =
+    (argmin over C in con_new of dist(pos(C), my_start(self)))
+    else opn_con_open
+  -- The opener constructors that appear in this think; their mark opn_con_noted shows one think later.
+  with     con_new: set(own_unit) =
+             {C in own_kind(armada_construction_vehicle) : map_large and not opn_con_noted(C) and opn_cons_n <= bar.opn_n}
+
+-- The new opener Blitzes: born into a constructor's escort, or (opn_new_raiders) ordered while no escort ran.
+query opn_born_raiders: set(own_unit) =
+    {U in own_kind(blitz) : map_large and not opn_raider_noted(U) and key_of(task_of_unit(U), opener_escort) != none}
+query opn_new_raiders: set(own_unit) =
+    {U in own_kind(blitz) : map_large and not opn_raider_noted(U) and opn_raiders_n <= bar.opn_n and not (U in opn_born_raiders)}
+
+-- U is C's opener Blitz: paired by the mark, or a member of C's opener escort. The pair rests while a Stork is on its way to
+-- C and ends for good with the pick-up (esr_off, esr_cut: lft_note).
+query opn_is_pr(U: own_unit, C: own_unit): bool =
+    (opn_pair_of(U, C) and not esr_cut(C) or key_of(task_of_unit(U), opener_escort) = C) and not esr_off(C)
+
+
+-- The place of a spot's own turret: toward the enemy's base, or the midpoint of a pair of spots, which share one.
+query xt_pt(S: point): point =
+    toward(S, xt_mate(S), dist(S, xt_mate(S)) * bar.half) if xt_paired(S);
+    toward(S, far_side, bar.ctr_tower_elmos) if far_side != none;
+    S otherwise
+query xt_type(B: own_unit): unit_type = bw_sub(type_of(B), option_of(B, param_kind(bar.def_p1_kind)))
+query xt_can(B: own_unit): bool =
+    option_of(B, param_kind(bar.def_p1_kind)) != none
+    and not (xt_typ_live and option_of(B, param_kind(bar.xt_bmr_kind)) = none)  -- once Sentries are over, only a builder of Beamers
+
+-- A spot has its turret when a ground tower of ours, finished or begun, stands within tcap_elmos of it.
+query xt_towered(S: point): bool = count(fnc_near(S, bar.tcap_elmos)) > 0 or xt_wet_towered(S)
+
+query xt_kind_type: unit_type = kind_type(param_kind(bar.def_p1_kind))
+
+-- A turret-first builder: a constructor after the opening, escorted or not. In the opening every builder, and the
+-- commander all game, builds the extractor first and its turret behind it.
+define xt_lone(B: own_unit): bool =
+    class_of(type_of(B)) = constructor and now() >= bar.mex_first_until_s
+
+-- The spot's turret stands in some builder's queue. Any build queued near the spot reads as its turret.
+query xt_queued(S: point): bool = queued_at(S, bar.tcap_elmos) > queued_at(S, bar.spot_elmos)
+
+-- The sj_ defines are the spot job of every rule that sends a builder to a metal spot of its own choice (rbs_rebuild,
+-- rtk_build, ske_take, soon_queue, sj_again, sj_beside): sj_tf says the spot's turret goes first, xt_type_at its type,
+-- sj_tp its place. The main queue reads xt_first instead. Defines, not queries: as queries they pass the host's cost
+-- limit.
+-- A constructor that cannot leave where it stands (alo_stuck): the place it can reach, at the usual distance, else directly
+-- beside the extractor; a Sentry where the usual type fits neither.
+define sj_tp(B: own_unit, S: point): point =
+    alo_tp(B, S, sj_tt(B, S)) if alo_stuck(B);
+    cf_place(B, xt_type_at(B, S), xt_pt(S), S, bar.xt_search_elmos) otherwise
+query sj_tt(B: own_unit, S: point): unit_type =
+    xt_type_at(B, S) if not alo_stuck(B) or alo_tp(B, S, xt_type_at(B, S)) != none or xt_sen_t = none;
+    xt_sen_t otherwise
+query sj_search(B: own_unit): elmos = bar.alo_search_elmos if alo_stuck(B); bar.task_search_elmos otherwise
+query alo_free(B: own_unit, P: point): bool = P != none and alo_can(B, P) and not alo_barred(P)
+query alo_tp(B: own_unit, S: point, T: unit_type): point =
+    cf_place(B, T, xt_pt(S), S, bar.xt_search_elmos) if alo_free(B, cf_place(B, T, xt_pt(S), S, bar.xt_search_elmos));
+    build_place(T, toward(S, pos(B), bar.alo_beside_elmos), bar.alo_beside_search_elmos)
+        if alo_free(B, build_place(T, toward(S, pos(B), bar.alo_beside_elmos), bar.alo_beside_search_elmos))
+-- While enemy fire reaches the turret's place neither is built (sj_wait): the spot stays lost or open, or the builder's
+-- kept job, and is tried again each think.
+define sj_tf(B: own_unit, S: point): bool = sj_due(B, S) and not tw_hot(sj_tp(B, S))
+define sj_wait(B: own_unit, S: point): bool = sj_due(B, S) and tw_hot(sj_tp(B, S))
+
+-- The spot of B's walk to an extractor it has not begun, nothing queued behind it and no extractor of ours there; a builder
+-- that was ordered so lately (sj_re) is left alone.
+query sj_way(B: own_unit): point =
+    argmin over S in {S in metal_spots() : dist(S, command_at(B)) <= bar.spot_elmos and not own_mex_at(S)} of dist(S, command_at(B))
+      if B.done and not B.idle and not retreating(B) and not flc_held(B) and not sj_re(B)
+         and current_command(B) = task_build and command_type(B) != none and class_of(command_type(B)) = extractor
+         and command_unit(B) = none and command_at(B) != none and queued_builds(B) <= 1
+
+-- The nearest spot beside B with an extractor of ours whose turret is due and nobody has queued, from the map's middle band
+-- on; nearer home the turret is one job of the queue. Keep the distance test first: sj_tf is dear. A define: as a query it
+-- passes the host's cost limit.
+define sj_bare(B: own_unit): point =
+    argmin over S in {S in metal_spots() : dist(pos(B), S) <= bar.tcap_elmos
+                        and dist(S, my_start(self)) >= dist(S, far_side) * bar.rtk_mid_lo and own_mex_at(S) and sj_tf(B, S)}
+      of dist(pos(B), S)
+
+-- The spot's turret is due before its extractor, fire or not.
+define sj_due(B: own_unit, S: point): bool =
+    xt_lone(B) and xt_can(B) and finished_factories > 0 and not xt_towered(S)
+    and not ((xt_sent(S) or xt_noted_msent(S) or xt_mate_sent(S)) and xt_queued(S))
+    and (not twd_wet(xt_kind_type, xt_pt(S)) or wet_at(S))
+    and sj_tp(B, S) != none  -- a stuck constructor may have no place for it: then the extractor alone
+    and dist(sj_tp(B, S), S) <= bar.tcap_elmos and not twd_wet(xt_type_at(B, S), sj_tp(B, S))
+    and fnc_fits(B, xt_type_at(B, S), xt_pt(S), S, bar.xt_search_elmos) and not stw_in(sj_tp(B, S))
+
+-- No ground tower for the base or a factory before tcap_until_s.
+query xt_fac_off(T: unit_type): bool =
+    T != none and fnc_tower_t(T) and (now() < bar.tcap_until_s)
+
+-- From tcap_until_s on no Sentry is ordered: Beamers instead, and an Overwatch for a factory.
+query xt_typ_live: bool = now() >= bar.tcap_until_s
+query xt_sen_t: unit_type = kind_type(param_kind(bar.xt_sen_kind))
+query xt_cheapest(BT: unit_type, K: kind): unit_type = argmin over X in {X in bw_okopts(BT) : X = kind_type(K)} of X.cost
+query xt_bmr(BT: unit_type): unit_type = xt_cheapest(BT, param_kind(bar.xt_bmr_kind))
+
+-- B would still build a Sentry once Sentries are over (it has no Beamer): it orders no tower.
+query xt_sen_off(B: own_unit, T: unit_type): bool =
+    xt_typ_live and T != none and fnc_tower_t(T) and bw_sub(type_of(B), T) = xt_sen_t
+query xt_off(B: own_unit, T: unit_type): bool = xt_fac_off(T) or xt_sen_off(B, T)
+
+-- On a small map, until our first factory stands, no spot is left to a nearer or soon-free builder.
+query xt_opening_wait: bool = not map_large and finished_factories = 0
+
+query xt_in_ctr(Q: point): bool =
+    xt_ctr_lift(my_start(self)) and Q != none and ccs_target != none and dist(Q, ccs_target) <= bar.xt_ctr_zone_elmos
+
+-- Until tcap_until_s the cap refuses a tower at Q that is no extractor's one turret, outside the lifted centre.
+query tcap_bad(T: unit_type, Q: point, R: elmos): bool = (tcap_now and T != none and Q != none and fnc_tower_t(T) and not near_free) and not xt_in_ctr(Q)
+  with     near_free = some X in tcap_free : unit_within(X, Q, R)
+           -- Those still without their tower.
+           tcap_free: set(own_unit) = {X in owners : tcap_now and not tcap_has(X)}
+           owners: set(own_unit) =
+             {X in ({X in own(extractor) + own(factory) : not unit_is(X, construction_turret)}) : class_of(type_of(X)) = extractor}
+           tcap_has(X: own_unit) = count(fnc_near(pos(X), bar.tcap_elmos)) > 0
+
+-- Two metal spots that are each other's nearest, close together, share one turret at their midpoint, unless the water
+-- there is too deep.
+query xt_pairs: set(point) =
+    {S in metal_spots() : xt_near(S) != none and xt_near(xt_near(S)) = S
+                          and not twd_wet(xt_kind_type, toward(S, xt_near(S), dist(S, xt_near(S)) * bar.half))}
+  with     xt_near(S: point): point =
+             argmin over X in {X in metal_spots() : X != S and dist(X, S) <= bar.xt_pair_elmos} of dist(X, S)
+query xt_paired(S: point): bool = S != none and S in xt_pairs
+query xt_mate(S: point): point = argmin over X in {X in xt_pairs : X != S} of dist(X, S)
+
+-- Read at once, where the mark xt_noted_msent would come one think late.
+query xt_mate_sent(S: point): bool = xt_paired(S) and xt_sent(xt_mate(S))
+
+-- ---- a building's worth, and which type instead ---------------------------------------------------------------------
+
+query bw_ok(T: unit_type): bool = T = none or type_param(T, bw_key) > 0
+
+-- The type may be built now: under its limit and past its start time (the parameters limit_<unit>, not_before_<unit>; a
+-- unit without them has none), its weight not 0, not stopped by the focus on the sea and no swimmer on a dry map. Every
+-- form that builds units reads it.
+query unit_allowed(T: unit_type): bool =
+    (T = none or count({U in own(class_of(T)) : type_of(U) = T}) < type_param(T, limit)
+                 and now() >= type_param(T, not_before) * bar.one_s)
+    and not (type_is(T, tick) and spr_on) and bw_ok(T) and not (sfo_now and lwn_gate(T)) and not dry_map_out(T)
+
+-- X does the same work as T.
+query bw_role(T: unit_type, X: unit_type): bool =
+    type_is(X, tower_light)     if type_is(T, tower_light);
+    type_is(X, tower_heavy)     if type_is(T, tower_heavy);
+    type_is(X, tower_artillery) if type_is(T, tower_artillery);
+    type_is(X, tower_aa)        if type_is(T, tower_aa);
+    X.speed <= 0 and class_of(X) = class_of(T) and X.water = T.water otherwise
+
+-- Keep these sets as queries of their own: they are computed once per builder type.
+query bw_okopts(BT: unit_type): set(unit_type) = {X in type_options(BT) : bw_ok(X)}
+query bw_gopts(BT: unit_type): set(unit_type) = {X in bw_okopts(BT) : fnc_tower_t(X) and not type_is(X, tower_artillery)}
+
+-- The long-range artillery tower at weight 0 (bw_art0) is replaced by several shorter ones (bw_art_sub_t): together they
+-- count as one once they cost as much.
+query bw_lr_raw(X: unit_type): bool =
+    fnc_tower_t(X) and X.dps > 0 and X.ground_range >= bar.fnc_long_elmos and X.ground_range < bar.fnc_far_elmos
+    and type_is(X, tower_artillery)
+query bw_art0: unit_type =
+    argmin over X in {X in buildable_types() : bw_lr_raw(X) and not bw_ok(X)} of X.cost
+query bw_art_sub_t(T: unit_type): bool =
+    T != none and fnc_tower_t(T) and type_is(T, tower_artillery) and T.dps > 0
+    and T.ground_range < bar.fnc_long_elmos and bw_ok(T)
+
+query bw_eq_c(S: set(own_unit), C: metal): 1 =
+    (sum over D in {D in S : bw_art_sub_t(type_of(D))} of type_of(D).cost) / C if C > 0; 0 otherwise
+
+-- Substitutes count only as whole towers: a slot stays due while its set is not complete.
+query bw_whole(N: 1): 1 =
+    0 if N < 1; 1 if N < bar.bw_w2; bar.bw_w2 if N < bar.bw_w3; bar.bw_w3 if N < bar.bw_w4; bar.bw_w4 otherwise
+
+query bw_part(N: 1): bool = N > bw_whole(N)
+query bw_eq_at(P: point, K: elmos): 1 =
+    bw_eq_c({D in own_kind(tower_artillery) : unit_within(D, P, K)}, gtr_cost(bw_art0)) if bw_art0 != none;
+    0 otherwise
+
+-- What a builder of type BT builds in place of T: a type of build weight 0 gives way to its substitute (alt), and a
+-- Sentry to a Beamer once Sentries are over.
+query bw_sub(BT: unit_type, T: unit_type): unit_type =
+    xt_bmr(BT) if xt_typ_live and T != none and fnc_tower_t(T) and base_t = xt_sen_t and xt_bmr(BT) != none;
+    base_t otherwise
+  -- What builder type BT builds instead of T at weight 0: the dearest of the same role that costs no more, else such a tower
+  -- against ground units, else T itself, which bw_keep refuses.
+  with     base_t: unit_type = (T if bw_ok(T) or T.speed > 0; alt otherwise)
+           alt: unit_type = alt_r else alt_g else T
+           alt_r: unit_type = argmax over X in {X in bw_okopts(BT) : X.cost <= T.cost and bw_role(T, X)} of X.cost
+           alt_g: unit_type = (argmax over X in {X in bw_gopts(BT) : X.cost <= T.cost} of X.cost if fnc_tower_t(T))

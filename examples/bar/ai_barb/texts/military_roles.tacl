@@ -1,0 +1,28 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- The military roles of the unit types. m_kind_of is the fight type a new unit gets: scout, raider, support, anti-air
+-- or artillery; every other type gathers for an attack. m_retreat_hp is the health share below which a unit retreats.
+
+enum        m_kind { mk_none, mk_scout, mk_raider, mk_support, mk_aa, mk_arty, mk_defend };
+enum        ret_field { ret };  -- bar.ret_<unit>: a unit's own retreat health
+
+-- The task kind a new unit of the type gets; a type with no kind of its own gathers for an attack.
+query m_kind_of(T: unit_type): m_kind =
+    mk_scout if type_is(T, fight_scouts);
+    mk_raider if type_is(T, fight_raiders);
+    mk_support if type_is(T, fight_support);
+    mk_aa if type_is(T, fight_aa);
+    mk_arty if type_is(T, fight_arty);
+    mg_kind_of(T) if mg_water_role(T);  -- water units by their numbers
+    mk_defend otherwise
+
+-- The siege types.
+query m_siege(T: unit_type): bool = type_is(T, siege_units)
+    or mg_water_role(T) and mg_kind_of(T) = mk_arty  -- water artillery
+
+-- The health share below which a unit retreats: what must be left is a fixed amount of health, enough to get away
+-- (ret_left_health), so a strong unit goes at a small share, none above ret_most; the Tumbleweed never goes, the
+-- Gunslinger leaves by its own micro.
+query m_retreat_hp(T: unit_type): 1 =
+    bar.flt_big_hurt if sea_type(T) and T.cost >= bar.flt_big_metal;
+    type_param(T, ret) if type_is(T, own_retreat_first);
+    min(bar.ret_most, max(bar.ret_least, bar.ret_left_health / T.hp)) otherwise

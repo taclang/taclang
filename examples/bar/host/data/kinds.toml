@@ -1,0 +1,821 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Made from the unit definitions of Beyond All Reason (GPL-2.0-or-later)
+# The unit, group, role and capability kinds of the BAR binding.
+# Generated from the game's unit definitions, the counter table's roles and a micro ranking;
+# do not edit by hand (this file and kinds.tacl are made together).
+#
+# [units]: each unit definition of Armada, Cortex and Legion the host knows by name (cosmetics, commander levels and
+# variants, assist drones and base builders left out): its kind, its game name and its capabilities. A name two
+# definitions share is a group kind ([groups]) and each of them gets its own kind: the faction's prefix
+# (armada_construction_bot) or, within one faction, the definition's name (printer_corvac).
+# [roles]: the counter table's roles as kinds (a role named like a word of the language takes `_unit`); a type
+# is of a role when the counter table the host loaded gives it that role (its fallbacks too).
+# micro_able: a micro score of at least 55 of 100 in the micro ranking of BAR's land units of tech 1
+# and 2 up to 1000 metal (range, speed and turret against BARb's front units, fire on the move, value density,
+# pull-back value, agility).
+# [derived]: kinds the host derives from each definition the bridge sends (armed_mobile,
+# long_range: the definition's dps, speed and ground range, with [table]'s long_range_min) or from a unit's
+# half_turn_s (quick_turning: at most [table]'s quick_turn_max_s). half_turn_s: the seconds the unit needs to turn
+# half round, 32768 / (turnRate x 30) from the unit files (none for a unit that does not move); the field
+# unit_type.half_turn.
+# The definitions are [table]'s game's, with its Legion option on (a game without it sends no Legion unit); a unit
+# an update of the game removed stays named, so recordings made before the update still read.
+
+[table]
+bar = "test-32368-452d1d6"
+micro_able_min = 55
+long_range_min = 940
+quick_turn_max_s = 5
+
+[derived]
+armed_mobile = "an armed unit that moves: its dps and its speed above 0, as the bridge reports them (the texts' `type_of(U).dps > 0 and type_of(U).speed > 0`)"
+long_range = "a ground range of at least 940 elmos, as the bridge reports it"
+quick_turning = "it turns half round in 5 s or less (the unit files' turnRate; buildings never)"
+
+[capabilities]
+armada = "an Armada unit"
+cortex = "a Cortex unit"
+legion = "a Legion unit"
+tier1 = "of tech level 1 (also 1.5: hovercraft, amphibious and seaplane plants)"
+tier2 = "of tech level 2 (advanced)"
+tier3 = "of tech level 3 (experimental)"
+air_unit = "it flies"
+fighter_air = "it flies, and every weapon of it hits aircraft only"
+bomber_air = "it flies and drops bombs or torpedoes"
+anti_air = "it has a weapon that hits aircraft only (anti-air units and towers, fighters, the Whistler's and Jaguar's light anti-air)"
+radar_unit = "a radar of at least 2000 elmos (radar towers, radar bots and vehicles, radar planes, carriers)"
+jammer_unit = "a radar jammer"
+sonar_unit = "a sonar"
+repair_unit = "it repairs others: commanders, constructors, construction turrets, Lazarus and its kin (factories left out)"
+resurrect_unit = "it resurrects wrecks (Lazarus, Graverobber, Grim Reaper, Death Cavalry)"
+cloak_unit = "it can cloak"
+transport_unit = "it carries units"
+advanced_factory = "a factory of tech level 2"
+experimental_factory = "a factory of tech level 3"
+micro_able = "a land unit that gains much from control (kiting, focus fire, pulling back): a score of at least --micro-min in the micro ranking"
+
+[roles]
+aa = "aa"
+air_scout = "air_scout"
+air_torpedo = "air_torpedo"
+anti_heavy = "anti_heavy"
+artillery = "artillery"
+assault = "assault"
+battle_sub = "battle_sub"
+bomb = "bomb"
+bomber = "bomber"
+fighter = "fighter"
+gunship = "gunship"
+heavy_assault = "heavy_assault"
+raider = "raider"
+riot = "riot"
+scout_unit = "scout"
+ship_aa = "ship_aa"
+ship_artillery = "ship_artillery"
+ship_cruiser = "ship_cruiser"
+ship_destroyer = "ship_destroyer"
+ship_frigate = "ship_frigate"
+ship_heavy = "ship_heavy"
+ship_patrol = "ship_patrol"
+ship_raider = "ship_raider"
+skirmisher = "skirmisher"
+sub_hunter = "sub_hunter"
+submarine = "submarine"
+support = "support"
+tower_aa = "tower_aa"
+tower_artillery = "tower_artillery"
+tower_heavy = "tower_heavy"
+tower_light = "tower_light"
+tower_naval = "tower_naval"
+tower_naval_aa = "tower_naval_aa"
+tower_torpedo = "tower_torpedo"
+
+[groups]
+advanced_aircraft_plant = ["armaap", "armhaapuw", "coraap", "corhaapuw", "legaap"]
+advanced_bot_lab = ["armalab", "coralab", "legalab"]
+advanced_construction_aircraft = ["armaca", "coraca", "legaca"]
+advanced_construction_bot = ["armack", "corack", "legack"]
+advanced_construction_sub = ["armacsub", "coracsub"]
+advanced_construction_turret = ["armnanotc2plat", "armnanotct2", "cornanotc2plat", "cornanotct2", "legnanotct2", "legnanotct2plat"]
+advanced_construction_vehicle = ["armacv", "coracv", "legacv"]
+advanced_energy_converter = ["armmmkr", "cormmkr", "legadveconv"]
+advanced_fusion_reactor = ["armafus", "corafus", "legafus"]
+advanced_geothermal_powerplant = ["armageo", "armuwageo", "corageo", "coruwageo", "legageo"]
+advanced_metal_extractor = ["armmoho", "cormoho", "legmoho"]
+advanced_metal_fortifier = ["legmohocon", "legmohoconct", "legmohoconin"]
+advanced_radar_tower = ["armarad", "corarad", "legarad"]
+advanced_shipyard = ["armasy", "corasy", "legadvshipyard"]
+advanced_solar_collector = ["armadvsol", "coradvsol", "legadvsol"]
+advanced_sonar_station = ["armason", "corason"]
+advanced_vehicle_plant = ["armavp", "coravp", "legavp"]
+aircraft_plant = ["armap", "corap"]
+amphibious_complex = ["armamsub", "coramsub", "legamphlab"]
+attack_drone = ["armdrone", "cordrone"]
+beholder = ["armeyes", "coreyes"]
+bot_lab = ["armlab", "corlab", "leglab"]
+butler = ["armfark", "armhack"]
+construction_aircraft = ["armca", "corca", "legca"]
+construction_bot = ["armck", "corck", "legck"]
+construction_hovercraft = ["armch", "corch", "legch"]
+construction_seaplane = ["armcsa", "corcsa", "legspcon"]
+construction_ship = ["armcs", "corcs", "legnavyconship"]
+construction_turret = ["armnanotc", "cornanotc", "legnanotc"]
+construction_vehicle = ["armcv", "corcv", "legcv"]
+consul = ["armconsul", "armhacv"]
+depth_charge_drone = ["armtdrone", "cortdrone"]
+dragons_teeth = ["armdrag", "cordrag", "legdrag"]
+energy_converter = ["armmakr", "cormakr", "legeconv"]
+energy_storage = ["armestor", "corestor", "legestor"]
+experimental_aircraft_plant = ["armhaap", "corhaap"]
+experimental_bot_lab = ["armhalab", "corhalab"]
+experimental_construction_aircraft = ["armhaca", "corhaca"]
+experimental_gantry = ["armshltx", "armshltxuw", "corgant", "corgantuw", "leggant", "leggantuw"]
+experimental_shipyard = ["armhasy", "corhasy"]
+experimental_vehicle_plant = ["armhavp", "corhavp"]
+fortification_wall = ["armfort", "corfort", "legforti"]
+fortifier = ["legmohobp", "legmohobpct"]
+fusion_reactor = ["armfus", "corfus", "legfus"]
+geothermal_powerplant = ["armgeo", "corgeo", "leggeo"]
+gun_platform = ["armgplat", "corgplat"]
+hardened_energy_storage = ["armuwadves", "coruwadves", "legadvestore"]
+hardened_metal_storage = ["armuwadvms", "coruwadvms", "legamstor"]
+haven = ["armantiship", "armcarry"]
+heavy_mine = ["armfmine3", "armmine3", "corfmine3", "cormine3", "legmine3"]
+hovercraft_platform = ["armhp", "corhp", "leghp"]
+juno = ["armjuno", "corjuno", "legjuno"]
+legion_heavy_drone = ["legheavydrone", "legheavydronesmall"]
+light_mine = ["armmine1", "cormine1", "legmine1"]
+medium_mine = ["armmine2", "cormine2", "cormine4", "legmine2"]
+metal_extractor = ["armmex", "cormex", "legmex"]
+metal_storage = ["armmstor", "cormstor", "legmstor"]
+naval_advanced_energy_converter = ["armuwmmm", "coruwmmm", "leganavaleconv"]
+naval_advanced_metal_extractor = ["armuwmme", "coruwmme"]
+naval_construction_turret = ["armnanotcplat", "cornanotcplat", "legnanotcplat"]
+naval_energy_converter = ["armfmkr", "corfmkr", "legfeconv"]
+naval_energy_storage = ["armuwes", "coruwes", "leguwestore"]
+naval_fusion_reactor = ["armuwfus", "coruwfus", "leganavalfusion"]
+naval_hovercraft_platform = ["armfhp", "corfhp"]
+naval_metal_storage = ["armuwms", "coruwms", "leguwmstore"]
+naval_pinpointer = ["armfatf", "corfatf", "leganavalpinpointer"]
+naval_radar_sonar_tower = ["armfrad", "corfrad", "legfrad"]
+oasis = ["corantiship", "corcarry"]
+offshore_geothermal_powerplant = ["armuwgeo", "coruwgeo", "leguwgeo"]
+pathfinder = ["corhacs", "cormls"]
+pinpointer = ["armtarg", "cortarg", "legtarg"]
+printer = ["corhacv", "corprinter", "corvac"]
+radar_tower = ["armrad", "corrad", "legrad"]
+seaplane_platform = ["armplat", "corplat"]
+sharks_teeth = ["armfdrag", "corfdrag", "legfdrag"]
+shipyard = ["armsy", "corsy", "legsy"]
+solar_collector = ["armsolar", "corsolar", "legsolar"]
+sonar_station = ["armsonar", "corsonar"]
+tidal_generator = ["armtide", "cortide", "legtide"]
+twitcher = ["corfast", "corhack"]
+vehicle_plant = ["armvp", "corvp", "legvp"]
+voyager = ["armhacs", "armmls"]
+wind_turbine = ["armwin", "corwin", "legwin"]
+
+[units]
+armaak = { kind = "archangel", name = "Archangel", caps = ["armada", "tier2", "anti_air"], half_turn_s = 0.93 }
+armaap = { kind = "advanced_aircraft_plant_armaap", name = "Advanced Aircraft Plant", caps = ["armada", "tier2", "advanced_factory"] }
+armaas = { kind = "dragonslayer", name = "Dragonslayer", caps = ["armada", "tier2", "anti_air"], half_turn_s = 2.697 }
+armaca = { kind = "armada_advanced_construction_aircraft", name = "Advanced Construction Aircraft", caps = ["armada", "tier2", "air_unit", "repair_unit"], half_turn_s = 4.551 }
+armack = { kind = "armada_advanced_construction_bot", name = "Advanced Construction Bot", caps = ["armada", "tier2", "repair_unit"], half_turn_s = 0.959 }
+armacsub = { kind = "armada_advanced_construction_sub", name = "Advanced Construction Sub", caps = ["armada", "tier2", "repair_unit"], half_turn_s = 2.697 }
+armacv = { kind = "armada_advanced_construction_vehicle", name = "Advanced Construction Vehicle", caps = ["armada", "tier2", "repair_unit"], half_turn_s = 2.738 }
+armadvsol = { kind = "armada_advanced_solar_collector", name = "Advanced Solar Collector", caps = ["armada", "tier1"] }
+armafus = { kind = "armada_advanced_fusion_reactor", name = "Advanced Fusion Reactor", caps = ["armada", "tier2"] }
+armageo = { kind = "advanced_geothermal_powerplant_armageo", name = "Advanced Geothermal Powerplant", caps = ["armada", "tier2"] }
+armah = { kind = "sweeper", name = "Sweeper", caps = ["armada", "tier1", "anti_air", "sonar_unit"], half_turn_s = 2.229 }
+armalab = { kind = "armada_advanced_bot_lab", name = "Advanced Bot Lab", caps = ["armada", "tier2", "advanced_factory"] }
+armamb = { kind = "rattlesnake", name = "Rattlesnake", caps = ["armada", "tier2", "cloak_unit"] }
+armamd = { kind = "citadel", name = "Citadel", caps = ["armada", "tier2"] }
+armamex = { kind = "twilight", name = "Twilight", caps = ["armada", "tier1", "cloak_unit"] }
+armamph = { kind = "platypus", name = "Platypus", caps = ["armada", "tier2", "anti_air", "micro_able"], half_turn_s = 2.159 }
+armamsub = { kind = "armada_amphibious_complex", name = "Amphibious Complex", caps = ["armada", "tier1"] }
+armanac = { kind = "crocodile", name = "Crocodile", caps = ["armada", "tier1"], half_turn_s = 2.081 }
+armanavaldefturret = { kind = "liquifier", name = "Liquifier", caps = ["cortex", "tier2"] }
+armanni = { kind = "pulsar", name = "Pulsar", caps = ["armada", "tier2"] }
+armantiship = { kind = "haven_armantiship", name = "Haven", caps = ["armada", "tier2", "radar_unit", "sonar_unit"], half_turn_s = 6.068 }
+armap = { kind = "armada_aircraft_plant", name = "Aircraft Plant", caps = ["armada", "tier1"] }
+armarad = { kind = "armada_advanced_radar_tower", name = "Advanced Radar Tower", caps = ["armada", "tier2", "radar_unit"] }
+armart = { kind = "shellshocker", name = "Shellshocker", caps = ["armada", "tier1"], half_turn_s = 2.774 }
+armaser = { kind = "smuggler", name = "Smuggler", caps = ["armada", "tier2", "jammer_unit"], half_turn_s = 0.909 }
+armason = { kind = "armada_advanced_sonar_station", name = "Advanced Sonar Station", caps = ["armada", "tier2", "sonar_unit"] }
+armasy = { kind = "armada_advanced_shipyard", name = "Advanced Shipyard", caps = ["armada", "tier2", "advanced_factory"] }
+armatl = { kind = "moray", name = "Moray", caps = ["armada", "tier2", "sonar_unit"] }
+armatlas = { kind = "stork", name = "Stork", caps = ["armada", "tier1", "air_unit", "transport_unit"], half_turn_s = 1.986 }
+armavp = { kind = "armada_advanced_vehicle_plant", name = "Advanced Vehicle Plant", caps = ["armada", "tier2", "advanced_factory"] }
+armawac = { kind = "oracle", name = "Oracle", caps = ["armada", "tier2", "air_unit", "radar_unit", "sonar_unit"] }
+armbanth = { kind = "titan", name = "Titan", caps = ["armada", "tier3"], half_turn_s = 2.185 }
+armbats = { kind = "dreadnought", name = "Dreadnought", caps = ["armada", "tier2"], half_turn_s = 6.068 }
+armbeamer = { kind = "beamer", name = "Beamer", caps = ["armada", "tier1"] }
+armbeaver = { kind = "beaver", name = "Beaver", caps = ["armada", "tier1", "repair_unit"], half_turn_s = 3.512 }
+armblade = { kind = "hornet", name = "Hornet", caps = ["armada", "tier2", "air_unit"], half_turn_s = 1.517 }
+armbrawl = { kind = "roughneck", name = "Roughneck", caps = ["armada", "tier2", "air_unit"], half_turn_s = 1.365 }
+armbrtha = { kind = "basilica", name = "Basilica", caps = ["armada", "tier2"] }
+armbull = { kind = "bull", name = "Bull", caps = ["armada", "tier2"], half_turn_s = 2.993 }
+armca = { kind = "armada_construction_aircraft", name = "Construction Aircraft", caps = ["armada", "tier1", "air_unit", "repair_unit"], half_turn_s = 4.551 }
+armcarry = { kind = "haven_armcarry", name = "Haven", caps = ["armada", "tier2", "radar_unit", "sonar_unit"], half_turn_s = 6.068 }
+armch = { kind = "armada_construction_hovercraft", name = "Construction Hovercraft", caps = ["armada", "tier1", "repair_unit"], half_turn_s = 2.57 }
+armcir = { kind = "chainsaw", name = "Chainsaw", caps = ["armada", "tier1", "anti_air"] }
+armck = { kind = "armada_construction_bot", name = "Construction Bot", caps = ["armada", "tier1", "repair_unit"], half_turn_s = 0.863 }
+armckfus = { kind = "cloakable_fusion_reactor", name = "Cloakable Fusion Reactor", caps = ["armada", "tier2", "cloak_unit"] }
+armclaw = { kind = "dragons_claw", name = "Dragon's Claw", caps = ["armada", "tier1", "jammer_unit"] }
+armcom = { kind = "armada_commander", name = "Armada Commander", caps = ["armada", "tier1", "sonar_unit", "repair_unit", "cloak_unit"], half_turn_s = 0.951 }
+armconsul = { kind = "consul_armconsul", name = "Consul", caps = ["armada", "tier2", "repair_unit"], half_turn_s = 1.72 }
+armcroc = { kind = "turtle", name = "Turtle", caps = ["armada", "tier2", "anti_air", "sonar_unit", "micro_able"], half_turn_s = 3.034 }
+armcrus = { kind = "paladin", name = "Paladin", caps = ["armada", "tier2", "sonar_unit"], half_turn_s = 4.045 }
+armcs = { kind = "armada_construction_ship", name = "Construction Ship", caps = ["armada", "tier1", "repair_unit"], half_turn_s = 2.697 }
+armcsa = { kind = "armada_construction_seaplane", name = "Construction Seaplane", caps = ["armada", "tier1", "air_unit", "repair_unit"], half_turn_s = 4.551 }
+armcv = { kind = "armada_construction_vehicle", name = "Construction Vehicle", caps = ["armada", "tier1", "repair_unit"], half_turn_s = 2.511 }
+armdecade = { kind = "dolphin", name = "Dolphin", caps = ["armada", "tier1"], half_turn_s = 2.427 }
+armdecom = { kind = "armada_decoy_commander", name = "Armada Decoy Commander", caps = ["armada", "tier2", "sonar_unit", "repair_unit", "cloak_unit"], half_turn_s = 0.951 }
+armdf = { kind = "decoy_fusion_reactor", name = "Decoy Fusion Reactor", caps = ["armada", "tier2"] }
+armdfly = { kind = "abductor", name = "Abductor", caps = ["armada", "tier2", "air_unit", "transport_unit"], half_turn_s = 2.601 }
+armdl = { kind = "anemone", name = "Anemone", caps = ["armada", "tier1", "sonar_unit"] }
+armdrag = { kind = "armada_dragons_teeth", name = "Dragon's Teeth", caps = ["armada", "tier1"] }
+armdrone = { kind = "armada_attack_drone", name = "Attack Drone", caps = ["armada", "tier1", "air_unit"], half_turn_s = 1.092 }
+armdronecarry = { kind = "nexus", name = "Nexus", caps = ["armada", "tier2", "anti_air", "sonar_unit"], half_turn_s = 6.068 }
+armemp = { kind = "paralyzer", name = "Paralyzer", caps = ["armada", "tier2"] }
+armepoch = { kind = "epoch", name = "Epoch", caps = ["armada", "tier2", "anti_air"], half_turn_s = 8.091 }
+armestor = { kind = "armada_energy_storage", name = "Energy Storage", caps = ["armada", "tier1"] }
+armexcalibur = { kind = "excalibur", name = "Excalibur", caps = ["armada", "tier2", "sonar_unit"], half_turn_s = 2.023 }
+armeyes = { kind = "armada_beholder", name = "Beholder", caps = ["armada", "tier1", "cloak_unit"] }
+armfark = { kind = "butler_armfark", name = "Butler", caps = ["armada", "tier2", "repair_unit"], half_turn_s = 0.863 }
+armfast = { kind = "sprinter", name = "Sprinter", caps = ["armada", "tier2", "micro_able"], half_turn_s = 0.664 }
+armfatf = { kind = "armada_naval_pinpointer", name = "Naval Pinpointer", caps = ["armada", "tier2"] }
+armfav = { kind = "rover", name = "Rover", caps = ["armada", "tier1"], half_turn_s = 1.673 }
+armfboy = { kind = "fatboy", name = "Fatboy", caps = ["armada", "tier2"], half_turn_s = 2.968 }
+armfdrag = { kind = "armada_sharks_teeth", name = "Shark's Teeth", caps = ["armada", "tier1"] }
+armferret = { kind = "ferret", name = "Ferret", caps = ["armada", "tier1", "anti_air", "cloak_unit"] }
+armfflak = { kind = "naval_arbalest", name = "Naval Arbalest", caps = ["armada", "tier2", "anti_air"] }
+armfgate = { kind = "aurora", name = "Aurora", caps = ["armada", "tier2"] }
+armfhlt = { kind = "manta", name = "Manta", caps = ["armada", "tier1"] }
+armfhp = { kind = "armada_naval_hovercraft_platform", name = "Naval Hovercraft Platform", caps = ["armada", "tier1"] }
+armfido = { kind = "hound", name = "Hound", caps = ["armada", "tier2"], half_turn_s = 1.214 }
+armfig = { kind = "falcon", name = "Falcon", caps = ["armada", "tier1", "air_unit", "fighter_air", "anti_air"] }
+armflak = { kind = "arbalest", name = "Arbalest", caps = ["armada", "tier2", "anti_air"] }
+armflash = { kind = "blitz", name = "Blitz", caps = ["armada", "tier1"], half_turn_s = 2.008 }
+armflea = { kind = "tick", name = "Tick", caps = ["armada", "tier1"], half_turn_s = 0.604 }
+armfmine3 = { kind = "heavy_mine_armfmine3", name = "Heavy Mine", caps = ["armada", "tier1", "cloak_unit"] }
+armfmkr = { kind = "armada_naval_energy_converter", name = "Naval Energy Converter", caps = ["armada", "tier1"] }
+armfort = { kind = "armada_fortification_wall", name = "Fortification Wall", caps = ["armada", "tier2"] }
+armfrad = { kind = "armada_naval_radar_sonar_tower", name = "Naval Radar / Sonar Tower", caps = ["armada", "tier1", "radar_unit", "sonar_unit"] }
+armfrock = { kind = "scumbag", name = "Scumbag", caps = ["armada", "tier1", "anti_air"] }
+armfrt = { kind = "naval_nettle", name = "Naval Nettle", caps = ["armada", "tier1", "anti_air"] }
+armfus = { kind = "armada_fusion_reactor", name = "Fusion Reactor", caps = ["armada", "tier2"] }
+armgate = { kind = "keeper", name = "Keeper", caps = ["armada", "tier2"] }
+armgeo = { kind = "armada_geothermal_powerplant", name = "Geothermal Powerplant", caps = ["armada", "tier1"] }
+armgmm = { kind = "prude", name = "Prude", caps = ["armada", "tier2"] }
+armgplat = { kind = "armada_gun_platform", name = "Gun Platform", caps = ["armada", "tier1"] }
+armgremlin = { kind = "gremlin", name = "Gremlin", caps = ["armada", "tier2", "cloak_unit"], half_turn_s = 1.556 }
+armguard = { kind = "gauntlet", name = "Gauntlet", caps = ["armada", "tier1"] }
+armhaap = { kind = "armada_experimental_aircraft_plant", name = "Experimental Aircraft Plant", caps = ["armada", "tier3", "experimental_factory"] }
+armhaapuw = { kind = "advanced_aircraft_plant_armhaapuw", name = "Advanced Aircraft Plant", caps = ["armada", "tier2", "advanced_factory"] }
+armhaca = { kind = "armada_experimental_construction_aircraft", name = "Experimental Construction Aircraft", caps = ["armada", "tier3", "air_unit", "repair_unit"], half_turn_s = 4.551 }
+armhack = { kind = "butler_armhack", name = "Butler", caps = ["armada", "tier3", "repair_unit"], half_turn_s = 0.863 }
+armhacs = { kind = "voyager_armhacs", name = "Voyager", caps = ["armada", "tier3", "repair_unit"], half_turn_s = 2.697 }
+armhacv = { kind = "consul_armhacv", name = "Consul", caps = ["armada", "tier3", "repair_unit"], half_turn_s = 1.72 }
+armhalab = { kind = "armada_experimental_bot_lab", name = "Experimental Bot Lab", caps = ["armada", "tier3", "experimental_factory"] }
+armham = { kind = "mace", name = "Mace", caps = ["armada", "tier1"], half_turn_s = 0.868 }
+armhasy = { kind = "armada_experimental_shipyard", name = "Experimental Shipyard", caps = ["armada", "tier3", "experimental_factory"] }
+armhavp = { kind = "armada_experimental_vehicle_plant", name = "Experimental Vehicle Plant", caps = ["armada", "tier3", "experimental_factory"] }
+armhawk = { kind = "highwind", name = "Highwind", caps = ["armada", "tier2", "air_unit", "fighter_air", "anti_air"] }
+armhlt = { kind = "overwatch", name = "Overwatch", caps = ["armada", "tier1"] }
+armhp = { kind = "armada_hovercraft_platform", name = "Hovercraft Platform", caps = ["armada", "tier1"] }
+armhvytrans = { kind = "osprey", name = "Osprey", caps = ["armada", "tier1", "air_unit", "transport_unit"], half_turn_s = 1.986 }
+armjam = { kind = "umbra", name = "Umbra", caps = ["armada", "tier2", "jammer_unit"], half_turn_s = 2.163 }
+armjamt = { kind = "sneaky_pete", name = "Sneaky Pete", caps = ["armada", "tier1", "jammer_unit"] }
+armjanus = { kind = "janus", name = "Janus", caps = ["armada", "tier1"], half_turn_s = 4.031 }
+armjeth = { kind = "crossbow", name = "Crossbow", caps = ["armada", "tier1", "anti_air"], half_turn_s = 0.85 }
+armjuno = { kind = "armada_juno", name = "Juno", caps = ["armada", "tier1"] }
+armkam = { kind = "banshee", name = "Banshee", caps = ["armada", "tier1", "air_unit"], half_turn_s = 0.78 }
+armkraken = { kind = "gorgon", name = "Gorgon", caps = ["armada", "tier2"] }
+armlab = { kind = "armada_bot_lab", name = "Bot Lab", caps = ["armada", "tier1"] }
+armlance = { kind = "cormorant", name = "Cormorant", caps = ["armada", "tier2", "air_unit", "bomber_air", "sonar_unit"] }
+armlatnk = { kind = "jaguar", name = "Jaguar", caps = ["armada", "tier2", "anti_air", "micro_able"], half_turn_s = 2.482 }
+armliche = { kind = "liche", name = "Liche", caps = ["armada", "tier2", "air_unit"] }
+armllt = { kind = "sentry", name = "Sentry", caps = ["armada", "tier1"] }
+armlship = { kind = "maelstrom", name = "Maelstrom", caps = ["armada", "tier2", "anti_air"], half_turn_s = 2.427 }
+armlun = { kind = "lunkhead", name = "Lunkhead", caps = ["armada", "tier3", "sonar_unit"], half_turn_s = 4.369 }
+armmakr = { kind = "armada_energy_converter", name = "Energy Converter", caps = ["armada", "tier1"] }
+armmanni = { kind = "starlight", name = "Starlight", caps = ["armada", "tier2"], half_turn_s = 9.042 }
+armmar = { kind = "marauder", name = "Marauder", caps = ["armada", "tier3", "anti_air"], half_turn_s = 1.365 }
+armmark = { kind = "compass", name = "Compass", caps = ["armada", "tier2", "radar_unit"], half_turn_s = 1.881 }
+armmart = { kind = "mauser", name = "Mauser", caps = ["armada", "tier2"], half_turn_s = 4.045 }
+armmav = { kind = "gunslinger", name = "Gunslinger", caps = ["armada", "tier2", "micro_able"], half_turn_s = 0.85 }
+armmercury = { kind = "mercury", name = "Mercury", caps = ["armada", "tier2", "anti_air"] }
+armmerl = { kind = "ambassador", name = "Ambassador", caps = ["armada", "tier2"], half_turn_s = 2.101 }
+armmex = { kind = "armada_metal_extractor", name = "Metal Extractor", caps = ["armada", "tier1"] }
+armmh = { kind = "possum", name = "Possum", caps = ["armada", "tier1"], half_turn_s = 2.324 }
+armmine1 = { kind = "armada_light_mine", name = "Light Mine", caps = ["armada", "tier1", "cloak_unit"] }
+armmine2 = { kind = "armada_medium_mine", name = "Medium Mine", caps = ["armada", "tier1", "cloak_unit"] }
+armmine3 = { kind = "heavy_mine_armmine3", name = "Heavy Mine", caps = ["armada", "tier1", "cloak_unit"] }
+armmls = { kind = "voyager_armmls", name = "Voyager", caps = ["armada", "tier2", "repair_unit"], half_turn_s = 2.697 }
+armmlv = { kind = "groundhog", name = "Groundhog", caps = ["armada", "tier1", "jammer_unit", "repair_unit"], half_turn_s = 1.737 }
+armmmkr = { kind = "armada_advanced_energy_converter", name = "Advanced Energy Converter", caps = ["armada", "tier2"] }
+armmoho = { kind = "armada_advanced_metal_extractor", name = "Advanced Metal Extractor", caps = ["armada", "tier2"] }
+armmship = { kind = "longbow", name = "Longbow", caps = ["armada", "tier2", "anti_air"], half_turn_s = 3.121 }
+armmstor = { kind = "armada_metal_storage", name = "Metal Storage", caps = ["armada", "tier1"] }
+armnanotc = { kind = "armada_construction_turret", name = "Construction Turret", caps = ["armada", "tier1", "repair_unit"] }
+armnanotc2plat = { kind = "advanced_construction_turret_armnanotc2plat", name = "Advanced Construction Turret", caps = ["armada", "tier1", "repair_unit"] }
+armnanotcplat = { kind = "armada_naval_construction_turret", name = "Naval Construction Turret", caps = ["armada", "tier1", "repair_unit"] }
+armnanotct2 = { kind = "advanced_construction_turret_armnanotct2", name = "Advanced Construction Turret", caps = ["armada", "tier1", "repair_unit"] }
+armnavaldefturret = { kind = "cauteriser", name = "Cauteriser", caps = ["armada", "tier1"] }
+armpb = { kind = "pit_bull", name = "Pit Bull", caps = ["armada", "tier2", "cloak_unit"] }
+armpeep = { kind = "blink", name = "Blink", caps = ["armada", "tier1", "air_unit"] }
+armpincer = { kind = "pincer_unit", name = "Pincer", caps = ["armada", "tier1", "sonar_unit"], half_turn_s = 2.744 }
+armplat = { kind = "armada_seaplane_platform", name = "Seaplane Platform", caps = ["armada", "tier1", "sonar_unit"] }
+armpnix = { kind = "blizzard", name = "Blizzard", caps = ["armada", "tier2", "air_unit", "bomber_air"] }
+armpship = { kind = "ellysaw", name = "Ellysaw", caps = ["armada", "tier1"], half_turn_s = 2.913 }
+armpt = { kind = "skater", name = "Skater", caps = ["armada", "tier1", "anti_air", "sonar_unit"], half_turn_s = 2.023 }
+armpw = { kind = "pawn", name = "Pawn", caps = ["armada", "tier1"], half_turn_s = 0.899 }
+armrad = { kind = "armada_radar_tower", name = "Radar Tower", caps = ["armada", "tier1", "radar_unit"] }
+armraz = { kind = "razorback", name = "Razorback", caps = ["armada", "tier3"], half_turn_s = 1.82 }
+armrecl = { kind = "grim_reaper", name = "Grim Reaper", caps = ["armada", "tier1", "sonar_unit", "repair_unit", "resurrect_unit"], half_turn_s = 2.081 }
+armrectr = { kind = "lazarus", name = "Lazarus", caps = ["armada", "tier1", "repair_unit", "resurrect_unit"], half_turn_s = 0.847 }
+armrl = { kind = "nettle", name = "Nettle", caps = ["armada", "tier1", "anti_air"] }
+armrock = { kind = "rocketeer", name = "Rocketeer", caps = ["armada", "tier1"], half_turn_s = 0.859 }
+armroy = { kind = "corsair", name = "Corsair", caps = ["armada", "tier1", "sonar_unit"], half_turn_s = 3.641 }
+armsaber = { kind = "sabre", name = "Sabre", caps = ["armada", "tier1", "air_unit"], half_turn_s = 1.517 }
+armsam = { kind = "whistler", name = "Whistler", caps = ["armada", "tier1", "anti_air"], half_turn_s = 2.952 }
+armsb = { kind = "tsunami", name = "Tsunami", caps = ["armada", "tier1", "air_unit", "bomber_air"] }
+armscab = { kind = "umbrella", name = "Umbrella", caps = ["armada", "tier2"], half_turn_s = 2.309 }
+armsd = { kind = "tracer", name = "Tracer", caps = ["armada", "tier2"] }
+armseadragon = { kind = "seadragon", name = "Seadragon", caps = ["armada", "tier2", "sonar_unit"], half_turn_s = 3.213 }
+armseap = { kind = "puffin", name = "Puffin", caps = ["armada", "tier1", "air_unit", "bomber_air", "sonar_unit"], half_turn_s = 1.517 }
+armseer = { kind = "prophet", name = "Prophet", caps = ["armada", "tier2", "radar_unit"], half_turn_s = 1.805 }
+armsehak = { kind = "horizon", name = "Horizon", caps = ["armada", "tier1", "air_unit", "radar_unit", "sonar_unit"] }
+armserp = { kind = "serpent", name = "Serpent", caps = ["armada", "tier2", "sonar_unit"], half_turn_s = 2.731 }
+armsfig = { kind = "cyclone", name = "Cyclone", caps = ["armada", "tier1", "air_unit", "fighter_air", "anti_air"] }
+armsh = { kind = "seeker", name = "Seeker", caps = ["armada", "tier1", "micro_able"], half_turn_s = 1.707 }
+armshltx = { kind = "experimental_gantry_armshltx", name = "Experimental Gantry", caps = ["armada", "tier3", "experimental_factory"] }
+armshltxuw = { kind = "experimental_gantry_armshltxuw", name = "Experimental Gantry", caps = ["armada", "tier3", "experimental_factory"] }
+armshockwave = { kind = "shockwave", name = "Shockwave", caps = ["armada", "tier2", "cloak_unit"] }
+armsilo = { kind = "armageddon", name = "Armageddon", caps = ["armada", "tier2"] }
+armsjam = { kind = "bermuda", name = "Bermuda", caps = ["armada", "tier2", "jammer_unit"], half_turn_s = 2.697 }
+armsnipe = { kind = "sharpshooter", name = "Sharpshooter", caps = ["armada", "tier2", "cloak_unit", "micro_able"], half_turn_s = 0.71 }
+armsolar = { kind = "armada_solar_collector", name = "Solar Collector", caps = ["armada", "tier1"] }
+armsonar = { kind = "armada_sonar_station", name = "Sonar Station", caps = ["armada", "tier1", "sonar_unit"] }
+armspid = { kind = "webber", name = "Webber", caps = ["armada", "tier2"], half_turn_s = 0.847 }
+armsptk = { kind = "recluse", name = "Recluse", caps = ["armada", "tier2"], half_turn_s = 0.847 }
+armspy = { kind = "ghost", name = "Ghost", caps = ["armada", "tier2", "cloak_unit"], half_turn_s = 0.691 }
+armstil = { kind = "stiletto", name = "Stiletto", caps = ["armada", "tier2", "air_unit", "bomber_air"] }
+armstump = { kind = "stout", name = "Stout", caps = ["armada", "tier1"], half_turn_s = 3.213 }
+armsub = { kind = "eel", name = "Eel", caps = ["armada", "tier1", "sonar_unit"], half_turn_s = 2.276 }
+armsubk = { kind = "barracuda", name = "Barracuda", caps = ["armada", "tier2", "sonar_unit"], half_turn_s = 2.023 }
+armsy = { kind = "armada_shipyard", name = "Shipyard", caps = ["armada", "tier1"] }
+armtarg = { kind = "armada_pinpointer", name = "Pinpointer", caps = ["armada", "tier2"] }
+armtdrone = { kind = "armada_depth_charge_drone", name = "Depth Charge Drone", caps = ["armada", "tier1", "air_unit", "bomber_air", "sonar_unit"], half_turn_s = 1.092 }
+armthor = { kind = "thor", name = "Thor", caps = ["armada", "tier3"], half_turn_s = 6.068 }
+armthund = { kind = "stormbringer", name = "Stormbringer", caps = ["armada", "tier1", "air_unit", "bomber_air"] }
+armtide = { kind = "armada_tidal_generator", name = "Tidal Generator", caps = ["armada", "tier1"] }
+armtl = { kind = "harpoon", name = "Harpoon", caps = ["armada", "tier1", "sonar_unit"] }
+armtorps = { kind = "torpedo_ship", name = "Torpedo Ship", caps = ["armada", "tier1", "sonar_unit"], half_turn_s = 3.31 }
+armtrident = { kind = "trident", name = "Trident", caps = ["armada", "tier2", "sonar_unit"], half_turn_s = 6.068 }
+armuwadves = { kind = "armada_hardened_energy_storage", name = "Hardened Energy Storage", caps = ["armada", "tier2"] }
+armuwadvms = { kind = "armada_hardened_metal_storage", name = "Hardened Metal Storage", caps = ["armada", "tier2"] }
+armuwageo = { kind = "advanced_geothermal_powerplant_armuwageo", name = "Advanced Geothermal Powerplant", caps = ["armada", "tier2"] }
+armuwes = { kind = "armada_naval_energy_storage", name = "Naval Energy Storage", caps = ["armada", "tier1"] }
+armuwfus = { kind = "armada_naval_fusion_reactor", name = "Naval Fusion Reactor", caps = ["armada", "tier2"] }
+armuwgeo = { kind = "armada_offshore_geothermal_powerplant", name = "Offshore Geothermal Powerplant", caps = ["armada", "tier1"] }
+armuwmme = { kind = "armada_naval_advanced_metal_extractor", name = "Naval Advanced Metal Extractor", caps = ["armada", "tier2"] }
+armuwmmm = { kind = "armada_naval_advanced_energy_converter", name = "Naval Advanced Energy Converter", caps = ["armada", "tier2"] }
+armuwms = { kind = "armada_naval_metal_storage", name = "Naval Metal Storage", caps = ["armada", "tier1"] }
+armvader = { kind = "tumbleweed", name = "Tumbleweed", caps = ["armada", "tier2"], half_turn_s = 0.617 }
+armvang = { kind = "vanguard", name = "Vanguard", caps = ["armada", "tier3"], half_turn_s = 4.122 }
+armveil = { kind = "veil", name = "Veil", caps = ["armada", "tier2", "jammer_unit"] }
+armvp = { kind = "armada_vehicle_plant", name = "Vehicle Plant", caps = ["armada", "tier1"] }
+armvulc = { kind = "ragnarok", name = "Ragnarok", caps = ["armada", "tier2"] }
+armwar = { kind = "centurion", name = "Centurion", caps = ["armada", "tier1"], half_turn_s = 1.234 }
+armwin = { kind = "armada_wind_turbine", name = "Wind Turbine", caps = ["armada", "tier1"] }
+armyork = { kind = "shredder", name = "Shredder", caps = ["armada", "tier2", "anti_air"], half_turn_s = 2.731 }
+armzeus = { kind = "welder", name = "Welder", caps = ["armada", "tier2"], half_turn_s = 0.899 }
+coraak = { kind = "manticore", name = "Manticore", caps = ["cortex", "tier2", "anti_air"], half_turn_s = 1.041 }
+coraap = { kind = "advanced_aircraft_plant_coraap", name = "Advanced Aircraft Plant", caps = ["cortex", "tier2", "advanced_factory"] }
+coraca = { kind = "cortex_advanced_construction_aircraft", name = "Advanced Construction Aircraft", caps = ["cortex", "tier2", "air_unit", "repair_unit"], half_turn_s = 4.551 }
+corack = { kind = "cortex_advanced_construction_bot", name = "Advanced Construction Bot", caps = ["cortex", "tier2", "repair_unit"], half_turn_s = 1.016 }
+coracsub = { kind = "cortex_advanced_construction_sub", name = "Advanced Construction Sub", caps = ["cortex", "tier2", "repair_unit"], half_turn_s = 2.833 }
+coracv = { kind = "cortex_advanced_construction_vehicle", name = "Advanced Construction Vehicle", caps = ["cortex", "tier2", "repair_unit"], half_turn_s = 3.009 }
+coradvsol = { kind = "cortex_advanced_solar_collector", name = "Advanced Solar Collector", caps = ["cortex", "tier1"] }
+corafus = { kind = "cortex_advanced_fusion_reactor", name = "Advanced Fusion Reactor", caps = ["cortex", "tier2"] }
+corageo = { kind = "advanced_geothermal_powerplant_corageo", name = "Advanced Geothermal Powerplant", caps = ["cortex", "tier2"] }
+corah = { kind = "birdeater", name = "Birdeater", caps = ["cortex", "tier1", "anti_air", "sonar_unit"], half_turn_s = 2.324 }
+corak = { kind = "grunt", name = "Grunt", caps = ["cortex", "tier1"], half_turn_s = 0.91 }
+coralab = { kind = "cortex_advanced_bot_lab", name = "Advanced Bot Lab", caps = ["cortex", "tier2", "advanced_factory"] }
+coramph = { kind = "duck", name = "Duck", caps = ["cortex", "tier2", "sonar_unit"], half_turn_s = 0.952 }
+coramsub = { kind = "cortex_amphibious_complex", name = "Amphibious Complex", caps = ["cortex", "tier1"] }
+coranavaldefturret = { kind = "orthrus", name = "Orthrus", caps = ["cortex", "tier2"] }
+corantiship = { kind = "oasis_corantiship", name = "Oasis", caps = ["cortex", "tier2", "radar_unit", "sonar_unit"], half_turn_s = 6.068 }
+corap = { kind = "cortex_aircraft_plant", name = "Aircraft Plant", caps = ["cortex", "tier1"] }
+corape = { kind = "wasp", name = "Wasp", caps = ["cortex", "tier2", "air_unit"], half_turn_s = 1.82 }
+corarad = { kind = "cortex_advanced_radar_tower", name = "Advanced Radar Tower", caps = ["cortex", "tier2", "radar_unit"] }
+corarch = { kind = "arrow_storm", name = "Arrow Storm", caps = ["cortex", "tier2", "anti_air"], half_turn_s = 3.208 }
+corason = { kind = "cortex_advanced_sonar_station", name = "Advanced Sonar Station", caps = ["cortex", "tier2", "sonar_unit"] }
+corasy = { kind = "cortex_advanced_shipyard", name = "Advanced Shipyard", caps = ["cortex", "tier2", "advanced_factory"] }
+coratl = { kind = "lamprey", name = "Lamprey", caps = ["cortex", "tier2", "sonar_unit"] }
+coravp = { kind = "cortex_advanced_vehicle_plant", name = "Advanced Vehicle Plant", caps = ["cortex", "tier2", "advanced_factory"] }
+corawac = { kind = "condor", name = "Condor", caps = ["cortex", "tier2", "air_unit", "radar_unit", "sonar_unit"] }
+corban = { kind = "banisher", name = "Banisher", caps = ["cortex", "tier2"], half_turn_s = 4.369 }
+corbats = { kind = "despot", name = "Despot", caps = ["cortex", "tier2"], half_turn_s = 6.171 }
+corbhmth = { kind = "cerberus", name = "Cerberus", caps = ["cortex", "tier2"] }
+corblackhy = { kind = "black_hydra", name = "Black Hydra", caps = ["cortex", "tier2", "anti_air"], half_turn_s = 8.467 }
+corbuzz = { kind = "calamity", name = "Calamity", caps = ["cortex", "tier2"] }
+corbw = { kind = "shuriken", name = "Shuriken", caps = ["cortex", "tier1", "air_unit"], half_turn_s = 0.993 }
+corca = { kind = "cortex_construction_aircraft", name = "Construction Aircraft", caps = ["cortex", "tier1", "air_unit", "repair_unit"], half_turn_s = 4.551 }
+corcan = { kind = "sumo", name = "Sumo", caps = ["cortex", "tier2"], half_turn_s = 0.979 }
+corcarry = { kind = "oasis_corcarry", name = "Oasis", caps = ["cortex", "tier2", "radar_unit", "sonar_unit"], half_turn_s = 6.068 }
+corcat = { kind = "catapult", name = "Catapult", caps = ["cortex", "tier3"], half_turn_s = 2.081 }
+corch = { kind = "cortex_construction_hovercraft", name = "Construction Hovercraft", caps = ["cortex", "tier1", "repair_unit"], half_turn_s = 2.664 }
+corck = { kind = "cortex_construction_bot", name = "Construction Bot", caps = ["cortex", "tier1", "repair_unit"], half_turn_s = 0.909 }
+corcom = { kind = "cortex_commander", name = "Cortex Commander", caps = ["cortex", "tier1", "sonar_unit", "repair_unit", "cloak_unit"], half_turn_s = 0.964 }
+corcrash = { kind = "trasher", name = "Trasher", caps = ["cortex", "tier1", "anti_air"], half_turn_s = 0.854 }
+corcrus = { kind = "buccaneer", name = "Buccaneer", caps = ["cortex", "tier2", "sonar_unit"], half_turn_s = 4.122 }
+corcrwh = { kind = "dragon", name = "Dragon", caps = ["cortex", "tier2", "air_unit", "anti_air"], half_turn_s = 3.641 }
+corcs = { kind = "cortex_construction_ship", name = "Construction Ship", caps = ["cortex", "tier1", "repair_unit"], half_turn_s = 2.79 }
+corcsa = { kind = "cortex_construction_seaplane", name = "Construction Seaplane", caps = ["cortex", "tier1", "air_unit", "repair_unit"], half_turn_s = 4.551 }
+corcut = { kind = "cutlass", name = "Cutlass", caps = ["cortex", "tier1", "air_unit"], half_turn_s = 1.986 }
+corcv = { kind = "cortex_construction_vehicle", name = "Construction Vehicle", caps = ["cortex", "tier1", "repair_unit"], half_turn_s = 2.594 }
+cordecom = { kind = "cortex_decoy_commander", name = "Cortex Decoy Commander", caps = ["cortex", "tier2", "sonar_unit", "repair_unit", "cloak_unit"], half_turn_s = 0.964 }
+cordemon = { kind = "demon", name = "Demon", caps = ["cortex", "tier3", "anti_air"], half_turn_s = 1.799 }
+cordesolator = { kind = "desolator", name = "Desolator", caps = ["cortex", "tier2", "sonar_unit"], half_turn_s = 3.641 }
+cordl = { kind = "jellyfish", name = "Jellyfish", caps = ["cortex", "tier1", "sonar_unit"] }
+cordoom = { kind = "bulwark", name = "Bulwark", caps = ["cortex", "tier2"] }
+cordrag = { kind = "cortex_dragons_teeth", name = "Dragon's Teeth", caps = ["cortex", "tier1"] }
+cordrone = { kind = "cortex_attack_drone", name = "Attack Drone", caps = ["cortex", "tier1", "air_unit"], half_turn_s = 1.214 }
+cordronecarry = { kind = "disperser", name = "Disperser", caps = ["cortex", "tier2", "anti_air", "sonar_unit"], half_turn_s = 6.068 }
+corenaa = { kind = "naval_birdshot", name = "Naval Birdshot", caps = ["cortex", "tier2", "anti_air"] }
+corerad = { kind = "eradicator", name = "Eradicator", caps = ["cortex", "tier1", "anti_air"] }
+corestor = { kind = "cortex_energy_storage", name = "Energy Storage", caps = ["cortex", "tier1"] }
+coresupp = { kind = "supporter", name = "Supporter", caps = ["cortex", "tier1"], half_turn_s = 2.185 }
+coreter = { kind = "obscurer", name = "Obscurer", caps = ["cortex", "tier2", "jammer_unit"], half_turn_s = 1.764 }
+corexp = { kind = "exploiter", name = "Exploiter", caps = ["cortex", "tier1"] }
+coreyes = { kind = "cortex_beholder", name = "Beholder", caps = ["cortex", "tier1", "cloak_unit"] }
+corfast = { kind = "twitcher_corfast", name = "Twitcher", caps = ["cortex", "tier2", "repair_unit"], half_turn_s = 0.785 }
+corfatf = { kind = "cortex_naval_pinpointer", name = "Naval Pinpointer", caps = ["cortex", "tier2"] }
+corfav = { kind = "rascal", name = "Rascal", caps = ["cortex", "tier1"], half_turn_s = 1.456 }
+corfdoom = { kind = "devastator", name = "Devastator", caps = ["cortex", "tier2"] }
+corfdrag = { kind = "cortex_sharks_teeth", name = "Shark's Teeth", caps = ["cortex", "tier1"] }
+corfgate = { kind = "atoll", name = "Atoll", caps = ["cortex", "tier2"] }
+corfhlt = { kind = "coral", name = "Coral", caps = ["cortex", "tier1"] }
+corfhp = { kind = "cortex_naval_hovercraft_platform", name = "Naval Hovercraft Platform", caps = ["cortex", "tier1"] }
+corfink = { kind = "finch", name = "Finch", caps = ["cortex", "tier1", "air_unit"] }
+corflak = { kind = "birdshot", name = "Birdshot", caps = ["cortex", "tier2", "anti_air"] }
+corfmd = { kind = "prevailer", name = "Prevailer", caps = ["cortex", "tier2"] }
+corfmine3 = { kind = "heavy_mine_corfmine3", name = "Heavy Mine", caps = ["cortex", "tier1", "cloak_unit"] }
+corfmkr = { kind = "cortex_naval_energy_converter", name = "Naval Energy Converter", caps = ["cortex", "tier1"] }
+corfort = { kind = "cortex_fortification_wall", name = "Fortification Wall", caps = ["cortex", "tier2"] }
+corfrad = { kind = "cortex_naval_radar_sonar_tower", name = "Naval Radar / Sonar Tower", caps = ["cortex", "tier1", "radar_unit", "sonar_unit"] }
+corfrock = { kind = "janitor", name = "Janitor", caps = ["cortex", "tier1", "anti_air"] }
+corfrt = { kind = "slingshot", name = "Slingshot", caps = ["cortex", "tier1", "anti_air"] }
+corfship = { kind = "brimstone", name = "Brimstone", caps = ["cortex", "tier2", "anti_air"], half_turn_s = 2.57 }
+corfus = { kind = "cortex_fusion_reactor", name = "Fusion Reactor", caps = ["cortex", "tier2"] }
+corgant = { kind = "experimental_gantry_corgant", name = "Experimental Gantry", caps = ["cortex", "tier3", "experimental_factory"] }
+corgantuw = { kind = "experimental_gantry_corgantuw", name = "Experimental Gantry", caps = ["cortex", "tier3", "experimental_factory"] }
+corgarp = { kind = "garpike", name = "Garpike", caps = ["cortex", "tier1", "sonar_unit"], half_turn_s = 2.822 }
+corgate = { kind = "overseer", name = "Overseer", caps = ["cortex", "tier2"] }
+corgator = { kind = "incisor", name = "Incisor", caps = ["cortex", "tier1", "micro_able"], half_turn_s = 2.558 }
+corgeo = { kind = "cortex_geothermal_powerplant", name = "Geothermal Powerplant", caps = ["cortex", "tier1"] }
+corgol = { kind = "tzar", name = "Tzar", caps = ["cortex", "tier2"], half_turn_s = 6.206 }
+corgplat = { kind = "cortex_gun_platform", name = "Gun Platform", caps = ["cortex", "tier1"] }
+corhaap = { kind = "cortex_experimental_aircraft_plant", name = "Experimental Aircraft Plant", caps = ["cortex", "tier3", "experimental_factory"] }
+corhaapuw = { kind = "advanced_aircraft_plant_corhaapuw", name = "Advanced Aircraft Plant", caps = ["cortex", "tier2", "advanced_factory"] }
+corhaca = { kind = "cortex_experimental_construction_aircraft", name = "Experimental Construction Aircraft", caps = ["cortex", "tier3", "air_unit", "repair_unit"], half_turn_s = 4.551 }
+corhack = { kind = "twitcher_corhack", name = "Twitcher", caps = ["cortex", "tier3", "repair_unit"], half_turn_s = 0.785 }
+corhacs = { kind = "pathfinder_corhacs", name = "Pathfinder", caps = ["cortex", "tier3", "repair_unit"], half_turn_s = 2.779 }
+corhacv = { kind = "printer_corhacv", name = "Printer", caps = ["cortex", "tier3", "repair_unit"], half_turn_s = 3.009 }
+corhal = { kind = "halberd", name = "Halberd", caps = ["cortex", "tier1"], half_turn_s = 2.664 }
+corhalab = { kind = "cortex_experimental_bot_lab", name = "Experimental Bot Lab", caps = ["cortex", "tier3", "experimental_factory"] }
+corhasy = { kind = "cortex_experimental_shipyard", name = "Experimental Shipyard", caps = ["cortex", "tier3", "experimental_factory"] }
+corhavp = { kind = "cortex_experimental_vehicle_plant", name = "Experimental Vehicle Plant", caps = ["cortex", "tier3", "experimental_factory"] }
+corhllt = { kind = "twin_guard", name = "Twin Guard", caps = ["cortex", "tier1"] }
+corhlt = { kind = "warden", name = "Warden", caps = ["cortex", "tier1"] }
+corhp = { kind = "cortex_hovercraft_platform", name = "Hovercraft Platform", caps = ["cortex", "tier1"] }
+corhrk = { kind = "arbiter", name = "Arbiter", caps = ["cortex", "tier2"], half_turn_s = 0.861 }
+corhunt = { kind = "watcher", name = "Watcher", caps = ["cortex", "tier1", "air_unit", "radar_unit", "sonar_unit"] }
+corhurc = { kind = "hailstorm", name = "Hailstorm", caps = ["cortex", "tier2", "air_unit", "bomber_air"] }
+corhvytrans = { kind = "hephaestus", name = "Hephaestus", caps = ["cortex", "tier1", "air_unit", "transport_unit"], half_turn_s = 1.986 }
+corint = { kind = "basilisk", name = "Basilisk", caps = ["cortex", "tier2"] }
+corjamt = { kind = "castro", name = "Castro", caps = ["cortex", "tier1", "jammer_unit"] }
+corjugg = { kind = "behemoth", name = "Behemoth", caps = ["cortex", "tier3"], half_turn_s = 8.714 }
+corjuno = { kind = "cortex_juno", name = "Juno", caps = ["cortex", "tier1"] }
+corkarg = { kind = "karganeth", name = "Karganeth", caps = ["cortex", "tier3", "anti_air"], half_turn_s = 2.731 }
+corkorg = { kind = "juggernaut", name = "Juggernaut", caps = ["cortex", "tier3"], half_turn_s = 2.731 }
+corlab = { kind = "cortex_bot_lab", name = "Bot Lab", caps = ["cortex", "tier1"] }
+corlevlr = { kind = "pounder", name = "Pounder", caps = ["cortex", "tier1"], half_turn_s = 3.741 }
+corllt = { kind = "guard", name = "Guard", caps = ["cortex", "tier1"] }
+cormabm = { kind = "saviour", name = "Saviour", caps = ["cortex", "tier2"], half_turn_s = 2.101 }
+cormadsam = { kind = "sam", name = "SAM", caps = ["cortex", "tier1", "anti_air"] }
+cormakr = { kind = "cortex_energy_converter", name = "Energy Converter", caps = ["cortex", "tier1"] }
+cormando = { kind = "commando", name = "Commando", caps = ["cortex", "tier2", "jammer_unit", "repair_unit"], half_turn_s = 0.935 }
+cormart = { kind = "quaker", name = "Quaker", caps = ["cortex", "tier2"], half_turn_s = 4.045 }
+cormaw = { kind = "dragons_maw", name = "Dragon's Maw", caps = ["cortex", "tier1", "jammer_unit"] }
+cormex = { kind = "cortex_metal_extractor", name = "Metal Extractor", caps = ["cortex", "tier1"] }
+cormexp = { kind = "advanced_exploiter", name = "Advanced Exploiter", caps = ["cortex", "tier2"] }
+cormh = { kind = "mangonel", name = "Mangonel", caps = ["cortex", "tier1"], half_turn_s = 2.401 }
+cormine1 = { kind = "cortex_light_mine", name = "Light Mine", caps = ["cortex", "tier1", "cloak_unit"] }
+cormine2 = { kind = "medium_mine_cormine2", name = "Medium Mine", caps = ["cortex", "tier1", "cloak_unit"] }
+cormine3 = { kind = "heavy_mine_cormine3", name = "Heavy Mine", caps = ["cortex", "tier1", "cloak_unit"] }
+cormine4 = { kind = "medium_mine_cormine4", name = "Medium Mine", caps = ["cortex", "tier1", "cloak_unit"] }
+cormist = { kind = "lasher", name = "Lasher", caps = ["cortex", "tier1", "anti_air"], half_turn_s = 2.952 }
+cormls = { kind = "pathfinder_cormls", name = "Pathfinder", caps = ["cortex", "tier2", "repair_unit"], half_turn_s = 2.779 }
+cormlv = { kind = "trapper", name = "Trapper", caps = ["cortex", "tier1", "jammer_unit", "repair_unit"], half_turn_s = 1.851 }
+cormmkr = { kind = "cortex_advanced_energy_converter", name = "Advanced Energy Converter", caps = ["cortex", "tier2"] }
+cormoho = { kind = "cortex_advanced_metal_extractor", name = "Advanced Metal Extractor", caps = ["cortex", "tier2"] }
+cormort = { kind = "sheldon", name = "Sheldon", caps = ["cortex", "tier2"], half_turn_s = 0.865 }
+cormship = { kind = "messenger", name = "Messenger", caps = ["cortex", "tier2", "anti_air"], half_turn_s = 3.121 }
+cormstor = { kind = "cortex_metal_storage", name = "Metal Storage", caps = ["cortex", "tier1"] }
+cormuskrat = { kind = "muskrat", name = "Muskrat", caps = ["cortex", "tier1", "repair_unit"], half_turn_s = 3.641 }
+cornanotc = { kind = "cortex_construction_turret", name = "Construction Turret", caps = ["cortex", "tier1", "repair_unit"] }
+cornanotc2plat = { kind = "advanced_construction_turret_cornanotc2plat", name = "Advanced Construction Turret", caps = ["cortex", "tier1", "repair_unit"] }
+cornanotcplat = { kind = "cortex_naval_construction_turret", name = "Naval Construction Turret", caps = ["cortex", "tier1", "repair_unit"] }
+cornanotct2 = { kind = "advanced_construction_turret_cornanotct2", name = "Advanced Construction Turret", caps = ["cortex", "tier1", "repair_unit"] }
+cornavaldefturret = { kind = "cyclops", name = "Cyclops", caps = ["cortex", "tier1"] }
+cornecro = { kind = "graverobber", name = "Graverobber", caps = ["cortex", "tier1", "repair_unit", "resurrect_unit"], half_turn_s = 0.85 }
+coronager = { kind = "onager", name = "Onager", caps = ["cortex", "tier2", "sonar_unit"], half_turn_s = 2.023 }
+corparrow = { kind = "poison_arrow", name = "Poison Arrow", caps = ["cortex", "tier2", "sonar_unit"], half_turn_s = 2.731 }
+corphantom = { kind = "phantom", name = "Phantom", caps = ["cortex", "tier2", "sonar_unit", "cloak_unit"], half_turn_s = 1.556 }
+corplat = { kind = "cortex_seaplane_platform", name = "Seaplane Platform", caps = ["cortex", "tier1", "sonar_unit"] }
+corprince = { kind = "black_prince", name = "Black Prince", caps = ["cortex", "tier2", "anti_air"], half_turn_s = 8.091 }
+corprinter = { kind = "printer_corprinter", name = "Printer", caps = ["cortex", "tier2", "repair_unit"], half_turn_s = 3.009 }
+corpship = { kind = "riptide", name = "Riptide", caps = ["cortex", "tier1"], half_turn_s = 3.121 }
+corpt = { kind = "herring", name = "Herring", caps = ["cortex", "tier1", "anti_air", "sonar_unit"], half_turn_s = 2.098 }
+corpun = { kind = "agitator", name = "Agitator", caps = ["cortex", "tier1"] }
+corpyro = { kind = "fiend", name = "Fiend", caps = ["cortex", "tier2", "micro_able"], half_turn_s = 0.83 }
+corrad = { kind = "cortex_radar_tower", name = "Radar Tower", caps = ["cortex", "tier1", "radar_unit"] }
+corraid = { kind = "brute", name = "Brute", caps = ["cortex", "tier1"], half_turn_s = 3.31 }
+correap = { kind = "tiger", name = "Tiger", caps = ["cortex", "tier2", "micro_able"], half_turn_s = 3.148 }
+correcl = { kind = "death_cavalry", name = "Death Cavalry", caps = ["cortex", "tier1", "sonar_unit", "repair_unit", "resurrect_unit"], half_turn_s = 2.081 }
+corrl = { kind = "thistle", name = "Thistle", caps = ["cortex", "tier1", "anti_air"] }
+corroach = { kind = "bedbug", name = "Bedbug", caps = ["cortex", "tier2"], half_turn_s = 0.643 }
+corroy = { kind = "oppressor", name = "Oppressor", caps = ["cortex", "tier1", "sonar_unit"], half_turn_s = 3.753 }
+corsala = { kind = "salamander", name = "Salamander", caps = ["cortex", "tier2", "sonar_unit", "micro_able"], half_turn_s = 2.243 }
+corsb = { kind = "dam_buster", name = "Dam Buster", caps = ["cortex", "tier1", "air_unit", "bomber_air"] }
+corscreamer = { kind = "screamer", name = "Screamer", caps = ["cortex", "tier2", "anti_air"] }
+corsd = { kind = "nemesis", name = "Nemesis", caps = ["cortex", "tier2"] }
+corseah = { kind = "skyhook", name = "Skyhook", caps = ["cortex", "tier2", "air_unit", "transport_unit"], half_turn_s = 2.874 }
+corseal = { kind = "alligator", name = "Alligator", caps = ["cortex", "tier2", "sonar_unit"], half_turn_s = 2.243 }
+corseap = { kind = "monsoon", name = "Monsoon", caps = ["cortex", "tier1", "air_unit", "bomber_air", "sonar_unit"], half_turn_s = 1.791 }
+corsent = { kind = "fury", name = "Fury", caps = ["cortex", "tier2", "anti_air"], half_turn_s = 2.731 }
+corsentinel = { kind = "sentinel", name = "Sentinel", caps = ["cortex", "tier2", "sonar_unit"], half_turn_s = 6.068 }
+corsfig = { kind = "bat", name = "Bat", caps = ["cortex", "tier1", "air_unit", "fighter_air", "anti_air"] }
+corsh = { kind = "goon", name = "Goon", caps = ["cortex", "tier1"], half_turn_s = 1.776 }
+corshad = { kind = "whirlwind", name = "Whirlwind", caps = ["cortex", "tier1", "air_unit", "bomber_air"] }
+corshark = { kind = "predator", name = "Predator", caps = ["cortex", "tier2", "sonar_unit"], half_turn_s = 2.023 }
+corshiva = { kind = "shiva", name = "Shiva", caps = ["cortex", "tier3"], half_turn_s = 2.731 }
+corshroud = { kind = "shroud", name = "Shroud", caps = ["cortex", "tier2", "jammer_unit"] }
+corsiegebreaker = { kind = "siegebreaker", name = "Siegebreaker", caps = ["cortex", "tier2"], half_turn_s = 4.369 }
+corsilo = { kind = "apocalypse", name = "Apocalypse", caps = ["cortex", "tier2"] }
+corsjam = { kind = "phantasm", name = "Phantasm", caps = ["cortex", "tier2", "jammer_unit"], half_turn_s = 2.844 }
+corsktl = { kind = "skuttle", name = "Skuttle", caps = ["cortex", "tier2", "cloak_unit"], half_turn_s = 0.847 }
+corsnap = { kind = "cayman", name = "Cayman", caps = ["cortex", "tier1"], half_turn_s = 2.185 }
+corsok = { kind = "cataphract", name = "Cataphract", caps = ["cortex", "tier3", "sonar_unit"], half_turn_s = 3.766 }
+corsolar = { kind = "cortex_solar_collector", name = "Solar Collector", caps = ["cortex", "tier1"] }
+corsonar = { kind = "cortex_sonar_station", name = "Sonar Station", caps = ["cortex", "tier1", "sonar_unit"] }
+corspec = { kind = "deceiver", name = "Deceiver", caps = ["cortex", "tier2", "jammer_unit"], half_turn_s = 1.005 }
+corspy = { kind = "spectre", name = "Spectre", caps = ["cortex", "tier2", "cloak_unit"], half_turn_s = 0.72 }
+corssub = { kind = "kraken", name = "Kraken", caps = ["cortex", "tier2", "sonar_unit"], half_turn_s = 3.413 }
+corstorm = { kind = "aggravator", name = "Aggravator", caps = ["cortex", "tier1"], half_turn_s = 0.861 }
+corsub = { kind = "orca", name = "Orca", caps = ["cortex", "tier1", "sonar_unit"], half_turn_s = 1.82 }
+corsumo = { kind = "mammoth", name = "Mammoth", caps = ["cortex", "tier2"], half_turn_s = 2.968 }
+corsy = { kind = "cortex_shipyard", name = "Shipyard", caps = ["cortex", "tier1"] }
+cortarg = { kind = "cortex_pinpointer", name = "Pinpointer", caps = ["cortex", "tier2"] }
+cortdrone = { kind = "cortex_depth_charge_drone", name = "Depth Charge Drone", caps = ["cortex", "tier1", "air_unit", "bomber_air", "sonar_unit"], half_turn_s = 1.214 }
+cortermite = { kind = "termite", name = "Termite", caps = ["cortex", "tier2", "micro_able"], half_turn_s = 0.899 }
+corthud = { kind = "thug", name = "Thug", caps = ["cortex", "tier1"], half_turn_s = 0.864 }
+cortide = { kind = "cortex_tidal_generator", name = "Tidal Generator", caps = ["cortex", "tier1"] }
+cortitan = { kind = "angler", name = "Angler", caps = ["cortex", "tier2", "air_unit", "bomber_air", "sonar_unit"] }
+cortl = { kind = "urchin", name = "Urchin", caps = ["cortex", "tier1", "sonar_unit"] }
+cortoast = { kind = "persecutor", name = "Persecutor", caps = ["cortex", "tier2"] }
+cortrem = { kind = "tremor", name = "Tremor", caps = ["cortex", "tier2"], half_turn_s = 6.463 }
+cortron = { kind = "catalyst", name = "Catalyst", caps = ["cortex", "tier2"] }
+coruwadves = { kind = "cortex_hardened_energy_storage", name = "Hardened Energy Storage", caps = ["cortex", "tier2"] }
+coruwadvms = { kind = "cortex_hardened_metal_storage", name = "Hardened Metal Storage", caps = ["cortex", "tier2"] }
+coruwageo = { kind = "advanced_geothermal_powerplant_coruwageo", name = "Advanced Geothermal Powerplant", caps = ["cortex", "tier2"] }
+coruwes = { kind = "cortex_naval_energy_storage", name = "Naval Energy Storage", caps = ["cortex", "tier1"] }
+coruwfus = { kind = "cortex_naval_fusion_reactor", name = "Naval Fusion Reactor", caps = ["cortex", "tier2"] }
+coruwgeo = { kind = "cortex_offshore_geothermal_powerplant", name = "Offshore Geothermal Powerplant", caps = ["cortex", "tier1"] }
+coruwmme = { kind = "cortex_naval_advanced_metal_extractor", name = "Naval Advanced Metal Extractor", caps = ["cortex", "tier2"] }
+coruwmmm = { kind = "cortex_naval_advanced_energy_converter", name = "Naval Advanced Energy Converter", caps = ["cortex", "tier2"] }
+coruwms = { kind = "cortex_naval_metal_storage", name = "Naval Metal Storage", caps = ["cortex", "tier1"] }
+corvac = { kind = "printer_corvac", name = "Printer", caps = ["cortex", "tier2", "repair_unit"], half_turn_s = 3.009 }
+corvalk = { kind = "hercules", name = "Hercules", caps = ["cortex", "tier1", "air_unit", "transport_unit"], half_turn_s = 1.986 }
+corvamp = { kind = "nighthawk", name = "Nighthawk", caps = ["cortex", "tier2", "air_unit", "fighter_air", "anti_air"] }
+corveng = { kind = "valiant", name = "Valiant", caps = ["cortex", "tier1", "air_unit", "fighter_air", "anti_air"] }
+corvipe = { kind = "scorpion", name = "Scorpion", caps = ["cortex", "tier2"] }
+corvoyr = { kind = "augur", name = "Augur", caps = ["cortex", "tier2", "radar_unit"], half_turn_s = 1.629 }
+corvp = { kind = "cortex_vehicle_plant", name = "Vehicle Plant", caps = ["cortex", "tier1"] }
+corvrad = { kind = "omen", name = "Omen", caps = ["cortex", "tier2", "radar_unit"], half_turn_s = 3.468 }
+corvroc = { kind = "negotiator", name = "Negotiator", caps = ["cortex", "tier2"], half_turn_s = 2.101 }
+corwin = { kind = "cortex_wind_turbine", name = "Wind Turbine", caps = ["cortex", "tier1"] }
+corwolv = { kind = "wolverine", name = "Wolverine", caps = ["cortex", "tier1"], half_turn_s = 2.344 }
+legaabot = { kind = "toxotai", name = "Toxotai", caps = ["legion", "tier1", "anti_air"], half_turn_s = 0.854 }
+legaap = { kind = "legion_advanced_aircraft_plant", name = "Legion Advanced Aircraft Plant", caps = ["legion", "tier2", "advanced_factory"] }
+legabm = { kind = "aegis", name = "Aegis", caps = ["legion", "tier2"] }
+legaca = { kind = "legion_advanced_construction_aircraft", name = "Advanced Construction Aircraft", caps = ["legion", "tier2", "air_unit", "repair_unit"], half_turn_s = 4.551 }
+legaceb = { kind = "proteus", name = "Proteus", caps = ["legion", "tier2", "repair_unit"], half_turn_s = 1.707 }
+legack = { kind = "legion_advanced_construction_bot", name = "Advanced Construction Bot", caps = ["legion", "tier2", "repair_unit"], half_turn_s = 1.016 }
+legacluster = { kind = "eviscerator", name = "Eviscerator", caps = ["legion", "tier2"] }
+legacv = { kind = "legion_advanced_construction_vehicle", name = "Advanced Construction Vehicle", caps = ["legion", "tier2", "repair_unit"], half_turn_s = 3.009 }
+legadvaabot = { kind = "aquilon", name = "Aquilon", caps = ["legion", "tier2", "anti_air"], half_turn_s = 1.041 }
+legadveconv = { kind = "legion_advanced_energy_converter", name = "Advanced Energy Converter", caps = ["legion", "tier2"] }
+legadvestore = { kind = "legion_hardened_energy_storage", name = "Hardened Energy Storage", caps = ["legion", "tier2"] }
+legadvshipyard = { kind = "legion_advanced_shipyard", name = "Advanced Shipyard", caps = ["legion", "tier2", "advanced_factory"] }
+legadvsol = { kind = "legion_advanced_solar_collector", name = "Advanced Solar Collector", caps = ["legion", "tier1"] }
+legafcv = { kind = "aceso", name = "Aceso", caps = ["legion", "tier2", "repair_unit"], half_turn_s = 1.72 }
+legafigdef = { kind = "ajax", name = "Ajax", caps = ["legion", "tier2", "air_unit", "fighter_air", "anti_air"], half_turn_s = 0.728 }
+legafus = { kind = "legion_advanced_fusion_reactor", name = "Advanced Fusion Reactor", caps = ["legion", "tier2"] }
+legageo = { kind = "legion_advanced_geothermal_powerplant", name = "Advanced Geothermal Powerplant", caps = ["legion", "tier2"] }
+legah = { kind = "alpheus", name = "Alpheus", caps = ["legion", "tier1", "anti_air", "sonar_unit"], half_turn_s = 2.324 }
+legaheattank = { kind = "prometheus", name = "Prometheus", caps = ["legion", "tier2"], half_turn_s = 3.641 }
+legajam = { kind = "erebus", name = "Erebus", caps = ["legion", "tier2", "jammer_unit"] }
+legajamk = { kind = "tiresias", name = "Tiresias", caps = ["legion", "tier2", "jammer_unit"], half_turn_s = 1.005 }
+legalab = { kind = "legion_advanced_bot_lab", name = "Legion Advanced Bot Lab", caps = ["legion", "tier2", "advanced_factory"] }
+legamcluster = { kind = "cleaver", name = "Cleaver", caps = ["legion", "tier2"], half_turn_s = 6.068 }
+legamph = { kind = "telchine", name = "Telchine", caps = ["legion", "tier2", "sonar_unit"], half_turn_s = 2.427 }
+legamphlab = { kind = "legion_amphibious_complex", name = "Amphibious Complex", caps = ["legion", "tier1"] }
+legamphtank = { kind = "cetus", name = "Cetus", caps = ["legion", "tier1", "sonar_unit"], half_turn_s = 2.744 }
+legamstor = { kind = "legion_hardened_metal_storage", name = "Hardened Metal Storage", caps = ["legion", "tier2"] }
+leganavalaaturret = { kind = "fulmen", name = "Fulmen", caps = ["legion", "tier2", "anti_air"] }
+leganavaladvgeo = { kind = "advanced_underwater_geothermal_powerplant", name = "Advanced Underwater Geothermal Powerplant", caps = ["legion", "tier2"] }
+leganavaldefturret = { kind = "ionia", name = "Ionia", caps = ["legion", "tier2"] }
+leganavaleconv = { kind = "legion_naval_advanced_energy_converter", name = "Naval Advanced Energy Converter", caps = ["legion", "tier2"] }
+leganavalfusion = { kind = "legion_naval_fusion_reactor", name = "Naval Fusion Reactor", caps = ["legion", "tier2"] }
+leganavalmex = { kind = "advanced_underwater_metal_extractor", name = "Advanced Underwater Metal Extractor", caps = ["legion", "tier2"] }
+leganavalpinpointer = { kind = "legion_naval_pinpointer", name = "Naval Pinpointer", caps = ["legion", "tier2"] }
+leganavalsonarstation = { kind = "auscultor", name = "Auscultor", caps = ["legion", "tier2", "sonar_unit"] }
+leganavaltorpturret = { kind = "delphinus", name = "Delphinus", caps = ["legion", "tier2", "sonar_unit"] }
+leganavyaaship = { kind = "notus", name = "Notus", caps = ["legion", "tier2", "anti_air"], half_turn_s = 3.413 }
+leganavyantinukecarrier = { kind = "hecate", name = "Hecate", caps = ["legion", "tier2", "sonar_unit"], half_turn_s = 6.068 }
+leganavyantiswarm = { kind = "leocampus", name = "Leocampus", caps = ["legion", "tier2", "anti_air"], half_turn_s = 2.185 }
+leganavyartyship = { kind = "corinth", name = "Corinth", caps = ["legion", "tier2"], half_turn_s = 8.738 }
+leganavybattleship = { kind = "scylla", name = "Scylla", caps = ["legion", "tier2"], half_turn_s = 12.136 }
+leganavybattlesub = { kind = "architeuthis", name = "Architeuthis", caps = ["legion", "tier2", "sonar_unit"], half_turn_s = 3.034 }
+leganavyconsub = { kind = "advanced_construction_submarine", name = "Advanced Construction Submarine", caps = ["legion", "tier2", "repair_unit"], half_turn_s = 2.833 }
+leganavycruiser = { kind = "thalassa", name = "Thalassa", caps = ["legion", "tier2", "sonar_unit"], half_turn_s = 4.045 }
+leganavyengineer = { kind = "artifex", name = "Artifex", caps = ["legion", "tier2", "repair_unit"], half_turn_s = 2.779 }
+leganavyflagship = { kind = "neptune", name = "Neptune", caps = ["legion", "tier2"], half_turn_s = 7.282 }
+leganavyheavysub = { kind = "sphyrna", name = "Sphyrna", caps = ["legion", "tier2", "sonar_unit"], half_turn_s = 3.413 }
+leganavymissileship = { kind = "ultor", name = "Ultor", caps = ["legion", "tier2", "anti_air"], half_turn_s = 3.121 }
+leganavyradjamship = { kind = "dolus", name = "Dolus", caps = ["legion", "tier2", "jammer_unit"], half_turn_s = 3.121 }
+legap = { kind = "legion_drone_plant", name = "Legion Drone Plant", caps = ["legion", "tier1"] }
+legapopupdef = { kind = "chimera", name = "Chimera", caps = ["legion", "tier2"] }
+legarad = { kind = "legion_advanced_radar_tower", name = "Advanced Radar Tower", caps = ["legion", "tier2", "radar_unit"] }
+legaradk = { kind = "euclid", name = "Euclid", caps = ["legion", "tier2", "radar_unit"], half_turn_s = 1.629 }
+legaskirmtank = { kind = "gladiator", name = "Gladiator", caps = ["legion", "tier2"], half_turn_s = 2.427 }
+legaspy = { kind = "eidolon", name = "Eidolon", caps = ["legion", "tier2", "cloak_unit"], half_turn_s = 0.691 }
+legatorpbomber = { kind = "aesacus", name = "Aesacus", caps = ["legion", "tier2", "air_unit", "bomber_air", "sonar_unit"] }
+legatrans = { kind = "hippotes", name = "Hippotes", caps = ["legion", "tier1", "air_unit", "transport_unit"], half_turn_s = 1.986 }
+legavantinuke = { kind = "hera", name = "Hera", caps = ["legion", "tier2"], half_turn_s = 1.986 }
+legavjam = { kind = "cicero", name = "Cicero", caps = ["legion", "tier2", "jammer_unit"], half_turn_s = 2.163 }
+legavp = { kind = "legion_advanced_vehicle_plant", name = "Advanced Vehicle Plant", caps = ["legion", "tier2", "advanced_factory"] }
+legavrad = { kind = "pheme", name = "Pheme", caps = ["legion", "tier2", "radar_unit"], half_turn_s = 1.805 }
+legavroc = { kind = "boreas", name = "Boreas", caps = ["legion", "tier2"], half_turn_s = 2.101 }
+legbal = { kind = "ballista", name = "Ballista", caps = ["legion", "tier1"], half_turn_s = 0.861 }
+legbar = { kind = "barrage", name = "Barrage", caps = ["legion", "tier1"], half_turn_s = 4.551 }
+legbart = { kind = "belcher", name = "Belcher", caps = ["legion", "tier2"], half_turn_s = 0.864 }
+legbastion = { kind = "bastion", name = "Bastion", caps = ["legion", "tier2"] }
+legbombard = { kind = "bombardier", name = "Bombardier", caps = ["legion", "tier2"] }
+legbunk = { kind = "pilum", name = "Pilum", caps = ["legion", "tier3"], half_turn_s = 0.9 }
+legca = { kind = "legion_construction_aircraft", name = "Legion Construction Aircraft", caps = ["legion", "tier1", "air_unit", "repair_unit"], half_turn_s = 4.551 }
+legcar = { kind = "cardea", name = "Cardea", caps = ["legion", "tier1"], half_turn_s = 2.664 }
+legcen = { kind = "phobos", name = "Phobos", caps = ["legion", "tier1"], half_turn_s = 1.365 }
+legch = { kind = "legion_construction_hovercraft", name = "Construction Hovercraft", caps = ["legion", "tier1", "repair_unit"], half_turn_s = 2.664 }
+legcib = { kind = "blindfold", name = "Blindfold", caps = ["legion", "tier1", "air_unit"], half_turn_s = 1.365 }
+legck = { kind = "legion_construction_bot", name = "Legion Construction Bot", caps = ["legion", "tier1", "repair_unit"], half_turn_s = 0.84 }
+legcluster = { kind = "amputator", name = "Amputator", caps = ["legion", "tier1"] }
+legcom = { kind = "legion_commander", name = "Legion Commander", caps = ["legion", "tier1", "anti_air", "sonar_unit", "repair_unit", "cloak_unit"], half_turn_s = 0.951 }
+legctl = { kind = "euryale", name = "Euryale", caps = ["legion", "tier1", "sonar_unit"] }
+legcv = { kind = "legion_construction_vehicle", name = "Legion Construction Vehicle", caps = ["legion", "tier1", "repair_unit"], half_turn_s = 2.455 }
+legdecom = { kind = "legion_decoy_commander", name = "Legion Decoy Commander", caps = ["legion", "tier2", "anti_air", "sonar_unit", "repair_unit", "cloak_unit"], half_turn_s = 0.964 }
+legdeflector = { kind = "soteria", name = "Soteria", caps = ["legion", "tier2"] }
+legdrag = { kind = "legion_dragons_teeth", name = "Dragon's Teeth", caps = ["legion", "tier1"] }
+legdrone = { kind = "legion_drone", name = "Legion Drone", caps = ["legion", "tier1", "air_unit"], half_turn_s = 0.993 }
+legdtr = { kind = "dragons_jaw", name = "Dragon's Jaw", caps = ["legion", "tier1", "jammer_unit"] }
+legeallterrainmech = { kind = "myrmidon", name = "Myrmidon", caps = ["legion", "tier3", "anti_air"], half_turn_s = 4.112 }
+legeconv = { kind = "legion_energy_converter", name = "Energy Converter", caps = ["legion", "tier1"] }
+legeheatraymech = { kind = "sol_invictus", name = "Sol Invictus", caps = ["legion", "tier3", "anti_air"], half_turn_s = 3.034 }
+legehovertank = { kind = "charybdis", name = "Charybdis", caps = ["legion", "tier3", "sonar_unit"], half_turn_s = 3.641 }
+legelrpcmech = { kind = "astraeus", name = "Astraeus", caps = ["legion", "tier3"], half_turn_s = 4.112 }
+legerailtank = { kind = "daedalus", name = "Daedalus", caps = ["legion", "tier3"], half_turn_s = 4.648 }
+legeshotgunmech = { kind = "praetorian", name = "Praetorian", caps = ["legion", "tier3", "anti_air"], half_turn_s = 1.82 }
+legestor = { kind = "legion_energy_storage", name = "Energy Storage", caps = ["legion", "tier1"] }
+legeyes = { kind = "argus", name = "Argus", caps = ["legion", "tier1", "cloak_unit"] }
+legfdrag = { kind = "legion_sharks_teeth", name = "Shark's Teeth", caps = ["legion", "tier1"] }
+legfeconv = { kind = "legion_naval_energy_converter", name = "Naval Energy Converter", caps = ["legion", "tier1"] }
+legfhive = { kind = "naval_hive", name = "Naval Hive", caps = ["legion", "tier1"] }
+legfhp = { kind = "offshore_hovercraft_platform", name = "Offshore Hovercraft Platform", caps = ["legion", "tier1"] }
+legfig = { kind = "noctua", name = "Noctua", caps = ["legion", "tier1", "air_unit", "fighter_air", "anti_air"], half_turn_s = 1.15 }
+legflak = { kind = "pluto", name = "Pluto", caps = ["legion", "tier2", "anti_air"] }
+legfloat = { kind = "triton", name = "Triton", caps = ["legion", "tier2"], half_turn_s = 3.121 }
+legfmg = { kind = "gelasma", name = "Gelasma", caps = ["legion", "tier1"] }
+legfort = { kind = "tyrannus", name = "Tyrannus", caps = ["legion", "tier2", "air_unit", "anti_air"], half_turn_s = 4.551 }
+legforti = { kind = "legion_fortification_wall", name = "Fortification Wall", caps = ["legion", "tier2"] }
+legfrad = { kind = "legion_naval_radar_sonar_tower", name = "Naval Radar / Sonar Tower", caps = ["legion", "tier1", "radar_unit", "sonar_unit"] }
+legfrl = { kind = "polybolos", name = "Polybolos", caps = ["legion", "tier1", "anti_air"] }
+legfus = { kind = "legion_fusion_reactor", name = "Fusion Reactor", caps = ["legion", "tier2"] }
+leggant = { kind = "experimental_gantry_leggant", name = "Experimental Gantry", caps = ["legion", "tier3", "experimental_factory"] }
+leggantuw = { kind = "experimental_gantry_leggantuw", name = "Experimental Gantry", caps = ["legion", "tier3", "experimental_factory"] }
+leggat = { kind = "decurion", name = "Decurion", caps = ["legion", "tier1"], half_turn_s = 3.641 }
+leggatet3 = { kind = "elysium", name = "Elysium", caps = ["legion", "tier3"] }
+leggeo = { kind = "legion_geothermal_powerplant", name = "Geothermal Powerplant", caps = ["legion", "tier1"] }
+leggob = { kind = "goblin", name = "Goblin", caps = ["legion", "tier1"], half_turn_s = 0.785 }
+leghades = { kind = "alaris", name = "Alaris", caps = ["legion", "tier1"], half_turn_s = 1.916 }
+legheavydrone = { kind = "legion_heavy_drone_legheavydrone", name = "Legion Heavy Drone", caps = ["legion", "tier1", "air_unit"], half_turn_s = 1.456 }
+legheavydronesmall = { kind = "legion_heavy_drone_legheavydronesmall", name = "Legion Heavy Drone", caps = ["legion", "tier1", "air_unit"], half_turn_s = 1.456 }
+leghelios = { kind = "helios", name = "Helios", caps = ["legion", "tier1"], half_turn_s = 2.952 }
+leghive = { kind = "hive", name = "Hive", caps = ["legion", "tier1"] }
+leghp = { kind = "legion_hovercraft_platform", name = "Hovercraft Platform", caps = ["legion", "tier1"] }
+leghrk = { kind = "thanatos", name = "Thanatos", caps = ["legion", "tier2"], half_turn_s = 3.641 }
+leginc = { kind = "incinerator", name = "Incinerator", caps = ["legion", "tier2"], half_turn_s = 9.102 }
+leginf = { kind = "inferno", name = "Inferno", caps = ["legion", "tier2"], half_turn_s = 6.448 }
+leginfestor = { kind = "infestor", name = "Infestor", caps = ["legion", "tier2", "repair_unit"], half_turn_s = 0.899 }
+legionnaire = { kind = "legionnaire", name = "Legionnaire", caps = ["legion", "tier2", "air_unit", "fighter_air", "anti_air"], half_turn_s = 0.728 }
+legjam = { kind = "nyx", name = "Nyx", caps = ["legion", "tier1", "jammer_unit"] }
+legjav = { kind = "javelin", name = "Javelin", caps = ["legion", "tier3", "anti_air"], half_turn_s = 1.82 }
+legjuno = { kind = "legion_juno", name = "Juno", caps = ["legion", "tier1"] }
+legkam = { kind = "martyr", name = "Martyr", caps = ["legion", "tier1", "air_unit", "bomber_air"], half_turn_s = 1.456 }
+legkark = { kind = "karkinos", name = "Karkinos", caps = ["legion", "tier1", "anti_air"], half_turn_s = 1.214 }
+legkeres = { kind = "keres", name = "Keres", caps = ["legion", "tier3"], half_turn_s = 4.965 }
+leglab = { kind = "legion_bot_lab", name = "Legion Bot Lab", caps = ["legion", "tier1"] }
+leglht = { kind = "pharos", name = "Pharos", caps = ["legion", "tier1"] }
+leglob = { kind = "satyr", name = "Satyr", caps = ["legion", "tier1"], half_turn_s = 0.864 }
+leglraa = { kind = "xyston", name = "Xyston", caps = ["legion", "tier2", "anti_air"] }
+leglrpc = { kind = "olympus", name = "Olympus", caps = ["legion", "tier2"] }
+leglts = { kind = "aeolus", name = "Aeolus", caps = ["legion", "tier1", "air_unit", "transport_unit"], half_turn_s = 1.986 }
+leglupara = { kind = "lupara", name = "Lupara", caps = ["legion", "tier1", "anti_air"] }
+legmed = { kind = "medusa", name = "Medusa", caps = ["legion", "tier2"], half_turn_s = 4.965 }
+legmex = { kind = "legion_metal_extractor", name = "Metal Extractor", caps = ["legion", "tier1"] }
+legmg = { kind = "cacophony", name = "Cacophony", caps = ["legion", "tier1"] }
+legmh = { kind = "salacia", name = "Salacia", caps = ["legion", "tier1"], half_turn_s = 2.401 }
+legmine1 = { kind = "legion_light_mine", name = "Light Mine", caps = ["legion", "tier1", "cloak_unit"] }
+legmine2 = { kind = "legion_medium_mine", name = "Medium Mine", caps = ["legion", "tier1", "cloak_unit"] }
+legmine3 = { kind = "legion_heavy_mine", name = "Heavy Mine", caps = ["legion", "tier1", "cloak_unit"] }
+legmineb = { kind = "harbinger", name = "Harbinger", caps = ["legion", "tier2", "air_unit", "bomber_air"], half_turn_s = 1.82 }
+legmlv = { kind = "sapper", name = "Sapper", caps = ["legion", "tier1", "jammer_unit", "repair_unit"], half_turn_s = 1.883 }
+legmoho = { kind = "legion_advanced_metal_extractor", name = "Advanced Metal Extractor", caps = ["legion", "tier2"] }
+legmohobp = { kind = "fortifier_legmohobp", name = "Fortifier", caps = ["legion", "tier2", "advanced_factory"] }
+legmohobpct = { kind = "fortifier_legmohobpct", name = "Fortifier", caps = ["legion", "tier1", "repair_unit"] }
+legmohocon = { kind = "advanced_metal_fortifier_legmohocon", name = "Advanced Metal Fortifier", caps = ["legion", "tier2", "advanced_factory"] }
+legmohoconct = { kind = "advanced_metal_fortifier_legmohoconct", name = "Advanced Metal Fortifier", caps = ["legion", "tier2", "repair_unit"] }
+legmohoconin = { kind = "advanced_metal_fortifier_legmohoconin", name = "Advanced Metal Fortifier", caps = ["legion", "tier2"] }
+legmos = { kind = "mosquito", name = "Mosquito", caps = ["legion", "tier1", "air_unit"], half_turn_s = 0.78 }
+legmrv = { kind = "quickshot", name = "Quickshot", caps = ["legion", "tier2"], half_turn_s = 1.82 }
+legmstor = { kind = "legion_metal_storage", name = "Metal Storage", caps = ["legion", "tier1"] }
+legnanotc = { kind = "legion_construction_turret", name = "Construction Turret", caps = ["legion", "tier1", "repair_unit"] }
+legnanotcplat = { kind = "legion_naval_construction_turret", name = "Naval Construction Turret", caps = ["legion", "tier1", "repair_unit"] }
+legnanotct2 = { kind = "advanced_construction_turret_legnanotct2", name = "Advanced Construction Turret", caps = ["legion", "tier2", "repair_unit"] }
+legnanotct2plat = { kind = "advanced_construction_turret_legnanotct2plat", name = "Advanced Construction Turret", caps = ["legion", "tier2", "repair_unit"] }
+legnap = { kind = "wildfire", name = "Wildfire", caps = ["legion", "tier2", "air_unit", "bomber_air"], half_turn_s = 2.731 }
+legnavaldefturret = { kind = "phorcys", name = "Phorcys", caps = ["legion", "tier1"] }
+legnavyaaship = { kind = "iapetus", name = "Iapetus", caps = ["legion", "tier1", "anti_air"], half_turn_s = 2.427 }
+legnavyartyship = { kind = "octeres", name = "Octeres", caps = ["legion", "tier1"], half_turn_s = 7.282 }
+legnavyconship = { kind = "legion_construction_ship", name = "Construction Ship", caps = ["legion", "tier1", "repair_unit"], half_turn_s = 2.79 }
+legnavydestro = { kind = "syracusia", name = "Syracusia", caps = ["legion", "tier1"], half_turn_s = 3.901 }
+legnavyfrigate = { kind = "argonaut", name = "Argonaut", caps = ["legion", "tier1", "sonar_unit"], half_turn_s = 3.641 }
+legnavyrezsub = { kind = "dionysus", name = "Dionysus", caps = ["legion", "tier1", "sonar_unit", "repair_unit", "resurrect_unit"], half_turn_s = 2.081 }
+legnavyscout = { kind = "hippocampus", name = "Hippocampus", caps = ["legion", "tier1"], half_turn_s = 2.54 }
+legnavysub = { kind = "ketea", name = "Ketea", caps = ["legion", "tier1", "sonar_unit"], half_turn_s = 2.101 }
+legner = { kind = "nereus", name = "Nereus", caps = ["legion", "tier1"], half_turn_s = 1.986 }
+legotter = { kind = "otter", name = "Otter", caps = ["legion", "tier1", "repair_unit"], half_turn_s = 3.641 }
+legperdition = { kind = "perdition", name = "Perdition", caps = ["legion", "tier2"] }
+legphoenix = { kind = "phoenix", name = "Phoenix", caps = ["legion", "tier2", "air_unit", "bomber_air"], half_turn_s = 2.731 }
+legrad = { kind = "legion_radar_tower", name = "Radar Tower", caps = ["legion", "tier1", "radar_unit"] }
+legrail = { kind = "lance", name = "Lance", caps = ["legion", "tier1", "anti_air"], half_turn_s = 4.369 }
+legrampart = { kind = "rampart", name = "Rampart", caps = ["legion", "tier2", "radar_unit", "jammer_unit"] }
+legrezbot = { kind = "zagreus", name = "Zagreus", caps = ["legion", "tier1", "repair_unit", "resurrect_unit"], half_turn_s = 0.85 }
+legrhapsis = { kind = "rhapsis", name = "Rhapsis", caps = ["legion", "tier1", "anti_air"] }
+legrl = { kind = "bramble", name = "Bramble", caps = ["legion", "tier1", "anti_air"] }
+legscout = { kind = "wheelie", name = "Wheelie", caps = ["legion", "tier1"], half_turn_s = 1.456 }
+legsd = { kind = "ichnaea", name = "Ichnaea", caps = ["legion", "tier2"] }
+legsh = { kind = "glaucus", name = "Glaucus", caps = ["legion", "tier1"], half_turn_s = 2.023 }
+legshot = { kind = "phalanx", name = "Phalanx", caps = ["legion", "tier2"], half_turn_s = 0.83 }
+legsilo = { kind = "supernova", name = "Supernova", caps = ["legion", "tier2"] }
+legsnapper = { kind = "snapper", name = "Snapper", caps = ["legion", "tier2"], half_turn_s = 0.662 }
+legsolar = { kind = "legion_solar_collector", name = "Solar Collector", caps = ["legion", "tier1"] }
+legspbomber = { kind = "pyrphoros", name = "Pyrphoros", caps = ["legion", "tier1", "air_unit", "bomber_air"] }
+legspcarrier = { kind = "hecatoncheir", name = "Hecatoncheir", caps = ["legion", "tier1", "air_unit"], half_turn_s = 2.023 }
+legspcon = { kind = "legion_construction_seaplane", name = "Construction Seaplane", caps = ["legion", "tier1", "air_unit", "repair_unit"], half_turn_s = 4.551 }
+legspfighter = { kind = "astrapios", name = "Astrapios", caps = ["legion", "tier1", "air_unit", "fighter_air", "anti_air"] }
+legsplab = { kind = "offshore_seaplane_platform", name = "Offshore Seaplane Platform", caps = ["legion", "tier1", "sonar_unit"] }
+legspradarsonarplane = { kind = "okeanos", name = "Okeanos", caps = ["legion", "tier1", "air_unit", "radar_unit", "sonar_unit"] }
+legspsurfacegunship = { kind = "enyo", name = "Enyo", caps = ["legion", "tier1", "air_unit"], half_turn_s = 1.517 }
+legsptorpgunship = { kind = "ladon", name = "Ladon", caps = ["legion", "tier1", "air_unit", "bomber_air", "sonar_unit"], half_turn_s = 1.517 }
+legsrail = { kind = "arquebus", name = "Arquebus", caps = ["legion", "tier2"], half_turn_s = 1.365 }
+legstarfall = { kind = "starfall", name = "Starfall", caps = ["legion", "tier2"] }
+legstr = { kind = "hoplite", name = "Hoplite", caps = ["legion", "tier2"], half_turn_s = 1.365 }
+legstronghold = { kind = "stronghold", name = "Stronghold", caps = ["legion", "tier2", "air_unit", "transport_unit"], half_turn_s = 2.874 }
+legsy = { kind = "legion_shipyard", name = "Shipyard", caps = ["legion", "tier1"] }
+legtarg = { kind = "legion_pinpointer", name = "Pinpointer", caps = ["legion", "tier2"] }
+legtide = { kind = "legion_tidal_generator", name = "Tidal Generator", caps = ["legion", "tier1"] }
+legtl = { kind = "stheno", name = "Stheno", caps = ["legion", "tier1", "sonar_unit"] }
+leguwestore = { kind = "legion_naval_energy_storage", name = "Naval Energy Storage", caps = ["legion", "tier1"] }
+leguwgeo = { kind = "legion_offshore_geothermal_powerplant", name = "Offshore Geothermal Powerplant", caps = ["legion", "tier1"] }
+leguwmstore = { kind = "legion_naval_metal_storage", name = "Naval Metal Storage", caps = ["legion", "tier1"] }
+legvcarry = { kind = "mantis", name = "Mantis", caps = ["legion", "tier2"], half_turn_s = 3.034 }
+legvenator = { kind = "venator", name = "Venator", caps = ["legion", "tier2", "air_unit", "fighter_air", "anti_air"], half_turn_s = 1.56 }
+legvflak = { kind = "charon", name = "Charon", caps = ["legion", "tier2", "anti_air"], half_turn_s = 2.731 }
+legvp = { kind = "legion_vehicle_plant", name = "Legion Vehicle Plant", caps = ["legion", "tier1"] }
+legwhisper = { kind = "whisper", name = "Whisper", caps = ["legion", "tier2", "air_unit", "radar_unit", "sonar_unit"], half_turn_s = 1.68 }
+legwin = { kind = "legion_wind_turbine", name = "Wind Turbine", caps = ["legion", "tier1"] }

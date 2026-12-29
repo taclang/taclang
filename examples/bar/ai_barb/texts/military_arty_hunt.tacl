@@ -1,0 +1,114 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > arty_hunt: a mobile enemy of long reach that fires at us is hunted by the nearest fighters it outranges,
+-- until they outweigh its guard and the towers that cover it; the surplus is given back. A weak gun alone (a
+-- Shellshocker) gets one fighter, whatever its worth.
+
+tactic arty_hunt(E: enemy) "the outranger hunt at a mobile enemy of long reach that fires at us"
+  grouped
+  priority P0
+  score    bar.arty_task_score
+  wants    main_group: until grp_metal(main_group) >= lg_ar_need(E) of own_unit as: own_lg
+  give by  ar_rank(U) if lg_ar_fit(U, E)  -- a held conquest member only while this shooter reaches its group (conquest_task's shelled)
+  trims
+  leaves   when not lg_ar_fit(U, E)
+  continue while E in arty_hunt_keys(self)
+  -- The nearest first; at a weak gun a nimble fighter counts as nearer, as its swings let the shells miss.
+  with     ar_rank(U: own_unit): elmos tier remembered =
+             (dist(pos(U), enemy_pos(E, remembered)) - bar.lg_ar_nimble_elmos if lg_ar_weak(E) and arc_type(type_of(U));
+              dist(pos(U), enemy_pos(E, remembered)) + ship_rank(U, E) otherwise)
+
+-- The hunters close in fighting until the shooter is well inside their own range. At a weak gun that is alone, or once it
+-- is nearly in range, they walk on instead of stopping at their first shot (they fire as they walk), and a nimble one
+-- swings from side to side on the way and at its place: the shells fall where it would have been.
+-- lg_ar_zig: the hunter swings to the one side; without the mark to the other
+rule lg_ar_hunt "the outranger hunt's members go at the shooter, into their own range of it"
+  when     count(task_units(my_task())) > 0
+  do       mark lg_ar_zig(U) for bar.lg_ar_swing_s + bar.think_s
+             for U in task_units(my_task()) if ar_swings(U) and ar_zig_due(U);
+           move_to(unit: U, to: ar_swing_pt(U))
+             for U in task_units(my_task()) if ar_swings(U) and ar_step_due(U, ar_swing_pt(U));
+           move_to(unit: U, to: ar_place(U))
+             for U in task_units(my_task()) if lg_ar_walks(U, E) and not ar_swings(U)
+                                               and ar_step_due(U, ar_place(U));
+           fight_to(unit: U, to: lg_ar_goal_for(U, E))
+             for U in task_units(my_task()) if not lg_ar_walks(U, E) and m_due(U, lg_ar_goal_for(U, E))
+  tier     remembered
+  priority P0
+  -- A nimble fighter in the range of a gun that stands swings: its next point lies one swing's walk ahead, at its place at
+  -- the nearest, and to one side; the side changes every lg_ar_swing_s. The mark is read from the think after it is set,
+  -- hence think_s more; it is set anew after two swings, when it has ended (set at its end it would be a renewal and never
+  -- end).
+  with     ar_swings(U: own_unit) tier remembered = lg_ar_walks(U, E) and arc_type(type_of(U))
+             and dist(pos(U), enemy_pos(E)) <= lg_ar_type(E).ground_range + bar.lg_ar_walk_elmos
+             and enemy_speed(E) * bar.blip_still_s <= bar.blip_still_elmos
+           ar_zig_due(U: own_unit) = since(lg_ar_zig(U)) = none or since(lg_ar_zig(U)) >= bar.lg_ar_swing_s + bar.lg_ar_swing_s
+           ar_swing_pt(U: own_unit): point tier remembered = rch_pt(U, aside(lg_ar_on_way(U, E, max(lg_ar_place_d(U),
+                                                    dist(pos(U), enemy_pos(E)) - type_of(U).speed * bar.lg_ar_swing_s)),
+                             enemy_pos(E), min(bar.lg_ar_swing_elmos, type_of(U).ground_range * bar.lg_ar_swing_share), ar_side(U)))
+           ar_step_due(U: own_unit, P: point) = due_by(U, P, bar.lg_ar_there_elmos, bar.lg_ar_there_elmos)
+           -- Its place: the middle between lg_ar_close_lo and lg_ar_close of its own range from the gun, on its own
+           -- side.
+           ar_place(U: own_unit): point tier remembered = lg_ar_on_way(U, E, ar_near_d(U))
+           ar_side(U: own_unit): 1 = (1 if lg_ar_zig(U); -1 otherwise)
+           -- A gun that drives off is followed closer by its own way of lg_ar_lead_s: else the hunter, one think late, trails just out
+           -- of its range.
+           ar_near_d(U: own_unit): elmos tier remembered = max(lg_ar_place_d(U) - enemy_speed(E) * bar.lg_ar_lead_s, 0)
+
+query lg_ar_shooter(E: enemy): bool tier remembered =
+    ar_fired
+    and lg_ar_type(E) != none and lg_ar_type(E).speed > 0 and not lg_ar_type(E).air
+    and lg_ar_type(E).ground_range >= bar.lg_ar_min_range_elmos and lg_ar_far(E)
+  -- It fired at us: it hit us, or it has long reach, stands in view and has fire of an unknown shooter within its range.
+  with     ar_fired tier remembered = enemy_hit_s(E) <= bar.lg_ar_hit_s
+             or in_view(E) and enemy_type(E) != none and enemy_type(E).ground_range >= bar.lg_ar_min_range_elmos
+                and blind_fire_near(enemy_pos(E), enemy_type(E).ground_range, bar.lg_ar_hit_s) > 0
+
+-- A ship is no target of this hunt of land units while a land task is there, so it does not block the hunt of a gun on
+-- land.
+query lg_ar_ship(E: enemy): bool tier remembered =
+    enemy_type(E) != none and sea_type(enemy_type(E)) and land_due
+
+query lg_ar_fit_m(E: enemy): metal tier remembered =
+    sum over U in {U in own(combat) : lg_ar_fit(U, E)} of type_of(U).cost
+
+query arty_hunt_keys(Pl: player): set(enemy) tier remembered = {E in {ar_target} : E != none} + ar_lones
+  with     ar_target: enemy tier remembered = ar_kept
+                                                  else argmin over E in {E in enemies() : lg_ar_shooter(E) and not lg_ar_lone(E) and not lg_ar_ship(E) and ar_strong(E)} of enemy_hit_s(E)
+           -- The weak guns that are alone, each a hunt of its own: it fired at us and a fighter fits, or its hunt runs and it is not
+           -- out of sight and silent.
+           ar_lones: set(enemy) tier remembered = {E in enemies() : enemy_hit_s(E) <= bar.lg_ar_keep_s and ar_lone_due(E)
+                               or in_view(E) and ar_lone_due(E)}
+           -- The target (ar_target): the running hunt's own shooter while it is in view or hit us lately and ours are near
+           -- it, so the hunt does not switch between two shooters' volleys; else the one that hit us last.
+           ar_kept: enemy tier remembered = argmin over E in {E in enemies() : live(arty_hunt, E) and not lg_ar_lone(E)
+                                                and lg_ar_type(E) != none and not lg_ar_ship(E)
+                                                and (in_view(E) or enemy_hit_s(E) <= bar.lg_ar_keep_s)  -- a silent one out of sight would block the hunt of the next shooter
+                                                and lg_ar_ours(enemy_pos(E, remembered), lg_ar_hunt_reach(E)) > 0} of enemy_hit_s(E)
+           ar_strong(E: enemy) tier remembered =
+             (lg_ar_fit_m(E) >= lg_ar_need(E)                                 if lg_ar_weak(E);
+              lg_ar_ours(enemy_pos(E), lg_ar_hunt_reach(E)) >= lg_ar_need(E)  otherwise)
+           ar_lone_due(E: enemy) tier remembered = lg_ar_weak(E) and (live(arty_hunt, E) or lg_ar_shooter(E)) and lg_ar_lone(E)
+             and (live(arty_hunt, E) or lg_ar_fit_m(E) > 0)
+
+-- Fit for the hunt: healthy, near, about as fast as the shooter, and outranged by it (a unit that is not outranged can
+-- answer from where it stands).
+define lg_ar_fit(U: own_unit, E: enemy): bool tier remembered =
+    task_fighter(U) and ground_fighter(U) and hp_share(U) >= bar.op_hunt_min_hp and not gsa_off_m(U)
+    and not nh_scout(U)  -- a Tick or Rover is a scout before it is marked as one
+    and (hit_s(U) >= bar.lg_ps_hit_s or key_of(task_of_unit(U), arty_hunt) = E)  -- a unit just hit is stepping back (lg_ps_back) and does not join; a hunter that is hit stays one
+    and unit_within(U, enemy_pos(E), lg_ar_hunt_reach(E))
+    and type_of(U).ground_range + bar.lg_ar_outrange_elmos <= lg_ar_type(E).ground_range
+    and type_of(U).speed >= lg_ar_type(E).speed * lg_ar_share(E)
+    and (not wet_at(enemy_pos(E, remembered)) or any_fit_at(U, enemy_pos(E, remembered)))  -- a shooter in the water is hunted only by those that can get it into their range
+
+-- A weak gun that shells us stands or creeps, so somewhat slower fighters (the Centurion, the Mace) catch it too.
+query lg_ar_share(E: enemy): 1 tier remembered = bar.lg_ar_weak_speed_share if lg_ar_weak(E); bar.lg_ar_speed_share otherwise
+
+-- It walks on to its place whatever it could shoot at on the way.
+query lg_ar_walks(U: own_unit, E: enemy): bool tier remembered =
+    lg_ar_weak(E)
+    and (dist(pos(U), enemy_pos(E)) <= type_of(U).ground_range + bar.lg_ar_walk_elmos or lg_ar_lone(E))
+
+query lg_ar_place_d(U: own_unit): elmos = type_of(U).ground_range * (bar.lg_ar_close + bar.lg_ar_close_lo) * bar.half
+
+query lg_ar_on_way(U: own_unit, E: enemy, D: elmos): point tier remembered = toward(enemy_pos(E), pos(U), D)

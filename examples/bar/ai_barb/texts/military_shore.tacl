@@ -1,0 +1,184 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military: a fleet that holds its sea shells the enemy's base (it needs the fleets, military_lib_armies). Which
+-- buildings the ships can shell from where, whether the fleet by that base holds its sea, the sea attack on the wet
+-- spot by the enemy's start, where the guns stand in it and when it breaks off; the yards' guns (factory_tables.tacl
+-- fac_w0, factory_line.tacl).
+define shl_gun(T: unit_type): bool = mg_ship(T) and T.ground_range >= bar.shl_gun_elmos
+-- the enemy's side, worked out once for the loops below
+query shl_x: point = far_side
+-- The water nearest P, near it; for the enemy's start, which may lie farther from it, a wider look.
+query shl_water(P: point): point kept =
+    area_point(mg_ship_type, mg_ship_site, P, (bar.shl_home_elmos if P = shl_x; bar.shl_in_elmos otherwise)) if P != none and mg_ship_site != none
+-- D out to sea from P, through its nearest water (toward goes on beyond its second place)
+query shl_out(P: point, D: elmos): point kept =
+    (area_point(mg_ship_type, mg_ship_site, toward(P, shl_water(P), max(D, dist(P, shl_water(P)))), bar.sea_snap_elmos) else shl_water(P)) if shl_water(P) != none
+-- A shell's curve passes the hill from there (asked once for each building).
+query shl_line(E: enemy): bool kept tier remembered = arc_clear(kind_type(corsair), shl_out(enemy_pos(E), bar.shl_far_elmos), enemy_pos(E))
+query shl_cand(E: enemy): bool tier remembered =
+    enemy_type(E) != none and enemy_type(E).speed <= 0 and not dmf_dead(E)
+    and (shl_dear(E) or enemy_class(E) = extractor or built_tower(E))
+query shl_dear(E: enemy): bool tier remembered =
+    enemy_type(E).cost >= bar.shl_key_metal or built_tower(E) and enemy_type(E).cost >= bar.shl_tower_metal
+-- One seen again only by radar has no known type.
+query shl_all: set(enemy) tier remembered = {E in enemies(remembered) : enemy_type(E) != none and shl_key(E) and not dmf_dead(E) and not fs_gf_gone(E)}
+query shl_keys: set(enemy) tier remembered = {E in shl_all : shl_dear(E)}
+-- What can hurt a ship by the enemy's shore. One our guns took for dead (shl_fire) counts no more, and neither does a
+-- far gun (lrt_min_range_elmos): it reaches the whole sea and hits no moving ship. shl_tws: the towers among them.
+query shl_foes: set(enemy) tier remembered = {E in sea_foes : not fs_gf_gone(E) and enemy_type(E).ground_range < bar.lrt_min_range_elmos}
+query shl_tws: set(enemy) tier remembered = {T in shl_foes : enemy_type(T).speed <= 0}
+query shl_hot(P: point): metal kept tier remembered =
+    sum over T in {T in shl_tws : dist(enemy_pos(T), P) <= reach_against(enemy_type(T), mg_ship_type)} of enemy_type(T).cost if P != none;
+    0 otherwise
+-- The same where it is strongest on the last six steps (shl_step_elmos) of the fleet's way to the spot S.
+query shl_gate(S: point): metal kept tier remembered = max(max(at(1), at(1 + 1)), max(max(at(1 + 1 + 1), at(1 + 1 + 1 + 1)), max(at(1 + 1 + 1 + 1 + 1), at(1 + 1 + 1 + 1 + 1 + 1))))
+  with     at(N: 1): metal tier remembered = shl_hot(walk_toward(sea_t, S, way_from(S), N * bar.shl_step_elmos))
+-- The guns that count: those of the attack once it has gone in, before it the whole fleet's.
+query shl_force: metal kept =
+    sum over U in {U in cq_pu_fwd(shl_spot) : shl_gun(type_of(U))} of type_of(U).cost if cq_pu_went(shl_spot);
+    shl_guns(shl_a) otherwise
+query shl_spot: point = ary_spot(far_side)  -- the wet spot by the enemy's start
+query shl_a: point = ary_a(shl_spot)                                            -- the fleet that shells
+query shl_guns(A: point): metal kept = sum over U in {U in ary_ships(A) : shl_gun(type_of(U))} of type_of(U).cost
+-- A gun stands this far out: its own range less a margin, never beyond shl_max_elmos.
+query shl_reach(T: unit_type): elmos = min(T.ground_range - bar.shl_inside_elmos, bar.shl_max_elmos)
+query shl_prize(S: point): metal kept tier remembered =
+    sum over E in {E in shl_keys : shl_open(E) and dist(shl_out(enemy_pos(E), bar.shl_far_elmos), S) <= bar.shl_spot_elmos} of enemy_type(E).cost
+query shl_blind: bool = not shl_seen(my_start(self))  -- the enemy's start was not looked at lately
+query shl_new: enemy tier remembered = argmin over E in {E in enemies(remembered) : shl_cand(E) and not shl_key(E) and not shl_no(E)}
+    of (dist(enemy_pos(E), shl_x) if shl_dear(E); bar.beyond_map_elmos + dist(enemy_pos(E), shl_x) otherwise)
+-- The fleet at the enemy's base lacks guns: noted by shl_state, the factories ask it for every type.
+query shl_due: bool = shl_short(my_start(self))
+-- A water factory that draws only guns (factory_tables.tacl fac_w0), and its weight for one.
+query shl_yard(F: own_unit): bool kept = shl_due and type_of(F).water and (some X in options(F) : shl_w(X) > 0 and unit_allowed(X))
+-- A gun is drawn only if it is worth its metal: shl_worth damage a second per metal (one that exists still counts).
+query shl_w(T: unit_type): 1 =
+    w if shl_gun(T) and w >= bar.shl_worth;
+    0 otherwise
+  with     w: 1 = (T.dps * bar.one_s / bar.one_health) / (T.cost / bar.one_metal)
+
+-- shl_key(E): a standing building worth a shell, in reach of water; shl_no(E): looked at and not one
+-- shl_open(E): our guns dare its firing place; shl_ctl(A): the fleet A holds the sea by the enemy's base
+-- shl_fire(E): our guns shell it now (since() is how long); shl_sh(U): this gun did just now
+-- shl_to(S): the wet spot whose targets the next sea attack takes; shl_moved(U): this gun was sent over lately
+-- shl_hold(E): the attack's target since the last think: it stays until it is dead or closed
+rule shl_state "what of the enemy's base the ships can shell from where; whether the fleet there holds its sea, lacks guns and may go"
+  when     ary_done(my_start(self)) and shl_spot != none
+  do       mark shl_key(shl_new) for bar.forever_s if shl_new != none and new_ok;       -- one building a think
+           mark shl_no(shl_new) for bar.forever_s if shl_new != none and not new_ok;
+           mark shl_ctl(shl_a) for bar.sc_mark_s if ary_m(shl_a) >= bar.shl_beat * ary_his(ary_wat(shl_spot)) and ary_m(shl_a) > 0;
+           mark shl_short(my_start(self)) for bar.sc_mark_s if shl_ctl(shl_a) and shl_guns(shl_a) < bar.shl_want_metal
+             and (count(shl_keys) > 0 or shl_blind and shl_water(shl_x) != none);
+           mark shl_open(E) for bar.sc_mark_s for E in shl_keys if shl_force > (0 if cq_pu_went(shl_spot); bar.shl_min_metal otherwise) and (1 if cq_pu_went(shl_spot); bar.shl_dare otherwise) * max(shl_gate(shl_spot), shl_hot(shl_out(enemy_pos(E), bar.shl_far_elmos))) <= shl_force;
+           mark shl_seen(my_start(self)) for bar.shl_seen_s if some U in own(combat) : unit_within(U, shl_x, type_of(U).sight);
+           mark shl_to(shl_spot) for bar.sc_mark_s
+             if shl_ctl(shl_a) and shl_guns(shl_a) >= bar.shl_min_metal and ary_free(shl_a) and not cq_done(shl_spot) and (shl_prize(shl_spot) >= bar.shl_prize_metal or shl_blind)
+             and lfd_lets(shl_spot);  -- a marked place this fleet can take comes first
+           mark shl_hold(shl_tgt(shl_spot)) for bar.sc_mark_s if shl_tgt(shl_spot) != none and cq_pu_went(shl_spot);
+           mark shl_fire(E) for bar.sc_mark_s for E in shl_all if shl_dps(E) > 0;
+           mark fs_gf_dead(E) for bar.fs_gf_drop_s for E in shl_all if shl_gone(E);
+           mark shl_was(U) for bar.sc_mark_s for U in own(combat) if shl_spare(U) and (shl_shoots(U) or shl_job(U));
+           mark shl_bank(shl_sn) for bar.forever_s if shl_sn != none and shl_water(shl_sn) != none;                    -- one spot a think
+           mark shl_bno(shl_sn) for bar.forever_s if shl_sn != none and shl_water(shl_sn) = none;
+           mark shl_eyed(shl_look(A)) for bar.forever_s for A in ary_seas if shl_look(A) != none and shl_there(A);
+           mark shl_shut(shl_aim_at(A)) for bar.cq_unseen_s for A in ary_seas if shl_aim_at(A) != none and shl_barred(A);
+           mark shl_sh(U) for bar.sc_mark_s for U in own(combat) if shl_shoots(U) and shl_at_it(U, shl_mine(U));
+           -- a gun in a sea without an enemy joins the fleet that shells
+           micro_note(unit: U, as: ary_at, at: shl_a) for U in joins;
+           mark shl_moved(U) for bar.shl_stay_s for U in joins
+  tier     remembered
+  priority P3
+  with     new_ok tier remembered = shl_water(enemy_pos(shl_new)) != none and shl_line(shl_new)
+           joins: set(own_unit) = {U in own(combat) : shl_gun(type_of(U)) and shl_ctl(shl_a) and ary_of(U) != none and ary_of(U) != shl_a and not ary_work(ary_of(U)) and not shl_job(U) and not shl_moved(U) and U.idle}
+
+-- Every gun with an enemy building in range shells it from where it is. An attack orders its own guns (cq_pu_go); this
+-- rule those that wait or do smaller work. Keep it a rule of its own: one refused order drops all a rule does,
+-- shl_state's marks with it.
+rule shl_shell "a gun outside the attacks shells what it has in range"
+  do       attack_at(unit: U, at: enemy_pos(shl_mine(U))) for U in own(combat) if shl_spare(U) and shl_shoots(U) and not shl_at_it(U, shl_mine(U));
+           fight_to(unit: U, to: shl_stand(U)) for U in own(combat) if shl_job(U) and not shl_shoots(U) and shl_stand(U) != none and m_order_due(U, shl_stand(U));
+           stop(unit: U) for U in own(combat) if shl_spare(U) and shl_sh(U) and shl_empty(U)
+  tier     remembered
+  priority P3
+
+-- Enemy extractors and small towers near water are no spots of a sea attack (those lie under water) and too cheap for
+-- the shelling of the base: in a sea we hold, the guns without another job take them, the nearest first, no more guns
+-- than its towers ask for. With none known they look once at each metal spot on a beach that nobody has seen lately. A
+-- is a sea, as everywhere.
+-- shl_bank(S): a dry metal spot near water; shl_bno(S): looked at and not one; shl_eyed(S): a gun was there
+-- shl_shut(P): the enemy holds the way to P, asked again after cq_unseen_s
+-- shl_was(U): it shells or is on its way to: navy_go gives it no order meanwhile
+query shl_spare(U: own_unit): bool = shl_gun(type_of(U)) and U.done and (free(U) or owner_priority(U) > 1 + 1 + 1)
+query shl_lone(A: point): set(own_unit) kept = {U in own(combat) : shl_spare(U) and ary_wat(pos(U)) = A}
+query shl_lone_m(A: point): metal kept = sum over U in shl_lone(A) of type_of(U).cost
+query shl_calm(A: point): bool kept tier remembered = count(shl_lone(A)) > 0 and ary_m(A) >= bar.shl_beat * ary_his(A)
+query shl_fits(P: point, A: point): bool kept tier remembered =
+    ary_wat(P) = A and not shl_shut(P) and bar.shl_dare * shl_hot(shl_out(P, bar.shl_far_elmos)) <= shl_lone_m(A)
+query shl_side(A: point): enemy kept tier remembered =
+    argmin over E in {E in shl_all : not shl_dear(E) and shl_fits(enemy_pos(E), A)} of (min over U in shl_lone(A) of dist(pos(U), enemy_pos(E))) if shl_calm(A)
+query shl_sn: point = argmin over S in {S in metal_spots() : not cq_sea(S) and not shl_bank(S) and not shl_bno(S)} of dist(S, shl_x)
+query shl_look(A: point): point kept tier remembered =
+    argmin over S in {S in metal_spots() : shl_bank(S) and not shl_eyed(S) and cq_unknown(S) and shl_fits(S, A)} of (min over U in shl_lone(A) of dist(pos(U), S))
+      if shl_calm(A) and shl_side(A) = none
+query shl_aim_at(A: point): point kept tier remembered = (enemy_pos(shl_side(A)) if shl_side(A) != none; shl_look(A) otherwise)
+query shl_lead(A: point): own_unit kept tier remembered = argmin over U in shl_lone(A) of dist(pos(U), shl_aim_at(A)) if shl_aim_at(A) != none
+-- The nearest gun goes, and as many more as the towers at the firing place ask for.
+query shl_job(U: own_unit): bool kept tier remembered =
+    shl_spare(U) and shl_aim_at(ary_wat(pos(U))) != none
+    and (sum over V in {V in shl_lone(ary_wat(pos(U))) : dist(pos(V), shl_aim_at(ary_wat(pos(U)))) < dist(pos(U), shl_aim_at(ary_wat(pos(U))))} of type_of(V).cost)
+        <= bar.shl_dare * shl_hot(shl_out(shl_aim_at(ary_wat(pos(U))), bar.shl_far_elmos))
+-- Where it stands: its range from a building, near enough to see a spot.
+query shl_stand(U: own_unit): point tier remembered =
+    shl_out(shl_aim_at(ary_wat(pos(U))), (shl_reach(type_of(U)) if shl_side(ary_wat(pos(U))) != none; type_of(U).sight - bar.shl_inside_elmos otherwise))
+query shl_there(A: point): bool tier remembered = shl_lead(A) != none and shl_stand(shl_lead(A)) != none and unit_within(shl_lead(A), shl_stand(shl_lead(A)), bar.mil_arrive_elmos)
+query shl_barred(A: point): bool tier remembered = shl_lead(A) != none and not sea_clear(shl_lead(A), shl_out(shl_aim_at(A), bar.shl_far_elmos))
+
+-- The attack S shells. Its target: the one it has while that is open, else the open one with the shortest way by water
+-- from where the attack gathers.
+query shl_in(S: point): bool = S != none and S = shl_spot and live(pd_push, S) and shl_ctl(ary_a(S))
+query shl_tgt(S: point): enemy kept tier remembered =
+    argmin over E in {E in shl_keys : shl_open(E) and dist(shl_out(enemy_pos(E), bar.shl_far_elmos), S) <= bar.shl_spot_elmos and way(E) != none}
+      of (0 if shl_hold(E) or lfd_bld(E); way(E) otherwise)
+      if shl_in(S)
+  with     way(E: enemy): elmos tier remembered = walk_dist(sea_t, cq_stage(S), shl_out(enemy_pos(E), bar.shl_far_elmos))
+query shl_at(S: point): point kept tier remembered = enemy_pos(shl_tgt(S)) if shl_tgt(S) != none; shl_x if shl_in(S) and shl_blind and shl_force >= bar.shl_min_metal
+-- The guns stand at the firing place, each by its own range; the rest behind it as a screen; with nothing open all go
+-- to the spot itself.
+query shl_go(U: own_unit, S: point): point tier remembered =
+    shl_out(shl_at(S), (shl_reach(type_of(U)) if shl_gun(type_of(U)); bar.shl_far_elmos + bar.shl_screen_elmos otherwise)) if shl_at(S) != none;
+    S otherwise
+-- What the gun U shells: of the targets in its range the attack's, then the one it is at, then the nearest.
+query shl_mine(U: own_unit): enemy kept tier remembered =
+    shl_big(U) else (shl_side(ary_wat(pos(U))) if shl_job(U) and shl_side(ary_wat(pos(U))) != none and dist(pos(U), enemy_pos(shl_side(ary_wat(pos(U))))) <= type_of(U).ground_range)
+query shl_big(U: own_unit): enemy kept tier remembered =
+    argmin over E in {E in shl_keys : in(E)} of (0 if shl_hold(E); bar.one_elmos if shl_at_it(U, E); bar.one_elmos + dist(pos(U), enemy_pos(E)) otherwise)
+      if shl_gun(type_of(U))
+  with     in(E: enemy) tier remembered = dist(pos(U), enemy_pos(E)) <= type_of(U).ground_range
+query shl_shoots(U: own_unit): bool tier remembered = shl_gun(type_of(U)) and U.done and not cq_back(U) and shl_mine(U) != none
+query shl_at_it(U: own_unit, E: enemy): bool tier remembered =
+    current_command(U) = task_attack and command_at(U) != none and dist(command_at(U), enemy_pos(E)) <= bar.shl_at_elmos
+-- A ship's gun reaches farther than it sees: it fires at the building's place, seen or not. One shelled shl_sure times
+-- as long as its health needs, without being seen, counts as dead until we see it again.
+query shl_dps(E: enemy): health / s kept tier remembered =
+    sum over U in {U in own(combat) : shl_shoots(U) and shl_mine(U) = E and shl_at_it(U, E)} of type_of(U).dps
+query shl_gone(E: enemy): bool tier remembered =
+    shl_fire(E) and shl_dps(E) > 0 and since(shl_fire(E)) >= long and last_seen_s(E) >= long
+  with     long: s tier remembered = max(bar.fs_gf_blind_s, bar.shl_sure * enemy_type(E).hp / shl_dps(E))
+-- Its order stands on a place where nothing is known any more.
+query shl_empty(U: own_unit): bool tier remembered =
+    current_command(U) = task_attack and command_at(U) != none
+    and not some E in enemies_near(command_at(U), bar.shl_at_elmos) : not fs_gf_gone(E) and not dmf_dead(E)
+-- Into a tower's reach the guns go together: who comes near it first waits outside until guns worth shl_dare times the
+-- tower, or all the attack has, are as near (read by atk_ahead).
+query shl_waits(U: own_unit, S: point): bool kept tier remembered =
+    shl_in(S) and shl_gun(type_of(U))
+    and some T in {T in shl_tws : enemy_type(T).cost >= bar.shl_tower_metal} :
+            (dist(pos(U), enemy_pos(T)) > reach_against(enemy_type(T), mg_ship_type) and shl_by(U, T)
+             and (sum over V in {V in cq_pu_fwd(S) : shl_gun(type_of(V)) and shl_by(V, T)} of type_of(V).cost)
+                 < min(bar.shl_dare * enemy_type(T).cost, sum over V in {V in cq_pu_fwd(S) : shl_gun(type_of(V))} of type_of(V).cost))
+query shl_by(U: own_unit, T: enemy): bool tier remembered =
+    dist(pos(U), enemy_pos(T)) <= reach_against(enemy_type(T), mg_ship_type) + bar.shl_ring_elmos
+-- It leaves when the enemy's navy in that sea is worth more than the fleet, when what reaches its middle is, or when it
+-- lost half of itself in the last tv_win_s; a moment without a target ends nothing.
+query shl_lost(S: point): bool tier remembered = shl_in(S) and tv_mid(S) != none
+    and (ary_his(ary_wat(S)) > ary_m(ary_a(S)) or (sum over E in {E in shl_foes : dist(enemy_pos(E), tv_mid(S)) <= reach_against(enemy_type(E), mg_ship_type) + bar.trk_pad_elmos} of enemy_type(E).cost) > cq_pu_gm(S)
+         or pkg_dead(S, bar.tv_win_s) >= bar.half * task_peak(pkg_task(S)) and pkg_dead(S, bar.tv_win_s) > 0)

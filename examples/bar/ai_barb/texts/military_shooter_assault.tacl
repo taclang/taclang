@@ -1,0 +1,31 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > shooter_assault, started for a shooter a group cannot answer: every fit fighter round it goes at it
+-- together.
+
+-- The assault holds every fit fighter round the shooter for uf_in_s and ends early when the shooter is gone. It is scored
+-- after every other P0 task; its members carry the leave's tag own_uf.
+tactic shooter_assault(E: enemy) "the assault on a shooter our group cannot answer: every fit fighter round it goes at it together"
+  priority P0
+  score    bar.assault_task_score
+  for      bar.uf_in_s
+  wants    main_group: (as_n) own_unit as: own_uf
+  give by  dist(pos(U), enemy_pos(E, remembered)) if uf_as_fit(U, E)
+  leaves   when not sendable(U) or gsa_off_m(U)
+  continue while uf_as_lives(E)
+  with     as_n: 1 tier remembered = count({U in own(combat) : uf_as_fit(U, E)})
+
+-- The members walk at the shooter's last known place, fighting; the brawlers of many keep moving, as in a push.
+rule uf_go "the assault's members go at the shooter"
+  when     uf_as_lives(E) and count(task_units(my_task())) > 0
+  do       fight_to(unit: U, to: enemy_pos(E)) for U in task_units(my_task()) if not uf_moves(U) and m_due(U, enemy_pos(E));
+           move_to(unit: U, to: mpt(U)) for U in task_units(my_task()) if uf_moves(U) and pkm_due(U, mpt(U))
+  tier     remembered
+  priority P0
+  with     uf_moves(U: own_unit) = count(task_units(my_task())) >= bar.pkm_min_n and pkm_mv(U)
+           mpt(U: own_unit): point tier remembered kept = pkm_pt(U, enemy_pos(E), enemy_pos(E))
+
+query uf_as_lives(E: enemy): bool tier remembered = E in enemies()
+
+define uf_as_fit(U: own_unit, E: enemy): bool tier remembered =
+    uf_as_lives(E) and task_fighter(U) and sendable(U) and not gsa_off_m(U) and unit_is(U, armed_mobile) and not type_of(U).air and not m_scout(U)
+    and unit_within(U, enemy_pos(E), bar.uf_look_elmos) and not ship_waits(U, E)  -- a conquest job's held member is refused by its job's policy

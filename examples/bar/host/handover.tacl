@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The BAR binding's loops per element and the handovers between loops, part of the built-in binding beside bar.tacl and
+-- owners.tacl, loaded for a version whose parameters set `host.handover` to 1 (with `host.owners` 1; without it the
+-- binding is unchanged).
+--
+-- A loop spawned `for q(self)` runs one instance per element of the set q(self), keyed by the element: its forms (those
+-- its `runs` names and those placed `in` it) run once per instance with the key as the loop's parameter.
+--
+-- Grants: a loop `for self` gives units to its child instance keyed K with `claims unit(U, as: T, to: K)` (owners.tacl's
+-- claim_unit gains `to` with this file). The instance holds them while it runs; its ancestors' forms take them back at
+-- any priority; any other form only by a strictly higher priority; only the holder's forms, its ancestors' and higher
+-- priorities order them.
+--
+-- Handovers: an instance's `change ... propose` keeps its own options for its next decide (`proposed`,
+-- `proposal_first`); an option of its parent's authority goes up as a request (an `escalate`, or `decide {O}`), which
+-- wakes the addressee for the next full think; the addressee's forms read `requests()` and answer each with
+-- `answer_request`; a request its addressee did not answer in a think it was due is closed as no answer. The asker
+-- hears `escalation_answered`. `inform r(...)` marks the parent's fact `r` (declared by the texts) for host.inform_s.
+
+binding bar {
+  kind        request: asset;
+  enum        rq_verdict { rq_open, rq_granted, rq_later, rq_refused, rq_none };
+  enum        rq_ask { rq_assets, rq_authority, rq_decide };
+  event       escalated(request),           -- a request was addressed to the loop (it is woken for the next think)
+              informed(),                   -- a child informed the loop (it wakes only where it `wakes on informed`)
+              escalation_answered(request); -- the instance's request was answered (to the asker alone)
+  command     answer_request(request: request, verdict: enum, units: own_unit, for: s, choice: enum, why: enum);
+  query       held_by_child(own_unit): bool "the unit is held by an instance of a loop per element that the evaluating form's loop spawned (a grant or the instance's own claim)",
+              granted(): set(own_unit) "the units the evaluating form's instance holds (its grants and its own claims), ascending",
+              held_here(own_unit): bool "the evaluating form's instance holds the unit",
+              requests(): set(request) "the open requests addressed to the evaluating form's loop, ascending",
+              request_need(request): metal "the sum of the request's `assets` asks",
+              request_place(request): point "the asker's key as a place (a point; an enemy where it was last known; a squad's centre; a unit of ours where it stands)",
+              request_fits(request, own_unit): bool "the unit is of a kind the request asks (own_unit: any)",
+              request_option(request, enum): bool "the request was sent for the option named like the value",
+              request_asks(request, enum): bool "the request asks assets, authority or a decision (rq_assets, rq_authority, rq_decide)",
+              request_age_s(request): s "the seconds since the request was made",
+              request_units(request): set(own_unit) "the units the asker holds now",
+              request_enemy(request): enemy "the asker's key where it is an enemy (else none)",
+              request_point(request): point "the asker's key where it is a point (else none)",
+              request_squad(request): squad "the asker's key where it is a squad (else none)",
+              my_request(enum): request "the evaluating instance's latest request for the option named like the value (none: none)",
+              request_verdict(request): enum "the request's state: rq_open, rq_granted, rq_later, rq_refused, rq_none",
+              request_choice(request, enum): bool "a decide ask was answered with the option named like the value",
+              proposed(enum): bool "the evaluating instance's pending proposal has an option of its own named like the value",
+              proposal_first(enum): bool "the option named like the value is the first of the instance's own options",
+              plan_is(enum): bool "the evaluating instance's plan (its last `change ... to plan`) is named like the value",
+              place_own_value(point): metal "our armed mobile units within host.place_reach_elmos of the point, their metal value by health",
+              place_enemy_value(point, tier): metal "the armed enemies known at the tier within host.place_reach_elmos of the point, their metal value";
+  situation   place in whole { sides self, opponent; anchor point; }
+  metric      force(place, self)            by native place_own_value;
+  metric      force(place, opponent, tier)  by native place_enemy_value;
+}

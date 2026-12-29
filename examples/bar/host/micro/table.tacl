@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The micro layer's per-unit table: what the generic micro rules (repair.tacl, moves.tacl) read about a unit type. This
+-- file is the default: every type the same, as the parameters say. A version tailors the rules to its units by
+-- replacing this file with a generated one of the same queries (its numbers per type in the parameters, read with
+-- `type_param`: below).
+
+-- Retreat below this share of its health in a fight (0: never; a cheap unit is not worth a repairer: it dies or
+-- heals idle before the repair pays).
+query mt_low(T: unit_type): 1 = bar.mr_low if T.cost >= bar.mt_repair_metal; 0 otherwise
+
+-- Out of a fight, repaired below this share.
+query mt_mend(T: unit_type): 1 = bar.mr_mend if T.cost >= bar.mt_repair_metal; 0 otherwise
+
+-- It steps out of the way of slow shots (a fast, quick-turning unit; a slow heavy one loses more fire than it saves).
+query mt_dodges(T: unit_type): bool = T.speed * bar.mt_second_s >= bar.mt_dodge_elmos
+
+-- The time it needs to get clear of a shot's blast (turning and braking from full speed), in tenths of a second (the
+-- binding's time parameters are whole seconds): a shot that passes sooner is not dodged.
+query mt_clear_tenths(T: unit_type): s = bar.mt_clear_tenths_s if T.speed * bar.mt_second_s >= bar.mt_dodge_elmos; bar.mt_clear_tenths_s otherwise
+
+-- It backs off from a shorter-ranged enemy while it reloads.
+query mt_kites(T: unit_type): bool = T.ground_range > 0
+
+-- It waits outside a slow-reloading longer-ranged enemy's reach and dives in during its reload (one goes in as the
+-- bait).
+query mt_baits(T: unit_type): bool = T.speed * bar.mt_second_s >= bar.mt_dodge_elmos
+
+-- (the enemy's side) The radius within which its main ground weapon's blast still does a fair share of a hit (0: no
+-- splash worth spreading against).
+query mt_splash(T: unit_type): elmos = bar.mt_splash_elmos if T.dps > 0; 0 otherwise
+
+-- (the enemy's side) Its shots cannot be dodged (a homing missile, a beam, a fast shell: jinking keeps more than half
+-- of a standing unit's damage); bait and dive is for those only (a dodgeable slow shot is better jinked through).
+query mt_undodgeable(T: unit_type): bool = T.dps > 0
+
+-- A generated table may read its numbers with `type_param`: `type_param(T, tp_low)` is the parameter
+-- bar.tp_low_<T's definition>, else bar.tp_low_default; the fields' names (a generated table declares them):
+--   binding bar { enum tp_field { tp_low, tp_mend, tp_dodge, tp_clear, tp_kite, tp_bait, tp_splash, tp_undodge }; }

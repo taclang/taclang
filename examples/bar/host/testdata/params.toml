@@ -1,0 +1,43 @@
+# The tests' own numbers (not v0's): every key the v0 texts read, with values chosen for the tests.
+# root_s = 1: at 2 the root (stagger phase 0) first runs at think 2 and spawns nothing at
+# the tests' first think (now = 1).
+[bar]
+root_s = 1
+think_s = 1
+opener_extractors = 2
+opener_energy_makers = 1
+factory_elmos = 300
+tower_elmos = 600
+rally_elmos = 800
+base_search_elmos = 500
+energy_per_metal = 5
+energy_low_energy = 100
+energy_parallel = 1
+constructors_max = 3
+constructors_bank_max = 5
+bank_full_share = 0.9
+bank_floor_metal = 300
+factories_max = 2
+help_metal = 50
+float_s = 3
+energy_float_share = 0.9
+spot_hold_s = 30
+blocked_s = 60
+spot_danger_elmos = 500
+factory_queue = 1
+rally_radius_elmos = 300
+wave_size = 3
+wave_s = 60
+base_radius_elmos = 1200
+defend_s = 10
+towers_after_extractors = 4
+towers_max = 2
+commander_low_share = 0.4
+danger_elmos = 600
+retreat_s = 10
+leash_elmos = 1500
+
+[host]
+memory_s = 30
+ordered_s = 30
+spacing_elmos = 16

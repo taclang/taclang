@@ -1,0 +1,67 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > mop_up, started at a cleared enemy starting spot with nothing of the enemy known round it: the fighters there
+-- look for what is left of the enemy.
+
+-- A few of the free fighters nearest C walk a ring round it, and go at whatever comes into view; with his commander known
+-- there, all of them near enough. It ends when the ring is seen or its time is over. The Blinks look there first (mop_at,
+-- military_aircraft.tacl).
+tactic mop_up(C: point) "fighters at a cleared spot near the enemy's start look for what is left round it"
+  priority P1
+  for      bar.mop_s
+  at least bar.cqp_fill_s
+  wants    main_group: (bar.mop_com_n if mop_com(C); bar.mop_n otherwise) own_unit
+  takes    free
+  give by  dist(pos(U), C) if mop_fit(U, C)
+  leaves   when not texts_fit(U)
+  assess
+    continue while mop_foe(C) != none or mop_next(C) != none
+    abort    when count(task_units(my_task())) = 0 or mop_weak(C)
+
+-- mop_seen: a place of the ring that one of ours has looked at
+rule mop_go "the searchers go at an enemy in view, else to the next place of the ring"
+  do       mark mop_seen(P) for bar.mop_rest_s for P in mop_pts(C) if force_near(P, bar.mop_see_elmos) > 0;
+           fight_to(unit: U, to: rch_pt(U, mop_goal)) for U in task_units(my_task()) if mop_goal != none and m_due(U, rch_pt(U, mop_goal))
+  tier     remembered
+  priority P1
+  with     mop_goal: point tier remembered = (enemy_pos(mop_foe(C)) if mop_foe(C) != none; mop_next(C) otherwise)
+
+query mop_fit(U: own_unit, C: point): bool =
+    task_fighter(U) and spl_fit0(U) and texts_fit(U) and not sea_type(type_of(U)) and not cq_back(U) and not rch_miss(U)
+    and unit_within(U, C, bar.mop_take_elmos)
+
+-- His commander is known on land within the search's reach of C, in view or not.
+query mop_com(C: point): bool tier remembered =
+    some E in enemies_near(C, bar.mop_foe_elmos) : enemy_class(E) = commander and not wet_at(enemy_pos(E))
+
+-- Where the search that runs is, for the Blinks.
+query mop_at: point = argmin over K in live_keys(mop_up) of dist(K, far_side)
+
+query mop_new: point tier remembered =
+    argmin over S in {S in metal_spots() : cq_clr(S) and dist(S, far_side) <= bar.win_start_elmos and not left(S) and not rests(S)
+                                       and not mop_weak(S)}
+      of dist(S, far_side) if cq_one and mop_at = none
+  with     left(S: point) tier remembered = some E in m_statics : dist(enemy_pos(E), S) <= bar.cq_on_elmos and not wet_at(enemy_pos(E))
+           rests(S: point) = some K in metal_spots() : dist(K, S) <= bar.mop_ring_elmos and last_started_s(mop_up, K) != none
+                                                       and last_started_s(mop_up, K) < bar.mop_rest_s
+
+-- The enemies known round C, in view or not, outweigh ours there: that is an attack's work, not a search's.
+query mop_weak(C: point): bool tier remembered =
+    enemy_force_near(C, bar.mop_foe_elmos, remembered) > force_near(C, bar.mop_take_elmos)
+
+query mop_foe(C: point): enemy tier remembered =
+    argmin over E in {E in enemies_near(C, bar.mop_foe_elmos) : in_view(E) and not wet_at(enemy_pos(E))
+                                                                and (enemy_type(E) = none or not enemy_type(E).air)} of dist(enemy_pos(E), C)
+
+-- Eight places on a circle round C, every 45 degrees; the next is the one nearest the searchers that nobody has looked at and
+-- that can be walked to, or the ground beside it.
+query mop_pts(C: point): set(point) kept =
+    {toward(C, my_start(self), bar.mop_ring_elmos), away_from(C, my_start(self), bar.mop_ring_elmos),
+     aside(near_pt, C, side, 1), aside(near_pt, C, side, -1), aside(far_pt, C, side, 1), aside(far_pt, C, side, -1),
+     aside(mid_pt, C, bar.mop_ring_elmos, 1), aside(mid_pt, C, bar.mop_ring_elmos, -1)}
+  with     side: elmos = bar.mop_ring_elmos * bar.sn_cos45
+           near_pt: point = toward(C, my_start(self), side)
+           far_pt: point = away_from(C, my_start(self), side)
+           mid_pt: point = toward(C, my_start(self), bar.sn_tiny_elmos)
+query mop_next(C: point): point tier remembered =
+    argmin over P in {P in mop_pts(C) : not mop_seen(P) and area_point(way_t, way_to(C), P, bar.cq_snap_elmos) != none} of dist(P, from)
+  with     from: point = median_of(task_units(task_of(mop_up, C))) else C

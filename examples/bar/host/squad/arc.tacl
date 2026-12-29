@@ -1,0 +1,232 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The arc, a squad tactic. A squad of ours that sees an enemy group near it does not walk into it: it gathers out of
+-- the group's reach (at most `arc_gather_s`), spreads into slots on an arc round the group's centre at the rally's
+-- distance, `arc_deg` degrees to either side, each member in its own order across the axis, and when most stand in
+-- their slots (or after `arc_form_s`) all engage at once: each attack-moves at its nearest enemy. The enemy group meets
+-- more of ours in reach at the same moment than it can turn on, and a walking group walks into the arc's middle.
+--
+-- Once a game second, in the 1-second think (the squad layer: the arc moves a squad over 10-25 s, its phases are a
+-- squad's, its members' orders replace the squad mission's own, and its sight is the full state's, so the full thinks see
+-- nothing a micro state showed). Every number is in squad/arc_params.toml.
+--
+-- 1. Start: a squad of `arc_squads` (the text's own hook: the squads that may take the arc), after `arc_from_s`, with
+--    at least `arc_min_units` finished members, that sees at least `arc_foes_min` mobile armed enemies (in sight within
+--    `arc_seen_s`) within `arc_trigger_elmos` of its centre and is at least `arc_min_ratio` of their strength (metal
+--    times health share) takes the mission `at_arc`; each member notes the rally: the members' median place, pulled back
+--    straight away from the group's centre until the nearest enemy stands `arc_rally_margin_elmos` beyond the group's
+--    longest ground range.
+-- 2. Gathering: the members move to the rally until `arc_share` of them stand within the cohesion radius of it (140 + 14
+--    sqrt(n) + 40 elmos) or `arc_gather_s` passed.
+-- 3. Forming: each member notes its slot (the group's centre, the rally's distance, at least the group's reach +
+--    `arc_slot_margin_elmos`; the angle by its rank across the line from the group's centre to the rally) and moves
+--    there, until `arc_place_share` stand within `arc_place_elmos` of their slots or `arc_form_s` passed.
+-- 4. Engaged: every member attack-moves at its nearest enemy (seen within `arc_memory_s`), ordered again when that one
+--    moved more than `arc_same_elmos`.
+-- 5. End: no enemy of the group near for `arc_quiet_s` (gone), the group `arc_broken_ratio` times our strength (broken),
+--    or `arc_max_s` after the start: the squad takes back the mission `arc_back(Q)` names (the text's other hook), and no
+--    new arc starts for it within `arc_cooldown_s`.
+--
+-- A unit the micro layer holds (micro_held: its retreat and repair) gets no arc order: it stays held, and once released
+-- it is a member again and takes the phase's order. The enemy group is every armed ground enemy of known type seen
+-- within `arc_memory_s` within `arc_scan_elmos` of the squad's centre (towers too).
+--
+-- To use it: copy this file into a version's texts, add squad/arc_params.toml's keys to its parameters, define the
+-- hooks `arc_squads: set(squad)` and `arc_back(Q: squad)` (a mission value of the text's), keep the at_arc squads out of
+-- the text's own squad rules (merges), spawn the tactic from the campaign of the army (`spawn tactic squad_arc for
+-- self`) and set its `serves` to that campaign's goal.
+
+binding bar {
+  -- the arc's squad mission, and the members' notes
+  enum arc_mission { at_arc };
+  enum arc_note { an_rally, an_slot };
+  fact arc_on(squad);         -- the arc runs (renewed every think while it runs: since() reads its age)
+  fact arc_formed(squad);     -- the gathering ended, the slots are given
+  fact arc_engaged(squad);    -- all engage
+  fact arc_foes_near(squad);  -- an enemy of its group was near lately
+  fact arc_done(squad);       -- the arc ended lately: no new one for the squad yet
+  fact arc_sent(own_unit);    -- an arc order went to the unit lately (given again after arc_resend_s)
+}
+
+tactic squad_arc "the arc: a squad that meets an enemy group gathers out of its reach, spreads on an arc round it and engages with all at once; once a second"
+  scope    any
+  cycle    bar.think_s
+  serves   fight
+  runs     arc_start, arc_keep, arc_orders, arc_end
+  orient   {}
+  decide   {}
+  act      {}
+  assess   {}
+
+-- The squad and the enemy group.
+
+query arc_units(Q: squad): set(own_unit) = {U in squad_units(Q) : U.done}
+
+query arc_foe(E: enemy): bool =
+    enemy_type(E, remembered) != none and enemy_type(E, remembered).ground_range > 0
+    and enemy_type(E, remembered).dps > 0 and not enemy_type(E, remembered).air
+    and last_seen_s(E) <= bar.arc_memory_s
+
+query arc_foes(Q: squad): set(enemy) =
+    {E in enemies_near(squad_centre(Q), bar.arc_scan_elmos, remembered) : arc_foe(E)}
+
+-- The group's centre (the plain mean of its places) and its longest ground range.
+query arc_bc(Q: squad): point = enemy_mid(arc_foes(Q), remembered)
+query arc_far(Q: squad): enemy = argmax over E in arc_foes(Q) of enemy_type(E, remembered).ground_range
+query arc_reach(Q: squad): elmos =
+    0                                                  if count(arc_foes(Q)) = 0;
+    enemy_type(arc_far(Q), remembered).ground_range    otherwise
+
+-- Strength: metal times health share, ours and the group's.
+query arc_force(Q: squad): metal = sum over U in arc_units(Q) of type_of(U).cost * hp_share(U)
+query arc_foe_force(Q: squad): metal =
+    sum over E in arc_foes(Q) of enemy_cost(E, remembered) * enemy_hp(E, remembered) / enemy_type(E, remembered).hp
+
+-- 1. The start.
+
+query arc_trigger(Q: squad): set(enemy) =
+    {E in arc_foes(Q) : enemy_type(E, remembered).speed > 0 and last_seen_s(E) <= bar.arc_seen_s
+                        and dist(enemy_pos(E, remembered), squad_centre(Q)) <= bar.arc_trigger_elmos}
+
+query arc_starts(Q: squad): bool =
+    bar.arc_live > 0 and now() >= bar.arc_from_s and not arc_done(Q) and not arc_on(Q)
+    and count(arc_units(Q)) >= bar.arc_min_units
+    and count(arc_trigger(Q)) >= bar.arc_foes_min
+    and arc_force(Q) >= bar.arc_min_ratio * arc_foe_force(Q)
+
+query arc_starters: set(squad) = {Q in arc_squads : arc_starts(Q)}
+query arc_starting: set(own_unit) =
+    {U in own(combat) : U.done and squad_of(U) != none and squad_of(U) in arc_starters}
+
+-- The rally: the members' median place, pulled back straight away from the group's centre until the nearest enemy
+-- stands the margin beyond the group's reach.
+query arc_med(Q: squad): point = median_of(arc_units(Q))
+query arc_near_d(Q: squad): elmos =
+    dist(enemy_pos(argmin over E in arc_foes(Q) of dist(enemy_pos(E, remembered), arc_med(Q)), remembered), arc_med(Q))
+query arc_out_elmos(Q: squad): elmos = arc_reach(Q) + bar.arc_rally_margin_elmos
+query arc_rally0(Q: squad): point =
+    arc_med(Q)                                                          if arc_near_d(Q) >= arc_out_elmos(Q);
+    away_from(arc_med(Q), arc_bc(Q), arc_out_elmos(Q) - arc_near_d(Q))  otherwise
+
+rule arc_start "a squad that sees an enemy group near it and is not much weaker takes the arc: its members note the rally out of the group's reach and go there"
+  scope    any
+  do       squad_mission(squad: Q, mission: at_arc) for Q in arc_starters;
+           mark arc_on(Q) for bar.arc_hold_s for Q in arc_starters;
+           mark arc_foes_near(Q) for bar.arc_quiet_s for Q in arc_starters;
+           micro_note(unit: U, as: an_rally, at: arc_rally0(squad_of(U))) for U in arc_starting;
+           move_to(unit: U, to: arc_rally0(squad_of(U))) for U in arc_starting if not micro_held(U);
+           mark arc_sent(U) for bar.arc_resend_s for U in arc_starting if not micro_held(U)
+  priority P1
+
+-- The running arcs and their phases.
+
+query arc_noted: set(own_unit) = {U in own(combat) : noted(U, an_rally) != none}
+query arc_holders(Q: squad): set(own_unit) = {U in squad_units(Q) : noted(U, an_rally) != none}
+query arc_rally(Q: squad): point = noted(argmin over U in arc_holders(Q) of 0, an_rally)
+
+query arc_ends(Q: squad): bool =
+    not arc_on(Q) or count(arc_units(Q)) = 0 or count(arc_holders(Q)) = 0
+    or not arc_foes_near(Q)
+    or arc_force(Q) * bar.arc_broken_ratio < arc_foe_force(Q)
+    or since(arc_on(Q)) >= bar.arc_max_s
+query arc_running: set(squad) = {Q in squads_with(at_arc) : not arc_ends(Q)}
+query arc_ending: set(squad) = {Q in squads_with(at_arc) : arc_ends(Q)}
+
+-- 2. Gathering.
+query arc_coh(Q: squad): elmos =
+    bar.arc_coh_elmos + bar.arc_coh_unit_elmos * sqrt(count(arc_units(Q))) + bar.arc_coh_margin_elmos
+query arc_gathered(Q: squad): bool =
+    count({U in arc_units(Q) : dist(pos(U), arc_rally(Q)) <= arc_coh(Q)}) >= bar.arc_share * count(arc_units(Q))
+query arc_gather_ends(Q: squad): bool =
+    not arc_formed(Q) and (since(arc_on(Q)) >= bar.arc_gather_s or arc_gathered(Q))
+query arc_gathering(Q: squad): bool = not arc_formed(Q) and not arc_gather_ends(Q)
+
+-- 3. Forming: the slots, given once at the gathering's end.
+query arc_r(Q: squad): elmos = max(dist(arc_rally(Q), arc_bc(Q)), arc_reach(Q) + bar.arc_slot_margin_elmos)
+query arc_side(U: own_unit): elmos = across(pos(U), arc_bc(squad_of(U)), arc_rally(squad_of(U)))
+query arc_rank(U: own_unit): 1 = count({V in arc_units(squad_of(U)) : arc_side(V) < arc_side(U)})
+query arc_angle(U: own_unit): 1 =
+    0                                                                                  if count(arc_units(squad_of(U))) <= 1;
+    bar.arc_deg * (arc_rank(U) + arc_rank(U)) / (count(arc_units(squad_of(U))) - 1) - bar.arc_deg   otherwise
+query arc_slot_now(U: own_unit): point =
+    arc_point(arc_bc(squad_of(U)), arc_rally(squad_of(U)), arc_r(squad_of(U)), arc_angle(U))
+
+-- A slot noted in this arc (a unit keeps its notes from an earlier arc).
+query arc_has_slot(U: own_unit): bool =
+    noted(U, an_slot) != none and noted_s(U, an_slot) < since(arc_on(squad_of(U)))
+query arc_slotted(Q: squad): set(own_unit) = {U in arc_units(Q) : arc_has_slot(U)}
+query arc_in_place(Q: squad): 1 =
+    count({U in arc_slotted(Q) : dist(pos(U), noted(U, an_slot)) < bar.arc_place_elmos})
+query arc_engage_starts(Q: squad): bool =
+    arc_formed(Q) and not arc_engaged(Q)
+    and (count(arc_slotted(Q)) = 0 or arc_in_place(Q) >= bar.arc_place_share * count(arc_slotted(Q))
+         or since(arc_formed(Q)) >= bar.arc_form_s)
+query arc_forming(Q: squad): bool = arc_formed(Q) and not arc_engaged(Q) and not arc_engage_starts(Q)
+query arc_fighting(Q: squad): bool = arc_engaged(Q) or arc_engage_starts(Q)
+
+rule arc_keep "a running arc keeps its clock, notes when its enemy group is near, and moves on to forming (the members note their slots) and to engaging"
+  scope    any
+  do       mark arc_on(Q) for bar.arc_hold_s for Q in arc_running;
+           mark arc_foes_near(Q) for bar.arc_quiet_s for Q in arc_running if count(arc_foes(Q)) > 0;
+           mark arc_formed(Q) for bar.arc_hold_s for Q in arc_running if arc_formed(Q) or arc_gather_ends(Q);
+           mark arc_engaged(Q) for bar.arc_hold_s for Q in arc_running if arc_fighting(Q);
+           micro_note(unit: U, as: an_slot, at: arc_slot_now(U)) for U in arc_members_at_gather_end
+  priority P1
+
+-- 4. The members' orders.
+
+query arc_member(U: own_unit): bool =
+    U.done and squad_of(U) != none and squad_of(U) in arc_running and not micro_held(U)
+query arc_members: set(own_unit) = {U in own(combat) : arc_member(U)}
+query arc_gather_end_squads: set(squad) = {Q in arc_running : arc_gather_ends(Q)}
+query arc_members_at_gather_end: set(own_unit) =
+    {U in own(combat) : U.done and squad_of(U) != none and squad_of(U) in arc_gather_end_squads}
+
+-- A move or an attack-move only where the unit is not there yet and its current job is not that one already.
+query arc_move_due(U: own_unit, P: point): bool =
+    P != none and dist(pos(U), P) > bar.arc_arrive_elmos
+    and (command_at(U) = none or current_command(U) != task_move or dist(command_at(U), P) > bar.arc_same_elmos)
+query arc_fight_due(U: own_unit, P: point): bool =
+    P != none
+    and (command_at(U) = none or current_command(U) != task_fight or dist(command_at(U), P) > bar.arc_same_elmos)
+
+-- Its nearest enemy (any kind but aircraft, seen lately): what it engages.
+query arc_target(U: own_unit): enemy =
+    argmin over E in {E in enemies_near(pos(U), bar.arc_scan_elmos, remembered) :
+                        last_seen_s(E) <= bar.arc_memory_s
+                        and (enemy_type(E, remembered) = none or not enemy_type(E, remembered).air)}
+    of dist(enemy_pos(E, remembered), pos(U))
+query arc_target_at(U: own_unit): point =
+    none                                  if arc_target(U) = none;
+    enemy_pos(arc_target(U), remembered)  otherwise
+
+-- Where a member moves in its squad's phase (none: it gets no move), and where it attack-moves once all engage.
+query arc_move_at(U: own_unit): point =
+    arc_rally(squad_of(U))  if arc_gathering(squad_of(U));
+    arc_slot_now(U)         if arc_gather_ends(squad_of(U));
+    noted(U, an_slot)       if arc_forming(squad_of(U)) and arc_has_slot(U);
+    none                    otherwise
+query arc_fight_at(U: own_unit): point =
+    arc_target_at(U)  if arc_fighting(squad_of(U));
+    none              otherwise
+
+-- The same order is given again once `arc_resend_s` passed since the last arc order to the unit, whatever it does: a
+-- unit stuck on its move (on a hill's rim, behind another) gets it anew.
+query arc_moves(U: own_unit): bool = arc_move_at(U) != none and (arc_move_due(U, arc_move_at(U)) or not arc_sent(U))
+query arc_fights(U: own_unit): bool = arc_fight_at(U) != none and (arc_fight_due(U, arc_fight_at(U)) or not arc_sent(U))
+
+rule arc_orders "the members gather at the rally, then walk to their slots, then all attack-move at their nearest enemy"
+  scope    any
+  do       move_to(unit: U, to: arc_move_at(U)) for U in arc_members
+             if arc_moves(U) and dist(pos(U), arc_move_at(U)) > bar.arc_arrive_elmos;
+           fight_to(unit: U, to: arc_fight_at(U)) for U in arc_members if arc_fights(U);
+           mark arc_sent(U) for bar.arc_resend_s for U in arc_members
+             if arc_moves(U) and dist(pos(U), arc_move_at(U)) > bar.arc_arrive_elmos or arc_fights(U)
+  priority P1
+
+-- 5. The end.
+
+rule arc_end "an arc ends when its enemy group is gone, outweighs it by far or at its time limit: the squad takes back its mission"
+  scope    any
+  do       squad_mission(squad: Q, mission: arc_back(Q)) for Q in arc_ending;
+           mark arc_done(Q) for bar.arc_cooldown_s for Q in arc_ending
+  priority P1

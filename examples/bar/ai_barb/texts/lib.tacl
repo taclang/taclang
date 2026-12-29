@@ -1,0 +1,159 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- Shared names of every campaign: units of ours, who holds one and whether it can be sent, the owner tags, squads.
+-- The other shared names stand by topic in lib_map, lib_economy, lib_builders, lib_commander, lib_towers, lib_sea,
+-- lib_enemy, lib_conquest and lib_escort.
+
+enum        uf_notes { uf_goal, uf_left, cq_fld, wy_own };  -- uf_goal: where a unit leaving fire goes; uf_left: where it stood
+enum        asw_notes { asw_at_key };  -- place of last water loss to unseen fire
+enum        sub_notes { sub_key };  -- place of the last submarine in contact at our own spots
+enum        uwr_notes { uwr_zc_key };
+enum        oxp_notes { oxp_at_key };
+enum        rjb_notes { rjb_last, rjb_bad_key, rpx_from };
+enum        gsb_notes { gsb_from };  -- a Gunslinger's last clear place, the way it came
+enum        ptc_notes { ptc_d1, ptc_d2, ptc_d3,
+                                         ptc_d4 };
+-- The owner tags: the task or rule that holds a unit. One owner a unit; a higher priority takes it, an equal one not.
+enum owner {
+    own_ce,       -- the centre reserve
+    own_fr,       -- the front hit at a tower being built
+    own_lr,       -- the long-range rule; no task claims it now
+    own_pr,       -- the group that answers the enemy's mass
+    own_pu,       -- the field push
+    own_tw,       -- the nest hunt's fighters
+    own_uf,       -- a unit that leaves fire, and the shooter assault
+    own_es,       -- the escort of a contested site's constructor
+    own_pk,       -- the picket
+    own_op,       -- the raider hunt, its posts included
+    own_ws,       -- the weak-spot raid
+    own_pb,       -- that raid's probe
+    own_lg,       -- the outranger hunt
+    own_ar,       -- the nest hunt's artillery line
+    own_jn,       -- no task claims it now
+    own_wt,       -- the scouts that join for a snipe
+    own_lft,      -- the lift's Stork and riders
+    own_fs,       -- the fire support
+    own_sp2,      -- the spotter of one blind gun
+    own_trp,      -- a unit in the yard's exit trap
+    own_rpt,      -- a repairer of the army's trail
+    own_spl,      -- the group that answers a fast intruder
+    own_cxe,      -- a constructor's escort
+    own_oxp,      -- a guard of a spot's post
+    own_apl,      -- the hands on the Advanced Aircraft Plant's frame
+    own_mxu,      -- an upgrader held while there is an extractor for it
+    own_assist,   -- a builder that helps a build
+    own_guard,    -- a builder that guards a factory
+    own_cjassist, -- a builder that helps at the commander's job
+    own_isfby,    -- the builder sent to build the island's factory
+    own_wrep,     -- a builder on a repair
+    own_wrcl,     -- a builder on a wreck
+    own_tfac,     -- a builder on its walk to a factory's turret
+    own_comsol,   -- the commander at its own solar collector
+    own_rtk,      -- a guard at a spot being retaken
+    own_tctr,     -- a builder on its walk to the centre's turret
+    own_tdef,     -- a builder on its walk to a base or chain tower
+    own_ctr,      -- the opening trial's escort
+    own_cg,       -- the centre guard
+    own_gho,      -- a Ghost held by its task
+    own_air,      -- an aircraft held by the air tasks
+    own_rsite,    -- a builder held by a site's tower job
+    own_dx,       -- a unit sent out of a blocked yard
+    own_gwy,      -- a unit done with its answer, called back
+    own_bgd,      -- the early guard of the extractors
+    own_oesc,     -- the opener's escort
+    own_navy,     -- a ship held by the navy's zone and anti-air tasks
+    own_isf,      -- an islander
+    own_esc,      -- the escort that answers an intruder
+    own_hold,     -- the holder of a conquered spot
+    own_jf,       -- the joiners at a unit under fire
+    own_gsm,      -- the Gunslinger micro's claim
+    own_sn,       -- the scout's snipe
+    own_aa,       -- a mobile anti-air unit held by its cover
+    own_safe,     -- a unit in danger held by its safety
+    own_lwe,      -- the escort of the long-range units on the shore
+    own_prsh,     -- the scout that follows an enemy mass
+    own_smt,      -- the ships that meet a mass at the water
+    own_uwr       -- a land unit that leaves fire from the water
+};
+enum        m_task { mt_defend, mt_rdefend };  -- the gathering squads' missions: the fighters', the raiders'
+
+-- Fire support, by the unit's own data: a ground fighter that shoots very far, or much farther than it sees. A ship is
+-- never a gun: it gathers, sails and fights with the fleet. The Thor and the Titan, heavies of the line that shoot far,
+-- go with the attack and are no guns either.
+query fs_class(U: own_unit): bool =
+    not (type_of(U).water)
+    and not (type_is(type_of(U), thor) or type_is(type_of(U), titan))
+    and U.done and unit_is(U, armed_mobile) and not type_of(U).air and not m_scout(U)
+    and (type_of(U).ground_range >= bar.fs_range_min_elmos
+         or type_of(U).ground_range >= bar.fs_rs_ratio * type_of(U).sight)
+
+-- Bound to its group: a member of a group that has gathered and gone in turns back only with the group, by the group's
+-- verdict; a probe's member is bound from the start. Its health still sends it home (hurt_due).
+query t_bound(U: own_unit): bool =
+    cqp_held(U) or task_gathered_s(task_of_unit(U)) != none  if cq_one;
+    cqp_held(U)                                               otherwise
+
+define grp_metal(G: group): metal = sum over V in G of type_of(V).cost
+
+query rj_out(U: own_unit): bool = U != none and rj3(U)
+
+define unit_within(U: own_unit, P: point, D: elmos): bool = dist(pos(U), P) <= D
+
+-- A finished armed land unit that moves; scouts, ships and submarines are none.
+define ground_fighter(U: own_unit): bool = U.done and not type_of(U).air and unit_is(U, armed_mobile) and not m_scout(U) and not mg_ship(type_of(U))
+
+-- A unit a task's `give by` may take: the allocation offers every own unit, also the commander, armed builders and
+-- frames, which armed_mobile lets through.
+define task_fighter(U: own_unit): bool = U.done and class_of(type_of(U)) = combat
+
+-- the target kept while there is one, else the new one
+define kept_or(K: enemy, N: enemy): enemy = K else N
+
+-- The texts may send it to fight: no order of the model and no rescue (retreat, leaving fire, repair) holds it, and its
+-- health carries a fight.
+define texts_fit(U: own_unit): bool = model_posture(U) < 1 and not rescued(U) and hp_share(U) >= bar.op_hunt_min_hp and not gsa_off_m(U)
+
+define claimed(U: own_unit): bool = owner_of(U) != none
+
+-- on a job that destroys something: held by any owner but the centre reserve and the long-range rule
+define hunting(U: own_unit): bool = claimed(U) and not owned_by(U, own_ce) and not owned_by(U, own_lr)
+
+-- Orders without churn: a unit is ordered to P only when it is not there yet and its current order ends more than Re
+-- from P.
+define task_elsewhere(U: own_unit, P: point, Re: elmos): bool =
+    U.idle or command_at(U) = none or dist(command_at(U), P) > Re
+define due_by(U: own_unit, P: point, Arrive: elmos, Re: elmos): bool = dist(pos(U), P) > Arrive and task_elsewhere(U, P, Re)
+
+-- as texts_fit, at any health
+define sendable(U: own_unit): bool = U.done and model_posture(U) < 1 and not rescued(U)
+
+-- Our commander (none once it is dead). Notes that concern no other unit are kept on it.
+query our_com: own_unit = argmin over U in own(commander) of type_of(U).cost
+
+query m_hit_now(U: own_unit): bool = hit_s(U) < bar.mil_hit_window_s
+
+-- The squad's strength with every member at full health.
+query m_qpow(Q: squad): 1 = sum over U in squad_units(Q) of power_of(type_of(U))
+
+-- The squad's first member: it stands for the squad's type.
+query m_qlead(Q: squad): own_unit = argmin over U in squad_units(Q) of 0
+
+query m_defend_towers: set(own_unit) = {X in own(defence) : type_of(X).ground_range > 0}
+-- The circles own_within looks in: the farthest any of ours sees, the farthest radar, and how far round the farthest
+-- reaching of m_defend_towers counts as defended. Each is none where there is no such unit.
+query own_sight: elmos = max over U in own(combat) + own(constructor) + own(commander) + own(other) + own(defence) + own(factory) + own(extractor) + own(spy) of type_of(U).sight
+query own_radar: elmos = max over R in own(other) + own(defence) of type_of(R).radar_range
+query m_far_tower: elmos = max over X in m_defend_towers of m_tower_reach(type_of(X))
+
+-- How far round a tower the ground counts as defended: its range in map cells, the rounding averaged.
+query m_tower_reach(T: unit_type): elmos =
+    bar.mil_defend_cell_elmos * (T.ground_range + bar.mil_defend_slack_elmos + bar.mil_threat_cell_elmos)
+      / (bar.mil_threat_cell_elmos + bar.mil_threat_cell_elmos)
+    - bar.mil_threat_cell_elmos - bar.mil_threat_cell_elmos
+
+define op_opening: bool = now() < bar.op_window_s
+
+define eg_on: bool = now() >= bar.eg_from_s
+
+query eg_on_half(P: point): bool =
+    dist(P, my_start(self)) <= m_base_range
+    or m_seg_foot(P, my_start(self), far_side) <= dist(my_start(self), far_side) * bar.op_half_axis

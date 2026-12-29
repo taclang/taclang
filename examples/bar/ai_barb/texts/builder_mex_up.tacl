@@ -1,0 +1,118 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- builder > mex_up: one or two of our T2 constructors upgrade our extractors and do nothing else while there is one to
+-- upgrade. Their rides are the lift's (builder_lift, lft_fly).
+
+enum  mxu_noted { mxun_dest };  -- on an upgrader where a Stork may take it
+
+tactic mex_up_own "one or two T2 constructors upgrade our extractors, rich ones first"
+  rules    P0
+  runs     mxu_mark, mxu_wish, mxu_work
+
+-- mxu_up: this constructor is an upgrader until it dies (the base's own, the energizer, never is). While a rich extractor
+-- of ours that no walk leads to waits, the first T2 constructor is one, marked on its frame, and does not wait for an
+-- energizer: the energizer is then the second (builder.tacl pick_energizer2 passes over upgraders).
+rule mxu_mark "from the second finished T2 constructor one is marked as upgrader, from the first for a rich one by air"
+  in       mex_up_own
+  when     count(mxu_ups) < mxu_want and count(mxu_new) > 0
+  do       mark mxu_up(U) for bar.forever_s for U in {argmin over V in mxu_new of dist(pos(V), my_start(self))}
+  priority P0
+
+-- An upgrader with an extractor to upgrade is held, so no other job takes it; one order a think. The one the lift flies
+-- now is left to it, and one just set down keeps the order it was given again.
+rule mxu_work "a held upgrader builds the advanced extractor over a rich extractor of ours, else over the nearest"
+  in       mex_up_own
+  when     count(mxu_held) > 0
+  claims   unit(mxu_held, as: own_mxu, hold: bar.air_hold_s)
+  do       build(unit: B, type: option_of(B, advanced_metal_extractor), at: pos(mxu_next(B)))
+             for B in {mxu_one} if mxu_one != none;
+           mark spot_taken(pos(mxu_next(B))) for bar.spot_hold_s for B in {mxu_one} if mxu_one != none
+  priority P0
+
+query mxu_cons: set(own_unit) = {U in t2_cons : can_upmex(U)}
+query mxu_ups: set(own_unit) = {U in mxu_cons : mxu_up(U) and not trp_shut(U)}  -- a shut-in one leaves its place to another
+query mxu_t2: set(own_unit) = {U in own(constructor) : can_upmex(U)}  -- the frames too
+-- The two upgraders and the next one to be marked, one each, so that where a Stork may take them is worked out once.
+query mxu_u1: own_unit = argmin over B in mxu_ups of dist(pos(B), my_start(self))
+query mxu_u2: own_unit = argmin over B in {B in mxu_ups : B != mxu_u1} of dist(pos(B), my_start(self))
+query mxu_c1: own_unit =
+    argmin over U in {U in mxu_t2 : not mxu_up(U) and not energizer(U) and not trp_shut(U)} of dist(pos(U), my_start(self))
+query mxu_c1_rich: bool tier remembered = mxu_c1 != none and mxu_far_rich(mxu_c1)
+query mxu_far_rich(B: own_unit): bool = mxu_far(B) != none and mxu_rich_pt(pos(mxu_far(B)))
+query mxu_new: set(own_unit) =
+    {U in mxu_t2 : not mxu_up(U) and not energizer(U) and not trp_shut(U)
+                   and (U = mxu_c1 and mxu_c1_rich or U.done and (some E in t2_cons : energizer(E)))}
+query mxu_want_n: 1 = (0 if count(mxu_cons) < bar.mxu_from_n; 1 if count(mxu_cons) < bar.mxu_two_n; 1 + 1 otherwise)
+query mxu_want: 1 = max(mxu_want_n, (1 if mxu_c1_rich; 0 otherwise))
+
+-- The builders' safety stays above: none that retreats, is held back or steps back is held or ordered.
+query mxu_fit(B: own_unit): bool =
+    not retreating(B) and not flc_held(B) and not sf_b_left(B) and not rp_booked(B) and not mxu_plant(B)
+    and not trp_stuck(B)  -- held at P0 a boxed-in one could not walk out (trp_exit)
+-- It has a factory on order or begun, and fewer than mxu_plant_n others build on it: that comes first, or the begun
+-- frame would lose its only builder and decay.
+query mxu_plant(B: own_unit): bool =
+    current_command(B) = task_build and command_type(B) != none and class_of(command_type(B)) = factory
+    and (command_unit(B) = none
+         or count({V in own(constructor) : V != B and command_unit(V) = command_unit(B)}) < bar.mxu_plant_n)
+-- B walks to P only inside its own connected area. From a small plateau reach_ok takes B's place from the large area
+-- beside it and answers yes, and B would stand at the cliff with the order. In our start's area (or none near) any P
+-- counts.
+query mxu_home(B: own_unit): bool =
+    move_area(type_of(B), pos(B)) = 0 or move_area(type_of(B), pos(B)) = move_area(type_of(B), my_start(self))
+define mxu_same(B: own_unit, P: point): bool =
+    mxu_home(B) or P != none and move_area(type_of(B), pos(B)) = move_area(type_of(B), P)
+-- On an upgrade already: its order stands, or it is at the frame.
+query mxu_busy(B: own_unit): bool =
+    current_command(B) = task_build and mxu_same(B, command_at(B)) and command_type(B) != none
+    and command_type(B) = option_of(B, advanced_metal_extractor)
+    or command_unit(B) != none and not command_unit(B).done
+       and type_of(command_unit(B)) = option_of(B, advanced_metal_extractor)
+-- Our extractors it may upgrade: none with an advanced one begun on it.
+query mxu_tgts(B: own_unit): set(own_unit) =
+    {X in upgradable : reach_ok(B, pos(X)) and mxu_same(B, pos(X)) and safe_at(pos(X)) and flc_job_ok(B, pos(X))
+                       and not (some M in own_kind(advanced_metal_extractor) : dist(pos(M), pos(X)) <= bar.spot_elmos)}
+query mxu_rich(X: own_unit): bool = some S in ric_rich : dist(pos(X), S) <= bar.spot_elmos
+-- A rich one it reaches first, else the nearest it reaches. (The rich spots no vehicle reaches wait for the Stork.)
+query mxu_next(B: own_unit): own_unit =
+    (argmin over X in {X in mxu_tgts(B) : mxu_rich(X)} of dist(pos(B), pos(X)))
+    else (argmin over X in mxu_tgts(B) of dist(pos(B), pos(X)))
+query mxu_held: set(own_unit) =
+    {B in mxu_ups : mxu_fit(B) and not lft_riding(B) and not apl_h(B) and not (mxu_of(B) != none and lft_has_free(my_start(self)))
+                    and (mxu_busy(B) or mexup_ok and mxu_next(B) != none or mxu_of(B) != none)}
+query mxu_one: own_unit =
+    argmin over B in {B in mxu_held : not mxu_busy(B) and mexup_ok and mxu_next(B) != none
+                                      and not lft_regiven(B)} of dist(pos(B), my_start(self))
+
+-- ---- by air (the lift flies them) -----------------------------------------------------------------
+-- An extractor of ours no walk of B's leads to, that a Stork may fly it to; rich first, then the nearest to our start;
+-- never the other upgrader's.
+query mxu_rich_pt(P: point): bool = some S in ric_rich : dist(P, S) <= bar.spot_elmos
+query mxu_other(B: own_unit): own_unit = mxu_u2 if B = mxu_u1; mxu_u1 otherwise
+query mxu_theirs(B: own_unit, S: point): bool =
+    V != none and V != B and (lft_riding(V) and noted(V, lftn_dest) != none and dist(noted(V, lftn_dest), S) <= bar.spot_elmos
+                              or mxu_busy(V) and command_at(V) != none and dist(command_at(V), S) <= bar.spot_elmos)
+  with     V: own_unit = mxu_other(B)
+query mxu_air(B: own_unit): set(own_unit) =
+    {X in upgradable : not (lft_walks(B, pos(X)) and mxu_same(B, pos(X))) and safe_at(pos(X))
+                       and not (some M in own_kind(advanced_metal_extractor) : dist(pos(M), pos(X)) <= bar.spot_elmos)
+                       and not mxu_theirs(B, pos(X))}
+query mxu_air_rich(B: own_unit): set(own_unit) tier remembered = {X in mxu_air(B) : mxu_rich(X) and not lft_lost(pos(B), pos(X))}
+query mxu_far(B: own_unit): own_unit tier remembered =
+    (argmin over X in mxu_air_rich(B) of dist(pos(X), my_start(self)))
+    else (Y if Y != none and lft_safe(B, pos(Y)); none otherwise)
+  with Y: own_unit = argmin over X in mxu_air(B) of dist(pos(X), my_start(self))
+-- Where a Stork takes an upgrader (lft_dest): to a rich extractor when no walk leads to one, else to any such one; down
+-- from a mesa or island with nothing left there and none to fly to.
+query mxu_rides(B: own_unit): bool = mxu_up(B) and not mxu_busy(B) and not mxu_plant(B)
+query mxu_dest(B: own_unit): point tier remembered =
+    pos(mxu_far(B)) if mxu_rides(B) and mexup_ok and mxu_far(B) != none and not (some X in mxu_tgts(B) : mxu_rich(X));
+    lft_ground(B) if mxu_rides(B) and not mxu_home(B) and count(mxu_tgts(B)) = 0 and mxu_far(B) = none;
+    none otherwise
+-- mxu_away: a Stork may take this upgrader to the place noted on it (mxu_wish, each think)
+rule mxu_wish "an upgrader that a Stork may take somewhere is noted with the place"
+  in       mex_up_own
+  when     count(mxu_ups) > 0
+  do       micro_note(unit: B, as: mxun_dest, at: mxu_dest(B)) for B in mxu_ups if mxu_dest(B) != none;
+           mark mxu_away(B) for bar.lft_gap_s for B in mxu_ups if mxu_dest(B) != none
+  priority P0
+query mxu_of(B: own_unit): point = noted(B, mxun_dest) if mxu_away(B); none otherwise

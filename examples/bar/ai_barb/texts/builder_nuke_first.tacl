@@ -1,0 +1,282 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- builder > nuke_first: one missile silo as soon as the T2 economy carries it and there is something to fire at, many hands
+-- on it, one missile in stock.
+-- What a missile is for, in this order: 1. a large group of enemy units, our own in the blast counted against it; 2. a
+-- rich cluster of enemy extractors; 3. the enemy's base, seen lately. Never in the reach of an enemy Citadel. The silo
+-- is begun when one of the three is known; a Citadel over the enemy's base does not forbid it, since the enemy's groups
+-- are out in the middle most of the time.
+
+enum  nks_note_key { nks_at, nks_w, nks_goal, nks_done };  -- on the silo: the last aim; on a Blink: the look
+
+tactic nuke_first "one missile silo, its missiles, and the launches"
+  rules    P0
+  runs     nks_stood_note, nks_known_note, nks_place_note, nks_bad_note, nks_reserve, nks_look_go, nks_look_leg, nks_walk_off, nks_give_up, nks_build, nks_help, nks_fill, nks_fire, nks_after, nks_keep
+
+-- ---- the three targets ------------------------------------------------------------------------------------------------
+query nks_cits: set(enemy) tier remembered =
+    {C in enemies() : enemy_type(C) != none and enemy_type(C).speed <= 0 and enemy_type(C).intercept_range > 0}
+query nks_shielded(Q: point): bool tier remembered =
+    Q != none and (some C in nks_cits : dist(enemy_pos(C), Q) <= bar.nks_shield_elmos)
+-- The enemy's start as the silo reads it (eb_mirror) is the mirror of ours through the map's middle, right on a point-symmetric map.
+-- enemy_start() may be another one: where the game names no start it gives the farthest of the map's starts.
+query nks_at_base(P: point): bool = dist(P, eb_mirror) <= bar.nks_shield_elmos
+-- Round the enemy's start only while it is seen: a Citadel there would else be unknown to us.
+query nks_open(P: point): bool tier remembered = not nks_shielded(P) and (nks_pic_now or not nks_at_base(P))
+
+query nks_mob(E: enemy): bool tier remembered =
+    enemy_type(E) != none and enemy_type(E).speed > 0 and not enemy_type(E).air and enemy_class(E) != commander
+    and last_seen_s(E) <= bar.nks_seen_s
+-- nks_stood: an enemy unit that stood (renewed each time it is seen standing)
+rule nks_stood_note "the enemy's units that stand still are marked"
+  in       nuke_first
+  when     nks_watch
+  do       mark nks_stood(E) for bar.nks_stood_s for E in {E in enemies() : nks_mob(E) and last_seen_s(E) <= bar.think_s
+                                                             and enemy_speed(E) * bar.one_s < bar.nks_still_elmos}
+  tier     remembered
+  priority P1
+
+-- What the missile destroys at P: it kills what has less health than its damage at that distance, nks_damage_health in
+-- the middle and nothing at nks_r. A building hit and not seen since counts a share, an extractor also what it does not
+-- earn till a new one stands, a unit that stood more than one that walked; less our own fighters in the blast.
+query nks_wt(E: enemy): 1 tier remembered =
+    (bar.nks_hit_w if nks_hit(E) and last_seen_s(E) >= since(nks_hit(E)); 1 otherwise) if enemy_type(E).speed <= 0;
+    (bar.nks_stand_w if nks_stood(E); bar.nks_walk_w otherwise) otherwise
+query nks_vl(E: enemy): metal tier remembered =
+    enemy_cost(E) + bar.nks_moho_metal if enemy_class(E) = extractor and enemy_cost(E) >= bar.nks_adv_metal;
+    enemy_cost(E) + bar.nks_mex_metal if enemy_class(E) = extractor;
+    enemy_cost(E) otherwise
+query nks_hits(P: point): set(enemy) tier remembered =
+    {X in enemies_near(P, nks_r) : enemy_type(X) != none and (enemy_type(X).speed <= 0 or nks_mob(X))
+                                   and dist(enemy_pos(X), P) <= nks_r * (1 - enemy_type(X).hp / bar.nks_damage_health)}
+query nks_value_at(P: point): metal kept tier remembered =
+    (sum over X in nks_hits(P) of nks_vl(X) * nks_wt(X)) - force_near(P, nks_r)
+query nks_bvalue_at(P: point): metal kept tier remembered =
+    (sum over X in {X in nks_hits(P) : enemy_type(X).speed <= 0} of nks_vl(X) * nks_wt(X)) - force_near(P, nks_r)
+
+query nks_group(E: enemy): bool tier remembered =
+    nks_mob(E) and enemy_cost(E) >= bar.nks_unit_metal and nks_open(enemy_pos(E)) and nks_value_at(enemy_pos(E)) >= bar.nks_group_metal
+query nks_cluster(E: enemy): bool tier remembered =
+    enemy_class(E) = extractor and enemy_cost(E) >= bar.nks_adv_metal and not nks_at_base(enemy_pos(E)) and nks_open(enemy_pos(E))
+    and nks_bvalue_at(enemy_pos(E)) >= bar.nks_worth_metal
+query nks_base(E: enemy): bool tier remembered =
+    enemy_type(E) != none and enemy_type(E).speed <= 0 and enemy_cost(E) >= bar.nks_aim_metal and nks_at_base(enemy_pos(E))
+    and nks_open(enemy_pos(E)) and nks_bvalue_at(enemy_pos(E)) >= bar.nks_worth_metal
+
+-- nks_known: one of the three was known in the last nks_known_s; nks_looked: searched lately (both keyed by our start)
+query nks_watch: bool = now() >= bar.nks_from_s
+rule nks_known_note "a target for a missile is noted, and the picture of the enemy's start"
+  in       nuke_first
+  when     nks_watch
+  do       mark nks_pic(my_start(self)) for bar.nks_pic_s if nks_sees;
+           mark nks_looked(my_start(self)) for bar.nks_every_s if not nks_looked(my_start(self));
+           mark nks_known(my_start(self)) for bar.nks_known_s
+             if not nks_looked(my_start(self)) and (some E in enemies() : nks_group(E) or nks_cluster(E) or nks_base(E))
+  tier     remembered
+  priority P1
+
+-- ---- the look at the enemy's base: before a missile at it, only while a silo stands and no target is known ----------
+-- Two Blinks fly one round each side of the middle to nks_look_stop_elmos short of the enemy's start and back the same
+-- way. They are taken only while a look is due or flies, and scout else. military > aircraft flies them.
+-- nks_m1, nks_m2: the Blink kept for the look's first and second side (kept while marked)
+-- nks_w, nks_goal, nks_done (notes on a Blink): this flight's side point (its time is the flight's start), where it
+-- flies now, and that it saw the enemy's start
+-- nks_pic: a picture of the enemy's start younger than nks_pic_s; nks_lk: a look went out lately (both keyed by our
+-- start)
+query nks_sees: bool = some U in asc_units : unit_within(U, eb_mirror, bar.nks_look_elmos)
+query nks_pic_now: bool tier remembered = nks_pic(my_start(self)) or nks_sees
+query nks_u1: own_unit tier remembered =
+    (argmin over U in {U in asc_units : nks_m1(U)} of dist(pos(U), my_start(self)))
+    else (argmin over U in {U in asc_units : not nks_m2(U)} of dist(pos(U), my_start(self)))
+query nks_u2: own_unit tier remembered =
+    (argmin over U in {U in asc_units : nks_m2(U)} of dist(pos(U), my_start(self)))
+    else (argmin over U in {U in asc_units : not nks_m1(U) and U != nks_u1} of dist(pos(U), my_start(self)))
+query nks_mine(U: own_unit): bool = nks_m1(U) or nks_m2(U)
+rule nks_reserve "two Blinks are kept for the look: the scouts' other flights leave them alone"
+  in       nuke_first
+  when     nks_in_air or nks_look_due
+  do       mark nks_m1(U) for bar.think_s + bar.think_s for U in {nks_u1} if nks_u1 != none;
+           mark nks_m2(U) for bar.think_s + bar.think_s for U in {nks_u2} if nks_u2 != none
+  tier     remembered
+  priority P1
+
+query nks_side(k: 1): point = aside(map_centre, eb_mirror, bar.nks_look_side_elmos, k)
+query nks_done_leg(U: own_unit): bool = noted(U, nks_done) != none and noted_s(U, nks_done) <= noted_s(U, nks_w)
+query nks_flying(U: own_unit): bool =
+    noted(U, nks_w) != none and noted_s(U, nks_w) < bar.nks_look_s
+    and not (nks_done_leg(U) and dist(pos(U), noted(U, nks_w)) <= bar.nks_look_way_elmos)
+query nks_in_air: bool = some U in asc_units : nks_mine(U) and nks_flying(U)
+
+define nks_look_due: bool tier remembered =
+    nks_watch and not nks_known(my_start(self)) and not nks_lk(my_start(self)) and not nks_pic_now
+    and not nks_shielded(eb_mirror) and (some S in nks_silos : S.done)
+define nks_pair: bool tier remembered = nks_u1 != none and nks_u2 != none
+rule nks_look_go "a look: the two Blinks leave, one round each side of the middle"
+  in       nuke_first
+  when     nks_look_due and nks_pair and not nks_in_air
+  do       micro_note(unit: nks_u1, as: nks_w, at: nks_side(1));
+           micro_note(unit: nks_u1, as: nks_goal, at: nks_side(1));
+           micro_note(unit: nks_u2, as: nks_w, at: nks_side(-1)) if nks_u2 != none;
+           micro_note(unit: nks_u2, as: nks_goal, at: nks_side(-1)) if nks_u2 != none;
+           mark nks_lk(my_start(self)) for bar.nks_idle_look_s
+  tier     remembered
+  priority P1
+
+rule nks_look_leg "a look's Blink turns: past the side point to short of the enemy's start, with the picture back"
+  in       nuke_first
+  when     nks_in_air
+  do       micro_note(unit: U, as: nks_goal, at: toward(eb_mirror, noted(U, nks_w), bar.nks_look_stop_elmos))
+             for U in {U in asc_units : nks_mine(U) and nks_flying(U)}
+             if not nks_done_leg(U) and dist(noted(U, nks_goal), noted(U, nks_w)) < bar.nks_look_way_elmos
+               and dist(pos(U), noted(U, nks_w)) <= bar.nks_look_way_elmos;
+           micro_note(unit: U, as: nks_done, at: eb_mirror)
+             for U in {U in asc_units : nks_mine(U) and nks_flying(U)}
+             if not nks_done_leg(U) and unit_within(U, eb_mirror, bar.nks_look_elmos);
+           micro_note(unit: U, as: nks_goal, at: noted(U, nks_w))
+             for U in {U in asc_units : nks_mine(U) and nks_flying(U)}
+             if not nks_done_leg(U) and unit_within(U, eb_mirror, bar.nks_look_elmos)
+  tier     remembered
+  priority P1
+
+-- ---- the silo -----------------------------------------------------------------------------------------------------------
+query nks_t(T: unit_type): bool = T != none and T.nuke_radius > 0 and T.speed <= 0 and not T.water
+query nks_silos: set(own_unit) = {S in own(defence) + own(other) : nks_t(type_of(S))}
+query nks_frame: own_unit = argmin over S in {S in nks_silos : not S.done} of dist(pos(S), my_start(self))
+query nks_dt: unit_type = argmin over X in {X in buildable_types() : nks_t(X)} of X.cost
+query nks_r: elmos = 
+    (max over S in nks_silos of type_of(S).nuke_radius)
+    else (max over X in {nks_dt} of X.nuke_radius if nks_dt != none; 0 otherwise)
+
+-- Our own Citadel first: rich spots, then protection, then missiles.
+-- No silo is begun before our Citadel stands finished; one lost is built again first (builder > nuke_guard), and a silo
+-- not yet begun waits while one that stands goes on firing. No missile is begun while our Citadel has none ready.
+define nks_guarded: bool = some D in cit_own : D.done
+define nks_waits: bool = not nks_guarded and count(nks_silos) = 0
+define nks_unarmed: bool =
+    nks_guarded and not (some D in cit_own : D.done and stock_ready(D) > 0)
+
+-- The silo is next: its time, its metal income and our Citadel are there. It is due with the energy and a known target.
+define nks_next: bool =
+    nks_watch and count(nks_silos) < bar.nks_max and nks_frame = none and (not nks_ordered(my_start(self)) or nks_shut)
+    and inc_m >= bar.nks_inc_metal and not nks_waits
+define nks_due: bool =
+    nks_next and inc_e >= bar.nks_inc_energy and not energy_stalling and not ef_second and nks_known(my_start(self))
+
+-- Six places: behind the factories and to both sides, near and farther.
+query nks_tries: set(point) =
+    {away_from(factory_place, far_side, bar.nks_near_elmos), away_from(factory_place, far_side, bar.nks_far_elmos),
+     aside(factory_place, far_side, bar.nks_near_elmos, 1), aside(factory_place, far_side, bar.nks_near_elmos, -1),
+     aside(factory_place, far_side, bar.nks_far_elmos, 1), aside(factory_place, far_side, bar.nks_far_elmos, -1)}
+-- nks_clear: a possible place for the silo outside the factories' yards and lanes (renewed each think)
+rule nks_place_note "the silo's possible places outside the factories' yards are marked"
+  in       nuke_first
+  when     nks_due and nks_dt != none
+  do       mark nks_clear(Q) for bar.sc_mark_s for Q in nks_tries if nbz_fac(Q, nbz_pad(nks_dt)) = none
+  priority P3
+query nks_places: set(point) = {Q in nks_tries : Q != none and nks_clear(Q) and safe_at(Q) and not fl_tower(Q) and not nks_refused(Q)}
+-- A build at this place was refused lately, or the silo's was in the last nks_bad_s: the next place is taken.
+query nks_refused(Q: point): bool = nks_bad(Q) or fac_refused(Q)
+-- The place the silo was last ordered at was refused: the next order need not wait.
+query nks_shut: bool =
+    (some Q in nks_tries : nks_try(Q)) and not (some Q in nks_tries : nks_try(Q) and not nks_refused(Q))
+-- nks_bad: the game refused the silo at this place
+rule nks_bad_note "a place where the silo was refused is left out for a while"
+  in       nuke_first
+  when     nks_watch
+  do       mark nks_bad(Q) for bar.nks_bad_s for Q in nks_tries if nks_try(Q) and fac_refused(Q)
+  priority P3
+query nks_place(B: own_unit): point =
+    argmin over Q in {Q in nks_places : can_build_near(B, Q) and reach_ok(B, Q) and flc_job_ok(B, Q)} of dist(Q, factory_place)
+query nks_b: own_unit =
+    argmin over B in {B in ready_builders : not com_is(B) and nks_dt != none and nks_dt in options(B) and nks_place(B) != none}
+      of dist(pos(B), factory_place) if nks_due
+
+-- nks_ordered: the silo was ordered lately (keyed by our start); nks_try: at this place
+rule nks_build "the silo is ordered behind the factories by the nearest T2 constructor"
+  in       nuke_first
+  when     nks_b != none
+  do       build(unit: nks_b, type: nks_dt, at: nbz_fix(nks_dt, nks_place(nks_b)), search: bar.def_search_elmos);
+           mark nks_ordered(my_start(self)) for bar.nks_hold_s;
+           mark nks_try(nks_place(nks_b)) for bar.nks_hold_s
+  owns     infra_class strategic
+
+rule nks_walk_off "our Citadel gone before the frame stands: the builder walking to the silo's place stops"
+  in       nuke_first
+  when     nks_waits and nks_dt != none
+  do       stop(unit: B) for B in own(constructor) + own(commander) if command_type(B) = nks_dt
+  priority P1
+constraint nks_give_up "no silo before our Citadel"
+  in       nuke_first
+  refuse   build(unit: U, type: T, at: P) where nks_t(T) and nks_waits
+  priority P0
+
+-- One T2 constructor alone needs ten minutes for it. Only the nearest nks_hands_max - hands of the takers go: within
+-- one think the takers' own test lets every one of them pass.
+goal nks_help "constructors near the begun silo help it until it stands"
+  in       nuke_first
+  each     B in nearest : nks_frame != none
+  score    -dist(pos(B), pos(nks_frame))
+  do       assist(unit: B, target: nks_frame)
+  with     nearest: set(own_unit) =
+             {B in takers : count({C in takers : dist(pos(C), pos(nks_frame)) < dist(pos(B), pos(nks_frame))}) < nks_hands_max - hands}
+           takers: set(own_unit) =
+             {B in own(constructor) : nks_frame != none and hands < nks_hands_max and B.done and type_of(B).speed > 0 and count(options(B)) > 0
+                and (B in ready_builders or guards_plant(B)) and unit_within(B, pos(nks_frame), bar.nks_help_elmos) and can_build_near(B, pos(nks_frame))}
+           hands: 1 = count({V in own(constructor) + own(commander) : command_unit(V) = nks_frame})
+
+-- While fewer than mxu_silo_mex advanced extractors stand, at most mxu_silo_n hands on the silo:
+-- the upgraders and the economy first.
+query mxu_silo_held: bool =
+    count({X in own_kind(advanced_metal_extractor) : X.done}) < bar.mxu_silo_mex
+query nks_hands_max: 1 = (min(bar.mxu_silo_n, bar.nks_help_n) if mxu_silo_held; bar.nks_help_n otherwise)
+
+-- ---- the missiles ------------------------------------------------------------------------------------------------------
+-- Left alone the game fills a silo with ten missiles: 10,000 metal and 1,250,000 energy. One takes 125,000 energy: it is
+-- begun only with a target known and while energy keeps up, and one begun is finished.
+rule nks_fill "the silo holds one missile, not the game's ten"
+  in       nuke_first
+  do       stockpile(unit: S, count: bar.nks_stock) for S in nks_silos if wanted(S);
+           stockpile(unit: S, count: 0) for S in nks_silos if not wanted(S) and stock_wanted(S) > 0
+  priority P1
+  with     wanted(S: own_unit) =
+             S.done and not nks_unarmed and (stock_wanted(S) = bar.nks_stock or nks_known(my_start(self)) and energy_keeps_up)
+
+query nks_gun: own_unit =
+    argmin over S in {S in nks_silos : S.done and stock_ready(S) > 0} of dist(pos(S), my_start(self)) if not nks_sent(my_start(self))
+-- A ready missile waits until one of the three is there. The best group first, then the best cluster, then the enemy's
+-- base.
+query nks_aim: point tier remembered =
+    enemy_pos(argmax over E in {E in enemies() : nks_group(E)} of nks_value_at(enemy_pos(E)))
+      if nks_gun != none and (some E in enemies() : nks_group(E));
+    enemy_pos(argmax over E in {E in enemies() : nks_cluster(E)} of nks_bvalue_at(enemy_pos(E)))
+      if nks_gun != none and (some E in enemies() : nks_cluster(E));
+    enemy_pos(argmax over E in {E in enemies() : nks_base(E)} of nks_bvalue_at(enemy_pos(E)))
+      if nks_gun != none and (some E in enemies() : nks_base(E));
+    none otherwise
+
+-- nks_sent: a missile was launched lately (keyed by our start)
+rule nks_fire "the silo fires: at the enemy's largest group, else at its richest extractors, else at its base"
+  in       nuke_first
+  when     nks_gun != none and nks_aim != none
+  do       attack_at(unit: nks_gun, at: nks_aim);
+           micro_note(unit: nks_gun, as: nks_at, at: nks_aim);
+           mark nks_sent(my_start(self)) for bar.nks_again_s
+  tier     remembered
+  priority P1
+
+query nks_at_pt: point =
+    noted(argmin over S in nks_silos of noted_s(S, nks_at), nks_at) if nks_sent(my_start(self)) and count(nks_silos) > 0
+-- nks_hit: a building our missile should have destroyed (nks_wt)
+rule nks_after "after the hit its buildings are noted"
+  in       nuke_first
+  when     nks_at_pt != none and since(nks_sent(my_start(self))) >= bar.nks_flight_s
+  do       mark nks_hit(E) for bar.forever_s for E in {X in nks_hits(nks_at_pt) : enemy_type(X).speed <= 0} if not nks_hit(E)
+  tier     remembered
+  priority P1
+
+constraint nks_keep "nobody is sent into the blast of our own missile"
+  in       nuke_first
+  refuse   move_to(unit: U, to: P) where nks_falls(P)
+  refuse   fight_to(unit: U, to: P) where nks_falls(P)
+  priority P0
+query nks_falls(P: point): bool =
+    nks_at_pt != none and since(nks_sent(my_start(self))) < bar.nks_flight_s and dist(P, nks_at_pt) <= nks_r + bar.nks_pad_elmos

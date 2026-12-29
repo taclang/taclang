@@ -1,0 +1,106 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- What only a game's trace reports: no rule reads these names.
+
+-- the waiting death spots, and the need of the cheapest one
+query cq_pd_n: 1 = count(cq_pd_spots)
+query cq_pd_need: metal = (min over S in cq_pd_spots of cq_pu_need(S)) else 0
+query cq_pj_n: 1 =
+    count(live_keys(pd_push))
+query cq_pj_pt: point =
+    argmin over K in live_keys(pd_push) of dist(K, cq_anchor_pt) if cq_pj_n > 0
+
+query cq_tasks_n: 1 = count({P in cq_tgts : not cq_isdj(P)})
+query cq_def_spot: point =
+    argmax over P in {P in cq_tgts : cq_isdj(P)} of cq_tneed(P)
+query cq_def_pt: point = cq_threat_pt(cq_def_spot) if cq_def_spot != none
+query cq_def_gm: metal = cq_gmetal(cq_def_spot) if cq_def_spot != none; 0 otherwise
+query cq_need_max: metal = (max over P in cq_tgts of cq_tneed(P)) else 0
+query cq_res_max: metal = (max over S in metal_spots() of cq_res(S)) else 0
+
+-- ... over the enemy's spots only
+query cq_est_max: metal = (max over S in {S in metal_spots() : cq_theirs(S)} of cq_res(S)) else 0
+query cq_dj_n: 1 = count({P in cq_tgts : cq_isdj(P)})
+
+-- The two shipyards' draws. nds_yard is our first finished basic shipyard.
+query nds_yard: own_unit =
+    argmin over F in {F in own(factory) : F.done and type_of(F).water and not unit_is(F, advanced_factory) and not ap_fac(F)}
+      of dist(pos(F), my_start(self))
+query nds_dw: 1 =
+    fac_w(nds_yard, option_of(nds_yard, param_kind(bar.nds_kind))) if nds_yard != none
+                                                                      and option_of(nds_yard, param_kind(bar.nds_kind)) != none;
+    0 otherwise
+query nds_all_w: 1 =
+    sum over T in fac_options(nds_yard) of fac_w(nds_yard, T) if nds_yard != none;
+    0 otherwise
+query nds_share: 1 = nds_dw / nds_all_w if nds_all_w > 0; 0 otherwise
+
+-- The share of the Advanced Shipyard's draw on combat ships with a water weapon (nt2_wet_share).
+query nt2_all_w: 1 =
+    sum over T in fac_options(ap_wet_yard) of fac_w(ap_wet_yard, T) if ap_wet_yard != none;
+    0 otherwise
+query nt2_wet_w: 1 =
+    sum over T in {T in fac_options(ap_wet_yard) : class_of(T) = combat and T.water_dps > 0} of fac_w(ap_wet_yard, T)
+        if ap_wet_yard != none;
+    0 otherwise
+query nt2_wet_share: 1 = nt2_wet_w / nt2_all_w if nt2_all_w > 0; 0 otherwise
+
+-- the centre's extractors of ours without a turret
+query ctw_n: 1 = count(ctw_bare)
+
+query op_chase_n: 1 = count(op_chase_keys(self))
+query op_chase_age: s = max over C in op_chase_keys(self) of task_left_s(C, hunt) if op_chase_n > 0; 0 otherwise
+
+query tv_front(S: point): point =
+    pos(argmin over U in tv_units(S) of dist(pos(U), S)) if count(tv_units(S)) > 0
+
+-- the radius of the group's circle round its middle: it reaches the front member and tv_pad_elmos beyond
+query tv_r(S: point): elmos =
+    dist(tv_mid(S), tv_front(S)) + bar.tv_pad_elmos if count(tv_units(S)) > 0;
+    bar.tv_pad_elmos otherwise
+query tv_worth(S: point): metal = sum over U in tv_units(S) of type_of(U).cost * hp_share(U)
+query tv_dealt(S: point): metal =
+    dealt_near(tv_mid(S), tv_r(S) + bar.tv_reach_elmos, bar.tv_win_s) if count(tv_units(S)) > 0;
+    0 otherwise
+query tv_lost(S: point): metal =
+    lost_near(tv_mid(S), tv_r(S), bar.tv_win_s) if count(tv_units(S)) > 0;
+    0 otherwise
+
+-- the health lost there to fire from enemies nobody saw, and the seconds that fire needs to wipe the group out
+query tv_unans(S: point): health =
+    blind_fire_near(tv_mid(S), tv_r(S), bar.tv_fire_s) if count(tv_units(S)) > 0;
+    0 otherwise
+query tv_wipe_un(S: point): s =
+    (sum over U in tv_units(S) of health_of(U)) / max(tv_unans(S), bar.tv_fire_min_health) * bar.tv_fire_s
+query tv_exch(S: point): 1 = tv_dealt(S) / max(tv_lost(S), bar.tv_lost_min_metal)
+
+-- the share of the group's metal that stands with its front
+query tv_coh(S: point): 1 =
+    (sum over U in {U in tv_units(S) : unit_within(U, tv_front(S), bar.tv_coh_elmos)} of type_of(U).cost)
+      / (sum over U in tv_units(S) of type_of(U).cost) if count(tv_units(S)) > 0;
+    1 otherwise
+
+-- For the trace, which takes only names without a parameter: the readings of the worthiest push (tv_p_) and the
+-- worthiest conquest group (tv_c_).
+query tv_p_at: point =
+    argmax over K in live_keys(pd_push) of tv_worth(K)
+query tv_c_at: point =
+    argmax over K in live_keys(conquest_task) of tv_worth(K)
+query tv_p_worth: metal = tv_worth(tv_p_at) if tv_p_at != none; 0 otherwise
+query tv_p_dealt: metal = tv_dealt(tv_p_at) if tv_p_at != none; 0 otherwise
+query tv_p_lost: metal = tv_lost(tv_p_at) if tv_p_at != none; 0 otherwise
+query tv_p_unans: health = tv_unans(tv_p_at) if tv_p_at != none; 0 otherwise
+query tv_p_wipe: s = tv_wipe_un(tv_p_at) if tv_p_at != none; 0 otherwise
+query tv_p_exch: 1 = tv_exch(tv_p_at) if tv_p_at != none; 0 otherwise
+query tv_p_coh: 1 = tv_coh(tv_p_at) if tv_p_at != none; 0 otherwise
+query tv_c_worth: metal = tv_worth(tv_c_at) if tv_c_at != none; 0 otherwise
+query tv_c_dealt: metal = tv_dealt(tv_c_at) if tv_c_at != none; 0 otherwise
+query tv_c_lost: metal = tv_lost(tv_c_at) if tv_c_at != none; 0 otherwise
+query tv_c_unans: health = tv_unans(tv_c_at) if tv_c_at != none; 0 otherwise
+query tv_c_wipe: s = tv_wipe_un(tv_c_at) if tv_c_at != none; 0 otherwise
+query tv_c_exch: 1 = tv_exch(tv_c_at) if tv_c_at != none; 0 otherwise
+query tv_c_coh: 1 = tv_coh(tv_c_at) if tv_c_at != none; 0 otherwise
+
+-- The fleet that shells holds its sea.
+query shl_held: bool = shl_ctl(shl_a)
+-- The firing place of the target the fleet shells now, for the tests.
+query shl_aim: point tier remembered = shl_out(enemy_pos(shl_tgt(shl_spot)), bar.shl_far_elmos) if shl_tgt(shl_spot) != none

@@ -1,0 +1,150 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- Shared names: the conquest and the probe, as other campaigns read them; the last spots of the map.
+
+-- ---- the conquest ---------------------------------------------------------------------------------------------------
+
+-- From cq_one_from_s the army fights as one group: the idle units stand at one post, one big conquest job takes the whole
+-- attack share at once, and a group goes in only when it holds the spot's need and stands close together.
+query cq_one: bool = now() >= bar.cq_one_from_s
+
+query cq_ours(S: point): bool = some X in own_within(extractor, S, bar.cq_spot_elmos) : X.done and dist(pos(X), S) <= bar.cq_spot_elmos
+query cq_taking(S: point): bool = some X in own(extractor) : dist(pos(X), S) <= bar.cq_spot_elmos  -- a begun one counts
+
+-- A job at a point is a started task: a defend job is strike(P), a conquest job conquest_task(P).
+query cq_isdj(P: point): bool =
+    (P != none and live(strike, P))
+query cq_task(P: point): task =
+    task_of(strike, P)       if P != none and live(strike, P);
+    task_of(conquest_task, P) if P != none and live(conquest_task, P)
+query cq_age(P: point): s =
+    started_s(strike, P) if live(strike, P);
+    started_s(conquest_task, P) otherwise
+
+query cq_went_s(P: point): s =
+    task_gathered_s(cq_task(P)) if cq_task(P) != none
+query cq_sk_mine(U: own_unit): bool =
+    task_of_unit(U) != none and instance_of(task_of_unit(U), strike)
+
+-- The job at P, A old, has ended: its cq_done is newer than its start, or it ended just now (cq_over: a job may begin
+-- while the last one's cq_done still stands, and that mark, renewed, stays older than it). (A is a parameter so that
+-- the age is read once.)
+define cq_ended_a(P: point, A: s): bool = A != none and (cq_done(P) and since(cq_done(P)) <= A or cq_over(P))
+
+-- A job lives at most cq_task_s; one that has gone in, from cq_one on, until it is cleared or beaten.
+define cq_live_a(P: point, A: s): bool = A != none and (A < bar.cq_task_s or cq_one and cq_went_at(P)) and not cq_ended_a(P, A)
+
+-- A conquest job has won P: the spot is cleared, and its holder reports no armed enemy (hold_foe_noted). A job that
+-- answers such a report lives until the enemy is gone.
+query cq_won(P: point): bool = cq_cleared(P) and not hold_foe_noted(P)
+
+query cq_live(P: point): bool =
+    (P != none and cq_live_a(P, cq_age(P)))
+query cq_tgts: set(point) = {P in metal_spots() : cq_live(P)}
+
+-- ---- places that block our airlift ------------------------------------------------------
+-- lfd_first(S) marks a metal spot S: what stands near it shot at our transport or its scout, or could. Who marks it
+-- gives the spot by lfd_key: the nearest spot to the place that our land units or ships reach, else the nearest. It is
+-- the next target of conquest and probes, of the long guns in reach, and, where neither land nor sea reaches, of the
+-- strike aircraft.
+query lfd_key(P: point): point =
+    (argmin over S in {S in metal_spots() : (cq_land(S) or cq_sea(S)) and dist(S, P) <= bar.lfd_elmos} of dist(S, P))
+    else (argmin over S in metal_spots() of dist(S, P))
+query lfd_spots: set(point) = {S in metal_spots() : lfd_first(S)}
+-- The ships take their targets through the push: while a marked spot that only they reach is a candidate, it is the only
+-- one of its fleet, before the shelling of the enemy's base too. The land attack's likewise (lfd_any).
+query lfd_lets(S: point): bool =
+    lfd_first(S) or not (some T in lfd_spots : cq_sea(T) and ary_a(T) = ary_a(S) and idl_ok(T)) if cq_sea(S);
+    not lfd_any otherwise
+-- an enemy building at a marked place; and one only the aircraft reach
+query lfd_bld(E: enemy): bool tier remembered =
+    enemy_type(E) != none and enemy_type(E).speed <= 0 and not enemy_type(E).air
+    and some S in lfd_spots : dist(S, enemy_pos(E)) <= bar.lfd_elmos
+query lfd_air(E: enemy): bool tier remembered =
+    lfd_bld(E) and some S in lfd_spots : dist(S, enemy_pos(E)) <= bar.lfd_elmos and not (cq_land(S) or cq_sea(S))
+-- a conquest job runs near the spot; a defend job does not count
+query cq_busy_q(S: point): bool tier remembered =
+    S in cq_tgts and not cq_isdj(S)
+
+query cq_pt(U: own_unit): point kept = task_key
+  -- The point of a member's conquest, defend or push job (cq_pt); cq_last_pt also names the last job of a unit that has
+  -- left it, from its note.
+  with     task_key: point = key_of(task_of_unit(U), conquest_task)
+                                 else key_of(task_of_unit(U), strike)
+                                 else key_of(task_of_unit(U), pd_push)
+
+query cq_went_at(P: point): bool =
+    (P != none and cq_went_s(P) != none)
+
+-- U's attack or probe has gone in as a group: unseen fire does not stop it (blind_keep). Not a defend job, whose members come singly.
+query atk_in(U: own_unit): bool =
+    (cqp_inprobe(U) and task_gathered_s(task_of_unit(U)) != none
+                           or cq_pt(U) != none and not cq_isdj(cq_pt(U)) and (cq_pu_went(cq_pt(U)) or cq_pu_off(cq_pt(U)) or cq_went_at(cq_pt(U))))
+
+-- ---- the probe ------------------------------------------------------------------------------------------------------
+
+-- Probes: small groups that go alone to a spot we do not hold and show how it is defended. The best kind of which a full
+-- group stands free goes (cqp_next_kind).
+define cqp_on: bool = now() >= bar.cqp_from_s
+
+-- The probes' units are task members: a group of probe(P) at its target spot P, the set-aside of probe_pool at our start.
+query cqp_mine(U: own_unit): bool =
+    task_of_unit(U) != none
+    and (instance_of(task_of_unit(U), probe) or instance_of(task_of_unit(U), probe_pool))
+
+-- A probe's unit never turns back: no falling back when outmatched, no keepout, no step back, no repair.
+-- A hurt Gunslinger is held the same way toward every other rescue: its own micro sends it back.
+query cqp_held(U: own_unit): bool =
+    cqp_mine(U) or gsm_held
+  -- A Gunslinger the micro handles itself: hurt, or already in an outranging tower's reach where uf_leave would claim it
+  -- before it is hurt. The rescue rules spare it as they spare a probe's unit.
+  with     gsm_held = type_is(type_of(U), gunslinger)
+             and ((gsm_share(U) < bar.gsm_healed and (gsm_would_hurt(U) or gsm_hurt_m(U)) and not gsm_exempt(U))
+                  or uf_in_tower(U) or gsa_bail(U))
+
+-- Free, held only below P0, or the probe's own. (A model's order and a micro hold read owner_priority 0.)
+query cqp_free(U: own_unit): bool =
+    cqp_mine(U) or (free(U) or owner_priority(U) > 0) and not rescued(U)
+
+query cqp_has_tgt: bool = cqp_live_n > 0 or count(cqp_cands) > 0 or open_tgt
+  -- A spot a probe could go to, by the candidates' tests without the price. The candidates (cqp_cands) are marked only
+  -- while a full group stands free, so the production of that group reads this too. A beaten spot (cqp_beaten) is none:
+  -- else the set-aside and the factories wait for a probe that never goes.
+  with     open_tgt tier remembered = some S in metal_spots() : cqp_due(S) and cqp_tgt_ok(S) and cq_land(S) and not cqp_weak(S)
+                                       and not cqp_died(S) and not cqp_resting(S) and not cqp_busy(S) and not cqp_beaten(S)
+
+query cqp_tgt_live(P: point): bool =
+    (P != none and live(probe, P))
+
+query cqp_live_tgts: set(point) = {P in metal_spots() : cqp_tgt_live(P)}
+query cqp_live_n: 1 = count(cqp_live_tgts)
+
+-- never seen since the game began
+query cqp_never(S: point): bool = sc_age(S) + bar.cqp_never_slack_s >= now()
+
+-- No probe has set out for it yet. Such a spot is due as soon as the enemy is known to build there, also while we see
+-- it; every other spot only when nobody has seen it for cqp_age_s.
+query cqp_new(S: point): bool = not cqp_tried(S)
+query cqp_due(S: point): bool = sc_age(S) >= bar.cqp_age_s or cqp_new(S) and cq_bld(S) != none
+
+-- A conquest job near the spot keeps a probe away, once it has units: one that waits for its first unit
+-- would shut every spot around it for cq_task_s.
+query cqp_busy(S: point): bool tier remembered =
+    some P in cq_tgts : not cq_isdj(P) and dist(P, S) <= bar.cqp_sep_elmos and count(task_units(task_of(conquest_task, P))) > 0
+
+-- A probe's target is never ours: a spot never seen, or one nearer the enemy's start than ours;
+-- nor one where a probe has just died.
+query cqp_tgt_ok(S: point): bool =
+    not cq_ours(S) and not cq_taking(S) and not cqp_fell(S)
+    and (cqp_never(S) or dist(S, far_side) < dist(S, my_start(self)))
+
+-- a probe started there less than cqp_task_s ago, running or ended
+query cqp_resting(S: point): bool =
+    (last_started_s(probe, S) != none and last_started_s(probe, S) < bar.cqp_task_s)
+
+-- Through cqp_state's mark: the test of every spot in each reader goes over the host's budget. A spot the army is about
+-- to attack needs no probe.
+query cqp_cands: set(point) tier remembered = {S in metal_spots() : cqp_candm(S) and not cqp_fell(S) and not (idl_c(S) or live(pd_push, S))}
+
+-- ---- the last spots -------------------------------------------------------------------------------------------------
+
+query sfo_now: bool = sfo_live(my_start(self))

@@ -1,0 +1,39 @@
+-- The language tests' own toy binding and texts for user-defined queries (src/tests_queries.rs): a filter, filtered
+-- aggregates, mean, first, set + and -, the cache and the fuel. Its numbers are lang.toml's, the tests' own, chosen
+-- for the tests and for nothing else.
+
+binding toy {
+  time        steps 50 ms;
+  information hidden;
+  unit        credits: value, cells: distance;
+  kind        piece: asset { worth: credits; busy: bool; };
+  query       pieces(): set(piece), others(): set(piece), calls(): 1, busy_now(): set(piece);
+  param       toy.*;
+  param       toy.*_credits: number credits;
+  basic       pieces, others, worth, calls;
+  live        busy_now;
+  size        crowd 1000: pieces, others;
+  subset      clauses scope, priority, when, where, each, score, wants, query;
+  subset      reads now;
+}
+
+-- the pieces worth at least the bar, in the source's order
+query rich: set(piece) = {P in pieces() : P.worth >= toy.bar_credits}
+
+query rich_worth: credits = sum over P in pieces() : P.worth >= toy.bar_credits of P.worth
+
+query mean_worth: credits = mean over P in pieces() of P.worth
+
+query first_rich: piece = first(rich)
+
+query all_pieces: set(piece) = pieces() + others()
+
+query poor: set(piece) = pieces() - rich
+
+-- live: read the busy pieces (state changing within a think)
+query busy_worth: credits = sum over P in busy_now() of P.worth
+
+-- arms one a line, the fallback when nothing is rich
+query best: set(piece) =
+    rich       if count(rich) > 0
+    pieces()   otherwise

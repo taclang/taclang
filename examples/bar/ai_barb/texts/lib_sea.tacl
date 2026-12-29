@@ -1,0 +1,398 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- Shared names: the sea. Ships and shipyards, the fleet against the enemy's, submarines, towers in the water, the
+-- anti-air ships.
+
+enum        sea_notes { sbr_at, ayd_s, ayd_d1, ayd_d2 };
+
+-- ---- shipyards and their tiers --------------------------------------------------------------------------------------
+
+query sy_t2_n: 1 = count({F in own(factory) : type_of(F).water and unit_is(F, advanced_factory)})
+query sy_land_t2_n: 1 = count({F in own(factory) : not type_of(F).water and unit_is(F, advanced_factory)})
+query sy_tier_type: unit_type =
+    (argmin over F in {F in mg_fac_types : F.water and type_is(F, advanced_factory)} of F.cost if sy_want_t2)
+    else (argmin over F in {F in mg_fac_types : F.water and type_is(F, experimental_factory)} of F.cost if want_t3)
+  with     want_t3 = mg_sea_ok and sy_t2_n > 0 and t3_n = 0 and t2_done > 0 and (switch_due or land_t3_n > 0)
+           t3_n: 1 = count({F in own(factory) : type_of(F).water and unit_is(F, experimental_factory)})
+           t2_done: 1 = count({F in own(factory) : F.done and type_of(F).water and unit_is(F, advanced_factory)})
+           land_t3_n: 1 = count({F in own(factory) : not type_of(F).water and unit_is(F, experimental_factory)})
+
+query syd_on: bool = sy_want_t2 and sy_tier_type != none and mg_ship_type != none
+                     and not ayd_on
+
+-- Our finished tier-1 shipyard, and the advanced one's site from it toward the sea's centre.
+query syd_yard: own_unit =
+    argmin over F in {F in own(factory) : F.done and type_of(F) = mg_shipyard_type} of dist(pos(F), mg_ship_site)
+query syd_site: point tier remembered =
+    build_place(sy_tier_type, toward(pos(syd_yard), mg_centre(mg_ship_type), bar.syd_yard_gap_elmos), bar.sea_site_elmos)
+        if syd_on and syd_yard != none
+
+-- The advanced shipyard under construction: the host may have put it elsewhere, and the defences then go round it.
+query syd_frame_u: own_unit =
+    argmin over F in {F in own(factory) : not F.done and type_of(F).water and unit_is(F, advanced_factory)}
+        of dist(pos(F), my_start(self))
+query syd_frame_on: bool = syd_frame_u != none
+
+query syd_anchor: point tier remembered =
+    pos(syd_frame_u) if syd_frame_on;
+    syd_site         if syd_on
+
+query syd_def(T: unit_type): bool = class_of(T) = defence and T.speed <= 0
+query syd_hits_water(T: unit_type): bool = syd_def(T) and T.water_range > 0
+query syd_floats(T: unit_type): bool = syd_def(T) and T.water and T.dps > 0
+
+query syd_wdef(U: own_unit): bool = syd_hits_water(type_of(U)) or syd_floats(type_of(U))
+
+query syd_ready: bool =
+    syd_anchor != none
+    and count({U in own(defence) : U.done and syd_wdef(U) and unit_within(U, syd_anchor, bar.syd_cover_elmos)}) >= bar.syd_n
+
+-- A map with a land way between the bases and a sea that joins our shipyard's site to the enemy's shore: there the
+-- navy is a second arm, spent for only as far as the enemy's asks. A navy here is ships, submarines and hovercraft.
+query sea_start: bool = mg_land_open and mw_sea_at(my_start(self)) and mg_ship_type != none
+
+query syt_theirs: metal = nvm_navy_seen + nvm_wdef_seen
+
+-- The advanced shipyard may come: the enemy dominates the sea, or our economy can carry it (nt2_open). Read syt_note's
+-- mark, not syt_high: every builder's goal reads this.
+query syt_open: bool = not sea_start or syt_went(my_start(self))
+                       or nt2_open
+
+-- We want an advanced shipyard: the next tier is due and the gate is open; a sea focus (sfo_now) waits for no enemy
+-- navy.
+query sy_want_t2: bool = (mg_sea_ok and sy_t2_n < t2_max and t1_done > 0 and (switch_due or sy_land_t2_n > 0 or sea_start and syt_went(my_start(self)))) and (syt_open or sfo_now)
+  -- the advanced shipyards we want at most (sy_want_t2)
+  with     t2_max: 1 = (bar.sfo_asy_n if sfo_now; 1 otherwise)
+           -- The sea's tiers follow the land's: how many yards of each tier we have, and the next one due.
+           t1_done: 1 = count({F in own(factory) : F.done and type_of(F) = mg_shipyard_type})
+
+-- The advanced shipyard's site lies along the shore from the tier-1 yard (ayd_y), near land (ayd_land); two water
+-- defences cover it, one between the yards and one beyond the site, both to seaward.
+query ayd_on: bool = sea_start and mg_sea_ok and syd_yard != none and mg_ship_type != none
+                      and mg_land_type != none
+
+query ayd_site: point = noted(syd_yard, ayd_s) if ayd_on
+
+-- The enemy's navy as we know it, and its longest reach.
+query syr_navy(E: enemy): bool tier remembered =
+    enemy_type(E) != none and enemy_type(E).speed > 0 and not enemy_type(E).air and mg_ship(enemy_type(E))
+    and (enemy_type(E).dps > 0 or enemy_type(E).water_dps > 0)
+-- How far T shoots, on land or water.
+query reach_of(T: unit_type): elmos = max(T.ground_range, T.water_range)
+query syr_reach_of(T: unit_type): elmos = reach_of(T) if T != none; 0 otherwise
+query syr_foe_reach: elmos tier remembered =
+    (max over E in {E in enemies() : syr_navy(E)} of syr_reach_of(enemy_type(E)))
+    else 0
+
+-- Once an enemy navy is known the shipyards build without a pause (nsp_short) while our navy is worth less than some time
+-- of our metal income, or the store is full: we see only part of their navy, so income sets the pace.
+query nsp_known: bool = nvm_theirs > 0 or nvs_unk(my_start(self))
+
+query nt2_open: bool = sea_start and nt2_went(my_start(self))
+
+query mg_ship(T: unit_type): bool =
+    (move_domain(T) = bar.mg_dom_float or move_domain(T) = bar.mg_dom_sub) and class_of(T) = combat
+
+define mg_nv_units: set(own_unit) = {U in own(combat) : U.done and mg_ship(type_of(U))}
+
+query mg_shipyard_type: unit_type = argmin over F in {F in mg_fac_types : F.water} of F.cost
+
+-- On a closed map the sea joins the bases: a ship from our sea site comes near the enemy's shore.
+query mg_sea_joins: bool =
+    mg_closed and mg_ship_site != none
+    and area_point(mg_ship_type, mg_ship_site, mg_estart, bar.sy_shore_elmos) != none
+
+-- A shipyard is worth its metal: the enemy is on the water, or two factories stand and the income carries it; on a map
+-- with a land way by sea_ok, and early where the sea holds much metal (sea_yard_early).
+query mg_sea_ok: bool =
+    mg_sea_joins and (mg_enemy_in_water or ric_facs > 1 and inc_m >= bar.sy_income_metal)
+    or sea_ok or sea_yard_early
+  with     sea_ok = mg_land_open and mg_shipyard_type != none and mw_site_at(my_start(self))
+             and (mw_navy_seen or mw_sea_at(my_start(self)) and ric_facs > 1 and inc_m >= bar.sy_income_metal)
+
+-- The mixed map (mw_): a land way to the enemy, and water beside it. The land choices stay; the water adds a shipyard
+-- where the sea joins the bases too, and a second factory by value.
+-- We know an enemy ship, submarine or shipyard.
+query mw_navy_seen: bool tier remembered =
+    mg_enemy_in_water
+    or count({E in enemies() : enemy_type(E) != none and enemy_type(E).water and enemy_type(E).speed = 0
+                              and class_of(enemy_type(E)) = factory}) > 0
+
+-- The builder itself comes close to the site; its build range from the shore is not enough.
+query sy_reaches(B: own_unit, P: point): bool =
+    P != none and reachable_near(type_of(B), pos(B), P, bar.sy_reach_elmos)
+
+-- ---- the fleets, and ships at land's edge ---------------------------------------------------------------------------
+
+query nvm_ours: metal = nv_fleet_metal + hover_metal
+  with     hover_metal: metal = sum over U in {U in own(combat) : U.done and move_domain(type_of(U)) = bar.mg_dom_hover
+                                               and not type_is(type_of(U), anti_air)} of type_of(U).cost
+query nvm_wdef_seen: metal = enemy_value_seen(tower_torpedo)
+query nvm_navy_seen: metal = enemy_fleet + foe_hover - unbuilt - flag_gone
+  with     enemy_fleet: metal = enemy_value_seen(ship_raider) + enemy_value_seen(ship_frigate) + enemy_value_seen(ship_destroyer)
+             + enemy_value_seen(ship_cruiser) + enemy_value_seen(ship_artillery) + enemy_value_seen(ship_heavy)
+             + enemy_value_seen(ship_patrol) + enemy_value_seen(battle_sub) + enemy_value_seen(submarine)
+             + enemy_value_seen(sub_hunter)
+           foe_hover: metal tier remembered =
+             sum over E in {E in enemies() : enemy_type(E) != none and enemy_type(E).speed > 0 and not enemy_type(E).air
+                                             and move_domain(enemy_type(E)) = bar.mg_dom_hover and enemy_type(E).dps > 0}
+               of enemy_cost(E)
+           unbuilt: metal tier remembered = sum over E in {E in enemies() : enemy_built(E) < 1 and sea_type(enemy_type(E)) and class_of(enemy_type(E)) = combat and not type_is(enemy_type(E), anti_air)} of (enemy_cost(E) - flt_put(E))
+           -- flagships no longer known: while none was ever seen finished they were frames, and a frame does not sail away
+           flag_gone: metal tier remembered = (0 if flt_flag(my_start(self));
+             enemy_value_seen(epoch) + enemy_value_seen(black_hydra) + enemy_value_seen(neptune) - (sum over E in {E in enemies() : flt_flagship(E)} of enemy_cost(E)) otherwise)
+query flt_flagship(E: enemy): bool tier remembered = enemy_type(E) != none and (type_is(enemy_type(E), epoch) or type_is(enemy_type(E), black_hydra) or type_is(enemy_type(E), neptune))
+-- what the enemy has put into it: the share last seen, and flt_grow_metal for each second since
+query flt_put(E: enemy): metal tier remembered = min(enemy_cost(E), enemy_cost(E) * enemy_built(E) + bar.flt_grow_metal * (last_seen_s(E) / bar.one_s))
+
+query nvm_theirs: metal = nvm_navy_seen + bar.nvm_wdef_k * nvm_wdef_seen
+
+-- A factory whose fighters are all hovercraft.
+query nvm_hover_fac(T: unit_type): bool =
+    (some X in type_options(T) : class_of(X) = combat and X.speed > 0)
+    and not (some X in type_options(T) : class_of(X) = combat and X.speed > 0
+                                         and move_domain(X) != bar.mg_dom_hover)
+
+-- Land won: every metal spot on the land our land units reach is ours, cleared or seen lately without an enemy
+-- building, and no enemy stands on that land; it held for lwn_hold_s without a break.
+query lwn_on: bool = now() >= bar.lwn_from_s
+
+query lwn_won: bool =
+    lwn_on and lwn_run(my_start(self)) and since(lwn_run(my_start(self))) >= bar.lwn_hold_s
+
+-- The land army only bombards from the shore now: land is won, or the sea has our focus.
+query lwn_act: bool = sfo_now or lwn_won
+
+-- A land fighter: no hovercraft, ship or anti-air.
+query lwn_mob(T: unit_type): bool =
+    T != none and class_of(T) = combat and T.speed > 0 and not T.air and not T.water
+    and move_domain(T) != bar.mg_dom_hover and T.dps > 0 and T.ground_range > 0 and not aal_mob(T)
+
+-- The long-range land units: those that reach lwn_range_elmos, or the longest range we can build. No other land fighter
+-- is built while land is won (lwn_gate).
+query lwn_long(T: unit_type): bool = lwn_mob(T) and lwn_need > 0 and T.ground_range >= lwn_need
+  with     lwn_need: elmos = min(bar.lwn_range_elmos, lwn_best)
+           lwn_best: elmos =
+             ((max over T in {T in buildable_types() : lwn_mob(T)} of T.ground_range if lwn_act)
+              else 0)
+query lwn_gate(T: unit_type): bool = shut and lwn_mob(T) and not lwn_long(T)
+  with     shut = sfo_shut(my_start(self)) or lwn_won
+
+query sps_ago(U: own_unit): bool = instance_of(task_of_unit(U), sea_picket)
+
+-- A land unit without a water weapon: it cannot answer a submarine.
+query uwr_victim(T: unit_type): bool =
+    T != none and T.speed > 0 and not T.air and not mg_ship(T) and T.water_range <= 0 and class_of(T) != commander
+
+query uwr_zc: point =
+    noted(our_com, uwr_zc_key) if our_com != none and uwr_live(my_start(self))
+
+query nv_fleet_metal: metal = sum over U in mg_nv_units of type_of(U).cost
+
+-- The layer a type stands in: land 0, surface 1, under water 2, air 3 (written as sums: only literals 0 and 1 are allowed).
+query sea_layer(T: unit_type): 1 =
+    0 if T = none;
+    1 + 1 + 1 if T.air;
+    1 + 1 if (move_domain(T) = bar.mg_dom_sub or move_domain(T) = bar.mg_dom_float and as_sub(T));
+    1 if move_domain(T) = bar.mg_dom_float;
+    0 otherwise
+
+-- How far type A reaches type T: water weapons (torpedoes, depth charges) hit what is in the water, ground weapons land,
+-- surface and buildings in water, but no submarine.
+query reach_against(A: unit_type, T: unit_type): elmos =
+    0 if A = none or T = none;
+    A.air_range if sea_layer(T) = 1 + 1 + 1;
+    A.water_range if sea_layer(T) = 1 + 1;
+    max(A.ground_range, A.water_range) if sea_layer(T) = 1 or T.speed <= 0 and T.water;
+    A.ground_range otherwise
+
+-- ground_fighter with the ships in. A torpedo-only type is not armed_mobile (its weapons count in water_dps): the second
+-- arm takes it.
+define any_fighter(U: own_unit): bool =
+    U.done and not type_of(U).air and unit_is(U, armed_mobile) and not m_scout(U)
+    or U.done and not type_of(U).air and type_of(U).speed > 0 and type_of(U).water_dps > 0
+       and class_of(type_of(U)) = combat and not m_scout(U)
+
+-- The fighter can act at P: the ground (or water) it can move on comes within its weapons' reach of P, so a ship fits a
+-- dry target on the shore too.
+query any_fit_at(U: own_unit, P: point): bool tier remembered =
+    any_fighter(U) and P != none
+    and reachable_near(type_of(U), pos(U), P,
+                       max(max(type_of(U).ground_range, type_of(U).water_range), bar.mg_reach_pad_elmos))
+query wet_at(P: point): bool = P != none and ground_height(P) != none and ground_height(P) < 0
+
+query sea_share: 1 = count({S in metal_spots() : sea_spot(S)}) / count(metal_spots()) if count(metal_spots()) > 0; 0 otherwise
+
+-- An order's point for any unit: the nearest place it can stand on and reach, a ship's in its own water, a land unit's on
+-- ground its type reaches (rch_pt). Finding none it keeps P.
+query sea_snap(U: own_unit, P: point): point =
+    area_point(type_of(U), pos(U), P, bar.sea_snap_elmos)
+        if P != none and sea_type(type_of(U)) and area_point(type_of(U), pos(U), P, bar.sea_snap_elmos) != none;
+    rch_pt(U, P) if P != none and not sea_type(type_of(U));
+    P otherwise
+
+-- a type of the sea: it floats or dives and does not fly
+query sea_type(T: unit_type): bool =
+    T != none and not T.air and (move_domain(T) = bar.mg_dom_float or move_domain(T) = bar.mg_dom_sub)
+
+query cxe_sea_con(B: own_unit): bool = B != none and sea_layer(type_of(B)) = 1
+
+-- A ship fit to escort a sea constructor: armed, of the surface, fast enough to keep up, cheap, no scout.
+query cxe_ship_ok(T: unit_type): bool =
+    T != none and sea_layer(T) = 1 and T.dps > 0 and T.speed * bar.one_s >= bar.oxg_guard_elmos
+    and T.cost <= bar.cxe_sea_metal and m_kind_of(T) != mk_scout
+
+-- The shipyard may come early: a factory stands, the income carries it, and our ships reach a large enough share of the
+-- metal spots.
+query sea_yard_early: bool =
+    now() >= bar.sea_yard_from_s and finished_factories > 0
+    and inc_m >= bar.sea_yard_income_metal and sea_share >= bar.sea_share_min
+
+
+-- A wet tower: an armed defence building that stands in water, not too dear.
+query wtw_ok(T: unit_type): bool =
+    T != none and class_of(T) = defence and T.speed <= 0 and T.water and (T.dps > 0 or T.water_dps > 0)
+    and T.cost <= bar.wtw_max_metal and unit_allowed(T)
+
+-- The wet tower B builds at P: the cheapest that reaches as far as the enemy's ships, else the one that reaches farthest.
+query wtw_t(B: own_unit, P: point): unit_type =
+    (argmin over T in {T in wtw_set : reach_of(T) >= syr_foe_reach} of T.cost)
+    else (argmax over T in wtw_set of reach_of(T))
+  -- The wet towers B can build at P; once an enemy submarine is known, only those with a weapon against it.
+  with     wtw_set: set(unit_type) = {T in options(B) : wtw_ok(T) and fits(T) and (not subs or T.water_range > 0)}
+           -- The water at P is neither too deep nor too shallow for T.
+           fits(T: unit_type) =
+             not twd_wet(T, P) and (T.min_water_depth = none or ground_height(P) = none or 0 - ground_height(P) >= T.min_water_depth)
+           subs tier remembered = as_foe_subs > 0
+
+-- The type of a spot's own turret, on land or in water. xt_first has no room for it under the host's cost limit and asks
+-- only for a land turret, so a Construction Ship builds a wet extractor first and its tower later as a queue task.
+query xt_type_at(B: own_unit, P: point): unit_type =
+    wtw_t(B, xt_pt(P)) if wet_at(P) and wtw_t(B, xt_pt(P)) != none;
+    xt_type(B) otherwise
+
+-- ---- submarines and the water ---------------------------------------------------------------------------------------
+
+query uw_under(T: unit_type, P: point): bool =
+    P != none and ground_height(P) != none and ground_height(P) < 0 - T.height
+
+query uw_sub(E: enemy): bool tier remembered =
+    E != none and enemy_type(E) != none and not enemy_type(E).air
+    and ground_height(enemy_pos(E)) != none and ground_height(enemy_pos(E)) < 0
+    and (as_sub(enemy_type(E))
+         or move_domain(enemy_type(E)) = bar.mg_dom_floor and uw_under(enemy_type(E), enemy_pos(E)))
+
+-- The water at Q is deeper than a building of type T stands in.
+query twd_wet(T: unit_type, Q: point): bool =
+    T != none and Q != none and ground_height(Q) != none and T.max_water_depth != none
+    and 0 - ground_height(Q) > T.max_water_depth
+
+-- The anti-submarine point: where a submarine was last noticed, by the commander's note first, then the factory's.
+query asw_at: point =
+    noted(our_com, asw_at_key)
+      if asw_seen(my_start(self)) and our_com != none
+         and noted_s(our_com, asw_at_key) <= bar.asw_keep_s;
+    noted(lane_anchor, asw_at_key)
+      if asw_seen(my_start(self)) and lane_anchor != none
+         and noted_s(lane_anchor, asw_at_key) <= bar.asw_keep_s
+
+query sub_place: point =
+    noted(our_com, sub_key)
+      if our_com != none and noted(our_com, sub_key) != none and noted_s(our_com, sub_key) <= bar.sub_hold_s
+query sub_known: bool = sub_place != none
+-- An enemy submarine in contact, seen or on sonar, reaches P with its torpedoes. (in_reach reads the ground range only: 0 here)
+query sub_reaches(P: point): bool tier seen =
+    some E in enemies_near(P, bar.sss_scan_elmos) :
+      in_view(E) and enemy_type(E) != none and as_sub(enemy_type(E))
+      and dist(enemy_pos(E), P) <= enemy_type(E).water_range + bar.sss_pad_elmos
+-- The spot waits sub_hold_s after the last contact, or until enough ships of ours with torpedoes stand there without one.
+query sub_waits(S: point): bool =
+    sub_hot(S) and (sub_reaches(S) or ships_at < bar.sub_clear_n)
+  with     ships_at: 1 = count({U in own(combat) : U.done and as_type(type_of(U)) and unit_within(U, S, bar.sub_clear_elmos)})
+
+query mg_water(T: unit_type): bool =
+    move_domain(T) = bar.mg_dom_floor or move_domain(T) = bar.mg_dom_hover
+    or move_domain(T) = bar.mg_dom_float or move_domain(T) = bar.mg_dom_sub
+
+query mg_water_map: bool = mg_closed or isl_any
+
+-- No point in units that cross water where no water matters: there no plant makes amphibious
+-- vehicles or bots and no hovercraft. Anti-air stays, and the Experimental Gantry's own two.
+query dry_map_out(T: unit_type): bool =
+    not mg_water_map and T != none and T.speed > 0 and mg_is_isl_type(T) and not aal_mob(T)
+    and not type_is(T, marauder) and not type_is(T, lunkhead)
+
+-- A unit with torpedoes only: made only while an enemy in the water is known, and counted in no land force.
+query mg_torp(T: unit_type): bool = T.water_range > 0 and T.ground_range <= 0
+query mg_enemy_in_water: bool tier remembered =
+    count({E in enemies() : enemy_type(E) != none
+                          and sea_type(enemy_type(E))}) > 0
+
+-- A unit that hits in the water. While a submarine was seen lately and we have too few of these, a factory that can
+-- make them draws only those.
+query as_type(T: unit_type): bool = T.speed > 0 and not T.air and class_of(T) = combat and T.water_dps > 0
+query as_foe_subs: 1 tier remembered =
+    count({E in enemies() : enemy_type(E) != none and as_sub(enemy_type(E))})
+
+-- A submarine, told by its weapons: move_domain gives a wrong domain for the Eel.
+query as_sub(T: unit_type): bool = T.speed > 0 and not T.air and mg_torp(T)
+
+-- The wet spot S has its one tower.
+query xt_wet_towered(S: point): bool =
+    wet_at(S)
+    and (some D in own(defence) : unit_within(D, S, bar.tcap_elmos) and wtw_ok(type_of(D)))
+
+-- On a map with a land way no factory makes another construction ship, whoever asks, while as many float as the open wet
+-- spots want (sea_cons_want). A yard's opener makes its own all the same.
+query sea_con_full(T: unit_type): bool =
+    not mg_closed and T != none and class_of(T) = constructor and T.speed > 0 and sea_layer(T) = 1
+    and sea_cons_n >= sea_cons_want
+
+-- A construction ship helps the advanced shipyard at work before any other factory: the nearest in its reach.
+query nct_first(B: own_unit): own_unit =
+    argmin over F in nct_t2_work of dist(pos(B), pos(F))
+        if class_of(type_of(B)) = constructor and sea_layer(type_of(B)) = 1
+           and (some F in nct_t2_work : unit_within(B, pos(F), bar.nct_help_elmos))
+
+query nct_t2_work: set(own_unit) =
+    {F in own(factory) : F.done and unit_is(F, advanced_shipyard) and queue_length(F) > 0}
+
+query nct_help_ok(B: own_unit, F: own_unit): bool = nct_first(B) = none or F = nct_first(B)
+
+-- Naval construction turrets beside a shipyard at work: the advanced yards' sets first, a T1 yard's after them.
+query nct_turrets(F: own_unit): 1 =
+    count({N in own_kind(naval_construction_turret) : unit_within(N, pos(F), bar.nano_assist_elmos)})
+
+query nct_yards: set(own_unit) =
+    {F in own(factory) : F.done and (unit_is(F, advanced_shipyard) or unit_is(F, shipyard)) and queue_length(F) > 0
+                         and not nv_yard_rest(F)}
+
+query nct_fac: own_unit =
+    argmin over F in {F in nct_yards : unit_is(F, advanced_shipyard) and nct_turrets(F) < bar.nct_t2_n} of nct_turrets(F)
+    else (argmin over F in {F in nct_yards : unit_is(F, shipyard) and nct_turrets(F) < bar.nct_t1_n} of nct_turrets(F)
+        if sy_t2_n > 0 and not (some F in own(factory) : F.done and unit_is(F, advanced_shipyard) and nct_turrets(F) < bar.nct_t2_n))
+
+query nct_type: unit_type = kind_type(param_kind(bar.nct_kind))
+
+query nct_due: bool =
+    nct_fac != none and not nct_sent(my_start(self)) and not energy_stalling
+    and not (some N in own_kind(naval_construction_turret) : not N.done)
+    and not (prs_cjt_rush and cjt_min_due)  -- while the enemy presses the T2 land plants' turrets come first
+    and (unit_is(nct_fac, advanced_shipyard) and nct_turrets(nct_fac) < bar.nct_min_n
+         or (nano_metal_ok or bank_nano) and (nano_energy_ok or metal_plenty and energy_keeps_up))
+
+-- The turret's places: in water, three in a row behind the yard, the next row behind them, one at each side. nct_note marks
+-- the free ones; the next turret goes to the nearest of them.
+query nct_places: set(point) =
+    nct_row(bar.nct_out_elmos) + nct_row(bar.nct_out_elmos + bar.nct_gap_elmos)
+    + {nct_wet(aside(pos(nct_fac), door_face_pt(nct_fac), bar.nct_out_elmos, 1)),
+       nct_wet(aside(pos(nct_fac), door_face_pt(nct_fac), bar.nct_out_elmos, -1))}  if nct_fac != none;
+    {} otherwise
+
+query nct_row(Back: elmos): set(point) =
+    {nct_wet(bk_pt), nct_wet(aside(bk_pt, pos(nct_fac), bar.nct_gap_elmos, 1)), nct_wet(aside(bk_pt, pos(nct_fac), bar.nct_gap_elmos, -1))}
+  with     bk_pt: point = away_from(pos(nct_fac), door_face_pt(nct_fac), Back)
+
+query nct_at: point =
+    argmin over P in {P in nct_places : nct_open(P)} of dist(P, pos(nct_fac)) if nct_due
+
+query nct_wet(P: point): point = build_place(nct_type, P, bar.nct_wet_elmos)

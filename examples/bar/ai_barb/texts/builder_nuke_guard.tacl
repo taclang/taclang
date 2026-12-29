@@ -1,0 +1,87 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- builder > nuke_guard: one Citadel (anti-nuke) behind our factories by the clock, a new one when it is lost.
+-- By the time a missile silo is seen it is too late: it fires 5:20 after it is begun, a Citadel needs 5:30 to be armed.
+
+tactic nuke_guard "one anti-nuke over the base, and its missiles"
+  rules    P0
+  runs     cit_plant, cit_build, cit_help, cit_fill
+
+-- ---- the land T2 plant by the clock; nobody is called off it or the Citadel
+-- --------------------------------------------
+-- cit_p_sent: the plant was ordered lately by the clock (keyed by our start)
+define cit_plant_due: bool =
+    bar.cit_plant_s > 0 and now() >= bar.cit_plant_s and not mg_closed
+    and count({F in own(factory) : F.done and not type_of(F).water and unit_is(F, advanced_factory)}) = 0
+-- What no builder is called off and no low energy pauses: the Citadel, and the land T2 plant while it is due.
+query cit_first_t(T: unit_type): bool = cit_t(T) or cit_plant_due and type_is(T, armada_advanced_vehicle_plant)
+-- cit_land_first: no T2 shipyard before the land plant's frame where land is open.
+-- cit_on_way: B walks to the land T2 plant or the Citadel; fkf_taker leaves it alone, so that no begun building calls
+-- it back a second later.
+query cit_land_first: bool = bar.cit_plant_s > 0 and not mg_closed
+query cit_on_way(B: own_unit): bool =
+    command_type(B) != none
+    and (cit_t(command_type(B)) or type_is(command_type(B), advanced_factory) and not command_type(B).water)
+
+-- B is on its way to a land T2 plant. sy_land_t2_n counts frames only: without this the clock would order a second
+-- plant while the switch's builder still walks. A builder that dies or is called off frees the clock again.
+query cit_to_t2(B: own_unit): bool =
+    command_type(B) != none and type_is(command_type(B), advanced_factory) and not command_type(B).water
+query cit_pt: unit_type = kind_type(armada_advanced_vehicle_plant)
+query cit_pb: own_unit =
+    argmin over B in {B in own(constructor) : cit_pt != none and cit_pt in options(B) and reach_ok(B, new_factory_place(cit_pt))
+                                              and (B in ready_builders or guards_plant(B) or at_home(B))}
+      of dist(pos(B), new_factory_place(cit_pt))
+        if cit_plant_due and sy_land_t2_n = 0 and not (some B in own(constructor) : cit_to_t2(B))
+           and not cit_p_sent(my_start(self))
+           -- At home at any job but a factory's.
+  with     at_home(B: own_unit) = B.done and sendable(B) and not retreating(B) and dist(pos(B), my_start(self)) <= bar.cit_home_elmos
+             and not (command_type(B) != none and class_of(command_type(B)) = factory)
+             and not (command_unit(B) != none and class_of(type_of(command_unit(B))) = factory)
+
+rule cit_plant "the Advanced Vehicle Plant is ordered by the clock when no T2 land factory is begun"
+  in       nuke_guard
+  when     cit_pb != none and new_factory_place(cit_pt) != none
+  do       build(unit: cit_pb, type: cit_pt, at: new_factory_place(cit_pt), search: new_factory_search(cit_pt));
+           mark cit_p_sent(my_start(self)) for bar.cit_hold_s;
+           mark fac_walk_by(cit_pb) for bar.fac_walk_hold_s
+  priority P0
+
+-- cit_sent: a Citadel was ordered lately (keyed by our start)
+rule cit_build "an anti-nuke is ordered behind the factories by the nearest T2 constructor that is free or helps a factory"
+  in       nuke_guard
+  when     cit_b != none
+  do       build(unit: cit_b, type: cit_dt, at: nbz_fix(cit_dt, base_def_place), search: bar.def_base_search_elmos);
+           mark cit_sent(my_start(self)) for bar.cit_hold_s
+  owns     infra_class protection
+
+-- Our unfinished Citadel gets cit_help_n hands at once, the builder included: the nearest free constructors that can
+-- build it.
+goal cit_help "free constructors that can build the anti-nuke help our unfinished one"
+  in       nuke_guard
+  each     B in nearest
+  score    -dist(pos(B), pos(cit_frame))
+  do       assist(unit: B, target: cit_frame)
+  with     nearest: set(own_unit) =
+             {B in takers : count({C in takers : dist(pos(C), pos(cit_frame)) < dist(pos(B), pos(cit_frame))}) < cit_hands_want - cit_hands}
+           takers: set(own_unit) =
+             {B in own(constructor) : cit_frame != none and cit_hands < cit_hands_want and cit_dt != none and cit_dt in options(B)
+                and command_unit(B) != cit_frame and (B in ready_builders or guards_plant(B)) and can_build_near(B, pos(cit_frame))}
+
+query cit_frame: own_unit = argmin over D in {D in cit_own : not D.done} of dist(pos(D), my_start(self))
+query cit_hands: 1 = count({V in own(constructor) + own(commander) : command_unit(V) = cit_frame or command_type(V) = cit_dt})
+define cit_hands_want: 1 = (bar.cit_help_n if bar.cit_plant_s > 0; 1 otherwise)
+
+-- Left alone the game fills it with twenty: 3,000 metal and 150,000 energy.
+rule cit_fill "the anti-nuke holds a few missiles, not the game's twenty"
+  in       nuke_guard
+  do       stockpile(unit: D, count: bar.cit_stock) for D in cit_own
+  priority P1
+
+query cit_t(T: unit_type): bool = T != none and T.intercept_range > 0 and T.speed <= 0 and not T.water
+query cit_own: set(own_unit) = {D in own(defence) + own(other) : cit_t(type_of(D))}
+query cit_dt: unit_type = argmin over X in {X in buildable_types() : cit_t(X)} of X.cost
+query cit_b: own_unit =
+    argmin over B in {B in own(constructor) : cit_dt != none and (B in ready_builders or guards_plant(B)) and cit_dt in options(B)
+                                              and can_build_near(B, base_def_place) and reach_ok(B, base_def_place) and flc_job_ok(B, base_def_place)}
+      of dist(pos(B), base_def_place)
+        if now() >= bar.cit_from_s and count(cit_own) = 0 and not cit_sent(my_start(self))

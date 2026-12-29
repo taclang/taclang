@@ -1,0 +1,266 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- Shared names: the commander. Its station and zone, its flights, its help, the opening's walk to the centre, the
+-- weighing of the builder jobs it is offered (com_take).
+
+enum  com_why_k { com_why_threat, com_why_hurt, com_why_dgun, com_why_walk };  -- the commander's reasons for "later"
+enum        ccs_note_kind { ccs_st_key };  -- the opening's station, noted on the commander
+-- The bold opening: the commander takes the metal spots along its walk from our start to the centre, the nearest open one
+-- each time, then the centre cluster's with towers; the constructors keep off those spots.
+enum        ctr_note_kind { ctr_nx_key };
+
+-- ---- its station, its zone and its jobs -----------------------------------------------------------------------------
+
+-- The commander's station; one under water moves to the nearest dry ground.
+query bd_station: point =
+    cw_dry(bd_station_line, bar.cw_land_search_elmos)
+        if wet_at(bd_station_line) and cw_dry(bd_station_line, bar.cw_land_search_elmos) != none;
+    bd_station_line otherwise
+
+query bd_comm_zone_ok(P: point): bool = dist(P, bd_station) <= bar.bd_comm_zone_elmos
+
+query bd_comm_flees(C: own_unit): bool =  -- a hurt commander under fire, away from home: it flees
+    bd_comm_on and C.done and hp_share(C) < bar.bd_comm_low_share
+    and hit_s(C) < bar.bd_comm_hit_s and dist(pos(C), my_start(self)) > bar.haven_elmos
+    and not cw_go(C)  -- in the water near torpedoes it goes to land instead (cw_flee)
+query bd_comm_escape_due(C: own_unit): bool =
+    bd_comm_flees(C) and (not dgun_now(C))  -- a ready D-gun shot in reach goes first
+
+-- B may take a base job not testing reach_ok: not the commander while its station holds.
+query bd_base_ok(B: own_unit): bool = not (bd_comm_zone_now and class_of(type_of(B)) = commander)
+
+define comm_peace: bool = now() < bar.comm_hide_s or workers <= bar.comm_workers_min
+define comm_danger: bool = comm_alarm(my_start(self)) or enemy_air
+
+-- How far from the base the commander takes tasks.
+define comm_radius: elmos = bar.comm_peace_elmos if comm_peace or not comm_danger;
+                            bar.comm_danger_elmos otherwise
+
+query comm_weighted(B: own_unit): bool = class_of(type_of(B)) = commander and finished_factories > 0 and not bd_comm_on
+
+-- The commander walks at most comm_travel_s to a new building, until its station holds.
+query comm_travel_ok(B: own_unit, P: point): bool =
+    not comm_weighted(B) or drive_dist(B, P) <= type_of(B).speed * bar.comm_travel_s or in_build_range(B, P)
+
+query com_is(B: own_unit): bool = class_of(type_of(B)) = commander
+
+-- The commander is open to a builder job: free, or commander_job's own member on anything but a help. A stalled help is
+-- not read here (the test costs too many steps); com_help_redo ends it.
+query cj_open(C: own_unit): bool =
+    free(C) or key_of(task_of_unit(C), commander_job) != none and not helped
+  with     helped = bh_helps(C) and not cmb_keep(C)
+
+query com_late: bool = now() >= bar.com_late_s
+query com_threat_dps(P: point): health / s tier remembered =
+    sum over E in {E in enemies_near(P, bar.com_threat_elmos) : last_seen_s(E) <= bar.com_seen_s and armed_mover(E)}
+      of enemy_type(E).dps
+query com_kill_s: s = bar.com_kill_late_s if com_late; bar.com_kill_early_s otherwise
+query com_build_s(C: own_unit, T: unit_type): s =
+    T.build_time / max(type_of(C).build_power, bar.bd_bp_floor_wps) if T != none;
+    0 otherwise
+
+-- Why the commander leaves an offered job at P with W seconds of work to the others: enemies near P could kill it (threat);
+-- late in the game it is hurt and P lies outside its station's zone (hurt); early, raiders near it need its D-gun where
+-- it stands (dgun); late, the walk takes longer than the work is worth (walk). None: it takes the job.
+query com_why(C: own_unit, P: point, W: s): com_why_k =
+    none           if P = none;
+    com_why_threat if com_threat_dps(P) * com_kill_s >= health_of(C);
+    com_why_hurt   if com_late and hp_share(C) < bar.com_hurt_share and com_far and not bd_comm_zone_ok(P);
+    com_why_dgun   if not com_late and com_far and com_threat_dps(pos(C)) * bar.com_kill_early_s >= bar.com_dgun_health;
+    com_why_walk   if com_late and com_far and not bd_comm_zone_ok(P) and not ctr_walk_on
+                      and walk_s > W * bar.com_walk_ratio
+  with     com_far = dist(pos(C), P) > bar.com_free_walk_elmos
+           walk_s: s = (dist(pos(C), P) - bar.com_free_walk_elmos) / type_of(C).speed
+query com_take(C: own_unit, P: point, W: s): bool = com_why(C, P, W) = none
+
+query cmb_big(X: own_unit): bool = not X.done and type_of(X).speed = 0 and type_of(X).cost >= bar.cmb_cost_metal
+
+query cmb_on_big(C: own_unit): bool = command_unit(C) != none and cmb_big(command_unit(C))
+
+-- The commander on a large structure stays there when its help time is over.
+query cmb_keep(B: own_unit): bool =
+    class_of(type_of(B)) = commander and (cmb_on_big(B) or cmb_sent(B))
+
+-- A large map: the commander's station lies near our start.
+query cmh_far: bool = map_width() + map_height() > bar.cmh_map_elmos
+
+-- Where the commander's station lies: the opening's bold one, else toward the enemy, nearer our start on a large map.
+query bd_station_line: point = st if ccs_on and st != none; toward(my_start(self), far_side, bar.cmh_station_elmos) if cmh_far;
+    toward(my_start(self), far_side, dist(my_start(self), far_side) * bar.bd_comm_axis) otherwise
+  with     st: point = (noted(our_com, ccs_st_key) if our_com != none)
+query bd_comm_on: bool = (now() >= bar.bd_comm_from_s and finished_factories > 0) or ccs_on
+query bd_comm_zone_now: bool = bd_comm_on and (not comm_alarm(my_start(self)) or ccs_firm(my_start(self)))
+
+-- The next factory may stand at the outer place: it won its trade-off (fwd_note) and the ground there is secure. Else
+-- it goes to the base.
+query cj_fac_on: bool = won and place_ok(outer_factory_place)
+  with     won = fwd_chosen(outer_factory_place)
+           place_ok(P: point) = fl_secure(P)
+
+query cs_cands: set(point) =
+    {cs_back, back2,
+     aside(cs_back, my_start(self), bar.cs_side_elmos, 1), aside(cs_back, my_start(self), bar.cs_side_elmos, -1),
+     aside(back2, my_start(self), bar.cs_side_elmos, 1), aside(back2, my_start(self), bar.cs_side_elmos, -1),
+     aside(bd_station, my_start(self), bar.cs_side_elmos, 1), aside(bd_station, my_start(self), bar.cs_side_elmos, -1)}
+  with     cs_back: point = toward(bd_station, my_start(self), bar.cj_back_elmos)
+           back2: point = toward(bd_station, my_start(self), bar.cj_back_elmos + bar.cj_back_elmos)
+
+query cs_place: point =
+    argmin over P in {P in cs_cands : cs_ok(P)} of dist(P, bd_station)
+
+-- ---- its flights: danger, water, home -------------------------------------------------------------------------------
+
+query ce_threat_pt(C: own_unit): point tier remembered =
+    enemy_mid(threat_set, remembered)
+  with     threat_set: set(enemy) tier remembered =
+             {E in enemies_near(pos(C), bar.ce_scan_elmos) : last_seen_s(E) <= bar.ce_seen_s and armed_mover(E)}
+query ce_home_step(C: own_unit): point =
+    toward(pos(C), my_start(self), min(bar.bd_comm_back_elmos, dist(pos(C), my_start(self))))
+
+query ce_away_pt(C: own_unit): point tier remembered =
+    toward(pos(C), refuge, min(bar.bd_comm_back_elmos, dist(pos(C), refuge))) if refuge != none;
+    away_from(pos(C), ce_threat_pt(C), bar.bd_comm_back_elmos) otherwise
+  with     refuge: point tier remembered = argmin over S in {S in metal_spots() : refuge_ok(S)} of dist(S, pos(C))
+           -- The step away from the enemy goes toward the nearest metal spot clearly farther from it, else straight
+           -- away.
+           refuge_ok(S: point) tier remembered =
+             dist(S, ce_threat_pt(C)) >= dist(pos(C), ce_threat_pt(C)) + bar.bd_comm_back_elmos
+
+query ce_esc_to(C: own_unit): point tier remembered =
+    ce_away_pt(C)                                          if away_due;
+    ce_home_step(C)                                        otherwise
+  -- The step home would bring it nearer the enemy, and it can walk the other way.
+  with     away_due tier remembered = ce_threat_pt(C) != none
+             and dist(ce_home_step(C), ce_threat_pt(C)) < dist(pos(C), ce_threat_pt(C))
+             and can_walk(C, ce_away_pt(C))
+
+
+-- An enemy torpedo unit. Torpedoes hit only what is in the water, so the commander's cure is land, not our start.
+query cw_torp(E: enemy): bool tier remembered =
+    enemy_type(E) != none and enemy_type(E).speed > 0 and not enemy_type(E).air and enemy_type(E).water_dps > 0
+query cw_torp_at(P: point): bool tier remembered =
+    some E in enemies_near(P, bar.cw_scan_elmos) :
+        cw_torp(E) and last_seen_s(E) <= bar.cw_flee_seen_s
+        and dist(enemy_pos(E), P) <= enemy_type(E).water_range + bar.cw_pad_elmos
+query cw_torp_near(P: point): bool tier remembered =
+    some E in enemies_near(P, bar.cw_avoid_elmos) : cw_torp(E) and last_seen_s(E) <= bar.cw_avoid_s
+query cw_due(C: own_unit): bool = C.done and wet_at(pos(C)) and cw_torp_at(pos(C))
+
+query cw_dry(P: point, R: elmos): point = build_place(cw_land_type, P, R) if cw_land_type != none
+query cw_land(C: own_unit): point =
+    cfh_land if cfh_held(C) and cfh_land != none;
+    -- the nearest dry ground only when it lies nearer home, else the dry ground nearest a step home
+    cw_dry(pos(C), bar.cw_land_search_elmos)
+      if cw_dry(pos(C), bar.cw_land_search_elmos) != none
+         and cg_own_side(C, cw_dry(pos(C), bar.cw_land_search_elmos));
+    cfh_land if cfh_land != none and cg_own_side(C, cfh_land);
+    toward(pos(C), my_start(self), bar.bd_comm_back_elmos) otherwise
+  with     cfh_land: point = cw_dry(toward(pos(C), my_start(self), bar.bd_comm_back_elmos), bar.cw_land_search_elmos)
+
+-- The commander must leave the water: a torpedo unit reaches it, or one was seen lately while it works or flees there.
+query cw_go(C: own_unit): bool = cw_due(C) or cwj_stay_due(C) or wet_due
+  with     wet_due = C.done and cfh_held(C) and wet_at(pos(C)) and (cw_torp_near(pos(C)) or cw_torp_seen(my_start(self)))
+
+query cw_bad(U: own_unit, P: point): bool =
+    class_of(type_of(U)) = commander and not cw_due(U) and wet_at(P)
+    and (cw_torp_near(P) or cw_torp_seen(my_start(self)))
+    and not esc_ok
+  with     esc_ok = (ce_due(U) or bd_comm_escape_due(U)) and not cw_torp_at(P)
+
+-- The commander stands or works in the water while a torpedo unit was seen lately.
+query cwj_stay_due(C: own_unit): bool =
+    C.done and wet_at(pos(C)) and current_command(C) != task_move
+    and (cw_torp_near(pos(C)) or cw_torp_seen(my_start(self)))
+
+-- It fled lately and is still hurt, away from home and near armed enemies or torpedoes: ck_keep holds it on.
+query cfh_held(C: own_unit): bool = cfh_fled(C) and unsafe
+  with     unsafe = hp_share(C) < bar.cfh_hp_share and dist(pos(C), my_start(self)) > bar.haven_elmos
+             and (armed_near or wet_at(pos(C)) and cw_torp_seen(my_start(self)))
+           armed_near tier remembered = some E in enemies_near(pos(C), bar.cfh_safe_elmos) :
+                 last_seen_s(E) <= bar.cfh_seen_s and enemy_type(E) != none and enemy_type(E).speed > 0 and not enemy_type(E).air
+                 and (enemy_type(E).dps > 0 or enemy_type(E).water_dps > 0)
+
+-- The commander flees: away from home, the threat would kill it within ce_kill_s. It must escape (ce_due) when no D-gun
+-- shot with its target in reach is ready, which goes first.
+query ce_due(C: own_unit): bool = ce_flees(C) and (not dgun_now(C))
+query ce_flees(C: own_unit): bool = C.done and dist(pos(C), my_start(self)) > bar.haven_elmos
+    and threat_dps * bar.ce_kill_s >= health_of(C)
+    and not cw_go(C)
+  -- The damage a second of the armed enemy ground units, seen lately, that reach the commander.
+  with     threat_dps: health / s tier remembered = sum over E in {E in enemies_near(pos(C), bar.ce_scan_elmos) :
+                              last_seen_s(E) <= bar.ce_seen_s and armed_mover(E) and in_reach(pos(C), E, bar.ce_margin_elmos)}
+               of enemy_type(E).dps
+
+-- ---- the opening's walk to the centre -------------------------------------------------------------------------------
+
+-- The commander's boldness, how far toward the centre it works in the opening: from 1 where the bases are close by the
+-- walk down to 0 where they are far or no land joins them; island spots lower it.
+query ccs_bold: 1 =
+    0 if owa_walk_s = none;
+    min(1, max(0, (bar.ccs_far_s - owa_walk_s) / (bar.ccs_far_s - bar.ccs_near_s))) * bar.ccs_isl_k if isl_any;
+    min(1, max(0, (bar.ccs_far_s - owa_walk_s) / (bar.ccs_far_s - bar.ccs_near_s))) otherwise
+
+-- The rich metal spot on our side nearest the map's centre, and the commander's station on the way to it.
+query ccs_target: point =
+    argmin over S in {S in metal_spots() : co_dense(S) and dist(S, my_start(self)) <= dist(S, far_side)} of dist(S, t2c_centre)
+        if ccs_bold > 0 and t2c_centre != none and far_side != none
+
+-- The armed ground enemies seen near the commander, in metal; ccs_out holds it against what the commander and our
+-- fighters there can meet.
+query ccs_threat: metal tier seen =
+    sum over E in {E in enemies_near(pos(our_com), bar.ccs_threat_elmos) :
+                     enemy_type(E) != none and enemy_type(E).speed > 0 and not enemy_type(E).air and enemy_type(E).dps > 0}
+      of enemy_type(E).cost
+        if our_com != none;
+    0 otherwise
+
+query ccs_out: bool = ccs_on and ccs_threat > bound
+  -- The threat the commander stands up to in the centre: its own bound, and our fighters and towers near it.
+  with     bound: metal = bar.ccs_threat_metal * ccs_bold + chd_ours
+           chd_ours: metal =
+             (chd_fighters(pos(our_com), bar.ccs_threat_elmos) + chd_towers(pos(our_com), bar.ccs_threat_elmos) * bar.chd_tower_k
+                  if our_com != none;
+              0 otherwise)
+           chd_towers(P: point, R: elmos): metal =
+             sum over D in {D in own(defence) : D.done and type_of(D).dps > 0 and unit_within(D, P, R)} of type_of(D).cost
+
+query ccs_on: bool = ccs_live(my_start(self))
+
+query ctr_on: bool = ccs_bold >= bar.ctr_min_bold and ccs_target != none
+
+query ctr_cl(S: point): bool =
+    dist(S, ccs_target) <= bar.ctr_cl_elmos and dist(S, my_start(self)) <= dist(S, far_side)
+query ctr_walk(S: point): bool = detour <= bar.ctr_detour_elmos and not ctr_cl(S)
+  -- How much longer the walk to the centre gets by way of S.
+  with     detour: elmos = dist(my_start(self), S) + dist(S, ccs_target) - dist(my_start(self), ccs_target)
+
+-- The walk lasts while a spot of it is open or queued and none begun on it.
+query ctr_walk_on: bool =
+    ctr_on and (some S in metal_spots() : ctr_walk(S) and not own_mex_at(S)
+                                          and (S in open_spots or queued_at(S, bar.spot_elmos) > 0))
+
+query ctr_tw(S: point): point = toward(S, far_side, bar.ctr_tower_elmos)
+
+-- The constructor farthest from our start: the one the bold opening escorts.
+query ctr_con: own_unit =
+    argmax over B in {B in own(constructor) : B.done and type_of(B).speed > 0 and not type_of(B).air and not esr_off(B)
+                                              and class_of(type_of(B)) != commander}
+      of dist(pos(B), my_start(self))
+
+-- The commander's next metal spot in the bold opening, as noted on it; none once our extractor stands there.
+query ctr_nx: point =
+    none  if (ctr_nil(my_start(self)) or rj_out(our_com) or nx != none and own_mex_at(nx));
+    nx otherwise
+  with     nx: point = (noted(our_com, ctr_nx_key) if our_com != none; none otherwise)
+
+-- The commander is in the centre, after the bold opening's walk, or with its station there.
+query ctw_in: bool =
+    ctr_on and our_com != none and (ctr_cen(my_start(self)) or ccs_on)
+    and dist(pos(our_com), ccs_target) <= bar.ctw_zone_elmos
+
+-- While the commander and our units hold the centre, enemy fire at a place there does not stop its towers.
+query ctw_ok: bool = ctw_in and not ccs_out
+
+query chd_fighters(P: point, R: elmos): metal =
+    sum over U in {U in own(combat) : U.done and type_of(U).speed > 0 and not type_of(U).air and type_of(U).dps > 0
+                                      and unit_within(U, P, R)}
+      of type_of(U).cost

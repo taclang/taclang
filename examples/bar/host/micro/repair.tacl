@@ -1,0 +1,284 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Retreat and repair of the micro units. These rules decide; the bridge's hold widget (taclang_micro_hold.lua) only
+-- carries a hold out (the unit's move replaces its queue, is given again when something replaced it, and the queue is
+-- given back at the end). Every number is in micro/repair_params.toml.
+--
+-- Ten times a game second (a micro loop: cycle bar.micro_s), on the micro states host.micro_units asks for: every
+-- micro unit and repairer of ours, the repairers' queues and every enemy this player sees.
+--
+-- 1. In a fight (`mr_engaged`) a micro unit under `mr_low` of its health that would outlive the walk out (`mr_escapes`:
+--    its health over the damage of the last `mr_rate_window` seconds lasts `mr_escape_time` seconds) and has at least
+--    `mr_cover_min` healthy ones of ours near to step behind leaves for the nearest free repairer (`mr_best`), to a
+--    meeting point halfway where that is safe (`mr_meet`); with none free, behind the healthy ones (`mr_pull`).
+-- 2. Out of a fight a micro unit under `mr_mend` looks once a second for a free repairer near and goes to it.
+-- 3. A held unit: back at `mr_high` (`healed`); its repairer is told to repair it once the unit stands out of the
+--    enemies' reach or near the meeting point; a repairer that lost the order (`rep_lost`) or stands in reach
+--    (`rep_unsafe`) leaves the hold; without one it looks once a second for one (`found`), and ends after
+--    `mr_quiet_s` with no enemy near (`quiet`); no hold lasts longer than `mr_hold_max_s` (twice that once the repair
+--    was ordered: `timeout`).
+-- 4. (with `mr_dodge`) A micro unit not held steps `mr_dodge_step_elmos` across the line of a slow
+--    enemy shot (not homing, no beam, slower than `mr_dodge_speed`) that would pass it within its blast and the unit's
+--    radius in the next `mr_dodge_time` seconds, at most once every `mr_dodge_gap_s`.
+--
+-- The thresholds and the dodge read the per-unit table (micro/table.tacl, or a version's generated table): a type's own
+-- retreat and mend shares (`mt_low`, `mt_mend`; 0 for a type not worth a repair: it never retreats or mends), whether
+-- it dodges (`mt_dodges`) and the time it needs to get clear of a shot (`mt_clear_tenths`: a shot that passes sooner is
+-- not dodged). The default table gives every type the parameters' numbers.
+--
+-- To use it: copy this file and a table into a version's texts, add micro/repair_params.toml's keys to its parameters (and
+-- host.micro_units), spawn the tactic from the campaign that serves the root's fighting goal (`spawn tactic
+-- micro_repair for self`) and set its `serves` to that goal.
+
+binding bar {
+  -- a hold's cause and how it ends, as the record names them (the host drops the prefix `mc_`)
+  enum mc_why { mc_low, mc_mend, mc_found, mc_healed, mc_quiet, mc_timeout, mc_rep_unsafe, mc_rep_lost };
+  -- a unit's own clocks
+  enum mc_clock { mc_mend_try, mc_search, mc_noisy, mc_dodge, mc_quiet };
+}
+
+tactic micro_repair "retreat and repair: the wounded micro units go to a free repairer of ours and come back healed; ten times a second"
+  scope    any
+  cycle    bar.micro_s
+  serves   fight
+  runs     mr_healed, mr_rep_lost, mr_rep_unsafe, mr_repair_order, mr_found, mr_noisy, mr_quiet, mr_timeout,
+             mr_retreat, mr_mend, mr_dodge
+  orient   {}
+  decide   {}
+  act      {}
+  assess   {}
+
+-- Who and what.
+
+-- Our finished micro units (host.micro_units).
+query mr_units: set(own_unit) = micro_units()
+
+-- Its health under that share of its own maximum, at the health's precision (hp_share keeps thousandths: a Pawn at
+-- 192.6 of 385.4, 0.49974 of it, would read 0.500 and not retreat under 0.5).
+query mr_under(U: own_unit, S: 1): bool = health_of(U) < S * max_health_of(U)
+
+-- An enemy in view (its type shown now) with a weapon against ground targets, itself not flying.
+query mr_armed(E: enemy): bool =
+    in_view(E) and enemy_type(E, seen).ground_range > 0 and enemy_type(E, seen).dps > 0
+    and not enemy_type(E, seen).air
+
+-- A place out of the reach of every armed enemy in sight near it by a margin over their range.
+query mr_safe_by(P: point, M: elmos): bool =
+    all E in enemies_near(P, bar.mr_near_elmos + M, seen) :
+        not mr_armed(E) or dist(P, enemy_pos(E, seen)) > enemy_type(E, seen).ground_range + M
+
+-- Out of reach by `mr_safe_elmos`; a repairer, a meeting point and a patient being repaired by `mr_rep_margin_elmos`
+-- (0: `mr_safe_elmos`).
+query mr_safe(P: point): bool = mr_safe_by(P, bar.mr_safe_elmos)
+query mr_rep_margin: elmos =
+    bar.mr_safe_elmos         if bar.mr_rep_margin_elmos <= 0;
+    bar.mr_rep_margin_elmos   otherwise
+query mr_rep_safe(P: point): bool = mr_safe_by(P, mr_rep_margin)
+
+-- In a fight: hit lately, or an armed enemy within the longer of the two ranges plus the reach.
+query mr_engaged(U: own_unit): bool =
+    hit_s(U) <= bar.mr_hit_s
+    or some E in enemies_near(pos(U), type_of(U).ground_range + bar.mr_reach_elmos + bar.mr_scan_elmos, seen) :
+        mr_armed(E)
+        and dist(pos(U), enemy_pos(E, seen))
+            <= max(type_of(U).ground_range, enemy_type(E, seen).ground_range) + bar.mr_reach_elmos
+
+-- The repairer's patients that leave it in this tick: back at the high share, or losing it now (counted off, so another
+-- unit may take the repairer in the same tick).
+query mr_leaving(R: own_unit): 1 =
+    count({V in mr_held : micro_repairer(V) = R
+                          and (not mr_under(V, bar.mr_high) or mr_lost(V) or not mr_rep_safe(pos(R)))})
+
+-- A repairer is free: fewer patients than `mr_per_repairer` (those leaving it now not counted), and idle, guarding, or
+-- repairing a finished unit (never building, reclaiming, moving or anything else).
+query mr_free(R: own_unit): bool =
+    micro_patients(R) - mr_leaving(R) < bar.mr_per_repairer
+    and (current_command(R) = task_none or current_command(R) = task_guard
+         or (current_command(R) = task_repair and command_unit(R) != none and command_unit(R).done))
+
+-- The nearest free repairer within `mr_repair_dist_elmos` of a place that stands out of reach (none: none).
+query mr_best(P: point): own_unit =
+    argmin over R in {R in repairers() : dist(P, pos(R)) < bar.mr_repair_dist_elmos and mr_free(R) and mr_rep_safe(pos(R))}
+    of dist(P, pos(R))
+
+-- Where a patient waits for its repairer: toward it, halfway where that is safe (then 0.7, 0.9 of the way, else at the
+-- repairer); a construction turret: within its build range.
+query mr_meet(U: own_unit, R: own_unit): point =
+    pos(R)                                     if type_of(R).speed <= 0 and dist(pos(U), pos(R)) < bar.mr_same_elmos;
+    toward(pos(R), pos(U), min(dist(pos(U), pos(R)), type_of(R).build_range * bar.mr_static_meet))
+                                               if type_of(R).speed <= 0;
+    mr_way(U, R, bar.mr_meet_1)                if mr_rep_safe(mr_way(U, R, bar.mr_meet_1));
+    mr_way(U, R, bar.mr_meet_2)                if mr_rep_safe(mr_way(U, R, bar.mr_meet_2));
+    mr_way(U, R, bar.mr_meet_3)                if mr_rep_safe(mr_way(U, R, bar.mr_meet_3));
+    pos(R)                                     otherwise
+
+-- The point that share of the way from the patient to its repairer.
+query mr_way(U: own_unit, R: own_unit, F: 1): point = toward(pos(U), pos(R), dist(pos(U), pos(R)) * F)
+
+-- The retreat (1).
+
+-- It outlives the walk out: no damage lately, or its health lasts `mr_escape_time` seconds at the damage of the last
+-- `mr_rate_window` seconds.
+query mr_escapes(U: own_unit): bool =
+    hit_damage_in(U, bar.mr_rate_window) <= 0
+    or health_of(U) * bar.mr_rate_window >= bar.mr_escape_time * hit_damage_in(U, bar.mr_rate_window)
+
+-- The healthy micro units of ours near it, not held: the line it steps behind.
+query mr_cover(U: own_unit): set(own_unit) =
+    {O in mr_units : O != U and not micro_held(O) and not mr_under(O, bar.mr_cover_share)
+                     and dist(pos(U), pos(O)) <= bar.mr_cover_dist_elmos}
+
+query mr_retreats(U: own_unit): bool =
+    bar.mr_repair > 0 and not micro_held(U) and mr_under(U, mt_low(type_of(U)))
+    and mr_engaged(U) and mr_escapes(U)
+    and count(mr_cover(U)) >= bar.mr_cover_min
+
+-- The armed enemies' mean place near it (as the engagement looks for them).
+query mr_threat(U: own_unit): point =
+    enemy_mean(pos(U), type_of(U).ground_range + bar.mr_reach_elmos + bar.mr_scan_elmos, seen)
+
+-- Without a repairer: behind the healthy ones (their centre, on away from the threat), else toward home.
+query mr_pull(U: own_unit): point =
+    away_from(centre(mr_cover(U)), mr_threat(U), bar.mr_behind_elmos)
+        if mr_threat(U) != none and count(mr_cover(U)) > 0
+           and dist(centre(mr_cover(U)), mr_threat(U)) > bar.mr_same_elmos;
+    toward(pos(U), my_start(self), bar.mr_pull_elmos)  otherwise
+
+-- Where a new hold sends it. Two holds of one tick may want the same repairer: the host grants the first and refuses
+-- the second, which tries again, a retreat at the next tick, a mend a second later.
+query mr_spot(U: own_unit): point =
+    mr_meet(U, mr_best(pos(U)))  if mr_best(pos(U)) != none;
+    mr_pull(U)                   otherwise
+
+-- Mend between fights (2).
+
+query mr_mend_due(U: own_unit): bool =
+    bar.mr_repair > 0 and not micro_held(U) and mr_under(U, mt_mend(type_of(U)))
+    and not mr_engaged(U)
+    and micro_stamp_s(U, mc_mend_try) >= bar.mr_search_s
+
+-- The held units (3), before the new holds (a repairer they free is free for the new holds of the same tick): back when
+-- healed; the repairer (lost, out of reach, told to repair); without one: a search once a second, quiet, and the time
+-- limit. The new holds (1, 2) follow them.
+
+query mr_held: set(own_unit) = {U in mr_units : micro_held(U)}
+query mr_hurt_held: set(own_unit) = {U in mr_held : mr_under(U, bar.mr_high)}
+query mr_tended: set(own_unit) = {U in mr_hurt_held : micro_repairer(U) != none}
+-- Without a repairer, or losing it in this tick (it looks for the next one in the same tick).
+query mr_alone: set(own_unit) =
+    {U in mr_hurt_held : micro_repairer(U) = none or mr_lost(U) or not mr_rep_safe(pos(micro_repairer(U)))}
+
+rule mr_healed "a held unit back at the high share of its health gets its own orders back"
+  scope    any
+  do       micro_release(unit: U, why: mc_healed) for U in mr_held if not mr_under(U, bar.mr_high)
+  priority P1
+
+query mr_lost(U: own_unit): bool = micro_repair_ordered(U) and not repairs_unit(micro_repairer(U), U)
+
+rule mr_rep_lost "a repairer that no longer has the repair (another order replaced its queue) leaves the hold"
+  scope    any
+  do       micro_drop(unit: U, why: mc_rep_lost) for U in mr_tended if mr_lost(U)
+  priority P1
+
+rule mr_rep_unsafe "a repairer an armed enemy reaches leaves the hold (its repair is taken out)"
+  scope    any
+  do       micro_drop(unit: U, why: mc_rep_unsafe) for U in mr_tended
+             if not mr_lost(U) and not mr_rep_safe(pos(micro_repairer(U)))
+  priority P1
+
+-- The patient may be repaired: with `mr_meet_dist_elmos` only at its meeting point and out of reach by the repairers'
+-- margin (the repairer never walks toward the fight); without (0) once out of reach or near the meeting point.
+query mr_ready(U: own_unit): bool =
+    (bar.mr_meet_dist_elmos > 0 and dist(pos(U), micro_point(U)) < bar.mr_meet_dist_elmos and mr_rep_safe(pos(U)))
+    or (bar.mr_meet_dist_elmos <= 0
+        and (mr_safe(pos(U)) or dist(pos(U), micro_point(U)) < bar.mr_meet_near_elmos))
+
+rule mr_repair_order "once the patient may be repaired, its repairer repairs it first, behind the repairs it has"
+  scope    any
+  do       micro_repair(unit: micro_repairer(U), target: U) for U in mr_tended
+             if not micro_repair_ordered(U) and mr_rep_safe(pos(micro_repairer(U))) and mr_ready(U)
+  priority P1
+
+query mr_search_due(U: own_unit): bool = min(micro_held_s(U), micro_stamp_s(U, mc_search)) >= bar.mr_search_s
+
+rule mr_found "a held unit without a repairer looks once a second for a free one and goes to it"
+  scope    any
+  do       micro_stamp(unit: U, as: mc_search) for U in mr_alone if mr_search_due(U);
+           micro_hold(unit: U, to: mr_meet(U, mr_best(pos(U))), repairer: mr_best(pos(U)), cause: mc_found,
+                      per: bar.mr_per_repairer)
+             for U in mr_alone if mr_search_due(U) and mr_best(pos(U)) != none
+  priority P1
+
+query mr_enemy_near(U: own_unit): bool =
+    count({E in enemies_near(pos(U), bar.mr_near_elmos, seen) : in_view(E)}) > 0
+
+-- Without a repairer it looks for one first; a search that finds one ends the tick for it.
+query mr_finds(U: own_unit): bool = mr_search_due(U) and mr_best(pos(U)) != none
+
+rule mr_noisy "a held unit without a repairer with an enemy near: its quiet starts anew"
+  scope    any
+  do       micro_stamp(unit: U, as: mc_noisy) for U in mr_alone if not mr_finds(U) and mr_enemy_near(U)
+  priority P1
+
+-- Its quiet began: stamped at its first tick alone with no enemy near since the hold began and since the last enemy
+-- near, and kept while a repairer tends it.
+query mr_quiet_started(U: own_unit): bool =
+    micro_stamp_s(U, mc_quiet) < min(micro_held_s(U), micro_stamp_s(U, mc_noisy))
+
+rule mr_quiet "a held unit without a repairer and no enemy near for a while gets its own orders back"
+  scope    any
+  do       micro_stamp(unit: U, as: mc_quiet) for U in mr_alone
+             if not mr_finds(U) and not mr_enemy_near(U) and not mr_quiet_started(U);
+           micro_release(unit: U, why: mc_quiet) for U in mr_alone
+             if not mr_finds(U) and not mr_enemy_near(U) and mr_quiet_started(U)
+                and micro_stamp_s(U, mc_quiet) > bar.mr_quiet_s
+  priority P1
+
+rule mr_timeout "no hold lasts for ever (twice as long once its repair was ordered)"
+  scope    any
+  do       micro_release(unit: U, why: mc_timeout) for U in mr_hurt_held
+             if micro_held_s(U) > bar.mr_hold_max_s
+                and (not micro_repair_ordered(U) or micro_held_s(U) > bar.mr_hold_max_s * bar.mr_tended_times)
+  priority P1
+
+-- The new holds, after the held units' rules.
+
+rule mr_retreat "a hurt micro unit in a fight that would outlive the walk out, with healthy ones of ours near to step behind, leaves for the nearest free repairer (none free: behind the healthy ones)"
+  scope    any
+  do       micro_hold(unit: U, to: mr_spot(U), repairer: mr_best(pos(U)), cause: mc_low, per: bar.mr_per_repairer)
+             for U in mr_units if mr_retreats(U)
+  priority P1
+
+rule mr_mend "a hurt micro unit out of a fight looks once a second for a free repairer near and goes to it, to be repaired before the next fight"
+  scope    any
+  do       micro_stamp(unit: U, as: mc_mend_try) for U in mr_units if mr_mend_due(U);
+           micro_hold(unit: U, to: mr_meet(U, mr_best(pos(U))), repairer: mr_best(pos(U)), cause: mc_mend,
+                      per: bar.mr_per_repairer)
+             for U in mr_units if mr_mend_due(U) and mr_best(pos(U)) != none
+  priority P1
+
+-- The dodge (4).
+
+-- A slow, straight shot of the enemy's that would hit the unit soon: it passes within its blast radius plus the unit's
+-- radius plus the slack in the next `mr_dodge_time` seconds.
+query mr_shot_at(P: projectile, U: own_unit): bool =
+    not projectile_tracks(P) and not projectile_beam(P)
+    and projectile_speed(P) > 0 and projectile_speed(P) < bar.mr_dodge_speed
+    and passes_within(P, U, bar.mr_dodge_time) and pass_s(P, U) * bar.mt_tenths >= mt_clear_tenths(type_of(U))
+    and pass_miss(P, U) <= projectile_aoe(P) + type_of(U).radius + bar.mr_dodge_slack_elmos
+
+-- The shot it steps away from: the one that passes it first.
+query mr_shot(U: own_unit): projectile =
+    argmin over P in {P in projectiles_near(pos(U), bar.mr_dodge_scan_elmos) : mr_shot_at(P, U)} of pass_s(P, U)
+
+-- Free to dodge: not held, not taking a hold now, and its last dodge `mr_dodge_gap_s` ago. (The shot is read before
+-- the hold's tests, which cost more and rarely fail: the same answer, read cheaper with many micro units.)
+query mr_dodges(U: own_unit): bool =
+    bar.mr_dodge > 0 and mt_dodges(type_of(U)) and not micro_held(U) and micro_stamp_s(U, mc_dodge) >= bar.mr_dodge_gap_s
+    and mr_shot(U) != none
+    and not mr_retreats(U) and not (mr_mend_due(U) and mr_best(pos(U)) != none)
+
+rule mr_dodge "a micro unit steps across the line of a slow enemy shot that would hit it soon, and goes on with its orders"
+  scope    any
+  do       micro_step(unit: U, to: dodge_to(U, mr_shot(U), bar.mr_dodge_step_elmos)) for U in mr_units if mr_dodges(U);
+           micro_stamp(unit: U, as: mc_dodge) for U in mr_units if mr_dodges(U)
+  priority P1

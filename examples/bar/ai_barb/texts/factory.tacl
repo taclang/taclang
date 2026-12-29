@@ -1,0 +1,146 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- root > factory_manager: the production campaign. It runs no form of its own; each factory's queue, the yards and
+-- the upkeep are its tasks (factory_*.tacl). factory_tables.tacl holds the factories' tables.
+
+campaign factory_manager "the production campaign: one task per factory for its queue, one for the yards kept open, one for priorities and nano turrets"
+  spawn    tactic factory_upkeep for self
+  spawn    tactic factory_line for prod_lines(self)
+  -- the aircraft plants' queues
+  spawn    tactic air_line for line_keys(self)
+  spawn    tactic factory_yard for self
+  with     line_keys(Pl: player): set(own_unit) = {F in ap_plants : F.done and ap_fac(F)}
+
+query fac_in_opener(F: own_unit): bool = fac_made(F) < fac_op_len(F) and not isf_fac(F) and not t2r_lab(F)  -- an island factory has no opener, nor a lab that stepped back
+
+-- The number of T1 land constructors: vehicle and bot, not the repair bots Lazarus and Butler; sea, island, Beaver,
+-- aircraft and T2 constructors have rules of their own. The counting rules hold on small maps only (cn_small); the
+-- turret in place of help (cn_no_help, builder > build_job's cn_turret) on all. Small: the starts lie nearer than
+-- aws_deep_from_elmos (the strikes on deep buildings tell the sizes by it too).
+query cn_small: bool = far_side = none or dist(my_start(self), far_side) < bar.aws_deep_from_elmos
+query cn_type(T: unit_type): bool =
+    T != none and class_of(T) = constructor and T.speed > 0 and not T.air and not T.water
+    and T.cost < bar.energizer_cost_metal and not type_is(T, lazarus) and not type_is(T, butler_armfark)
+    and not type_is(T, beaver) and not mg_is_isl_type(T)
+
+-- B helps or guards a factory: a guard of one (walking to it counts), or work on a unit it turns out.
+query cn_helps(B: own_unit): bool =
+    command_unit(B) != none
+    and (current_command(B) = task_guard and class_of(type_of(command_unit(B))) = factory
+         or current_command(B) = task_repair and not command_unit(B).done and type_of(command_unit(B)).speed > 0)
+
+-- A T1 constructor with no work of its own: idle, or helping a factory. cn_free (noted each think, factory_line's
+-- cn_note) tells since when; after cn_free_s no further T1 constructor is ordered.
+query cn_free_now(B: own_unit): bool = B.done and cn_type(type_of(B)) and (B.idle or cn_helps(B))
+query cn_free_any: bool =
+    some B in own(constructor) : cn_free_now(B) and cn_free(B) and since(cn_free(B)) >= bar.cn_free_s
+
+-- The T1 constructors standing, in work and on a factory's order.
+query cn_have_n: 1 =
+    count({U in own(constructor) : cn_type(type_of(U))})
+    + count({G in own(factory) : command_type(G) != none and cn_type(command_type(G))
+                                 and (command_unit(G) = none or command_unit(G).done)})
+-- At most one for every cn_spots_per metal spots of the map (a half rounds down) until cn_until_s; from then one more,
+-- and another every cn_late_every_s, up to cn_late_max (where the spots are no multiple of cn_spots_per the steps come
+-- that part of a step earlier). A lost one is replaced.
+query cn_ceil: bool =
+    cn_have_n >= mg_spots_n / bar.cn_spots_per - bar.half
+    and (cn_have_n >= bar.cn_late_max
+         or now() < bar.cn_until_s + max(0, cn_have_n - mg_spots_n / bar.cn_spots_per) * bar.cn_late_every_s)
+
+-- F's last production was a T1 constructor: it makes a fighter first (cn_was, noted by cn_note, lapses at a fighter).
+query cn_in_work(F: own_unit): bool =
+    (command_type(F) != none and cn_type(command_type(F)))
+    or (command_unit(F) != none and cn_type(type_of(command_unit(F))))
+query cn_last(F: own_unit): bool = cn_in_work(F) or (cn_was(F) and not t2c_fighter_work(F))
+
+-- No factory orders the T1 constructor T now (small maps): F's turn is a fighter's, the ceiling is reached or one is
+-- free.
+query cn_blocked(F: own_unit, T: unit_type): bool =
+    cn_type(T) and cn_small and (cn_last(F) or cn_ceil or cn_free_any)
+
+-- Open metal spots no builder has an order for: the vehicle plant then makes the next constructor under the ceiling
+-- (cn_due: no coin and no builders' power test, one unit at a time meanwhile), past its opener, or ahead of the
+-- opener's next unit once cn_opener_cons constructors stand or are in work; always with one combat unit between two.
+query cn_spots_wait: bool = some S in open_spots : queued_at(S, bar.spot_elmos) = 0
+query cn_due(F: own_unit): bool =
+    cn_small  and now() < bar.cn_until_s and unit_is(F, vehicle_plant)
+    and (past_opener(F) or cn_have_n >= bar.cn_opener_cons)
+    and cn_type(fac_builder(F)) and not cn_ceil and not cn_free_any and cn_spots_wait
+query cn_drive(F: own_unit): bool = cn_due(F) and not cn_last(F)
+
+-- The bot lab's opener at a constructor's turn that is blocked: its next fighter in place of the constructor, so that it
+-- starts with fighters (none within three turns: the draw takes the turn). On a closed map no fighter that the home guard
+-- needs no more of (mg_lf_w = 0), as in opener_base.
+query cn_opener_skip(F: own_unit): bool =
+    unit_is(F, bot_lab) and opener_base(F) != none and cn_blocked(F, opener_base(F))
+query cn_op_at(F: own_unit, N: 1): unit_type =
+    T if T != none and class_of(T) = combat and (mg_lf_w(T) > 0)
+  with     T: unit_type = option_of(F, fac_opener(F, fac_made(F) + N))
+query cn_opener_sub(F: own_unit): unit_type =
+    cn_op_at(F, 1) else cn_op_at(F, 1 + 1) else cn_op_at(F, 1 + 1 + 1)
+
+-- No T1 constructor helps or guards a T1 plant: a construction turret does that (builder > build_job, cn_turret).
+query cn_no_help(B: own_unit, F: own_unit): bool = cn_type(type_of(B)) and fac_is_t1(F)
+
+query aal_mobile_metal: metal = sum over U in aal_mobile of type_of(U).cost
+
+-- The share of our army's metal that mobile anti-air may take: it grows with the enemy's known aircraft against our
+-- army.
+query aal_share: 1 =
+    bar.aal_share_min if aa_air_all + army_m <= 0;
+    min(bar.aal_share_max, max(bar.aal_share_min, aa_air_all / (aa_air_all + army_m) * bar.aal_share_k)) otherwise
+
+-- The enemy's known aircraft outweigh our mobile anti-air: the factories draw from their anti-air columns.
+query air_table: bool = aa_air_all > aal_mobile_metal
+
+-- The build weight of a type (bar.bw_key_<definition>; 1 without one): the factories' draw is multiplied by it, and at
+-- 0 the type is never built. For towers only the 0 counts: a cheaper one of the same role stands in (bw_sub).
+query bw(T: unit_type): 1 = type_param(T, bw_key) * spr_bw if T != none and type_is(T, sprinter);
+    type_param(T, bw_key) * pr_bw if T != none and line_on;
+    type_param(T, bw_key) if T != none; 1 otherwise
+  -- The factor on the Sprinter's build weight that adds the Tick's share to it.
+  with     spr_bw: 1 =
+             ((tab_w(kind_type(sprinter), armalab_col) + type_param(kind_type(tick), armlab_col) * type_param(kind_type(tick), bw_key))
+                  / tab_w(kind_type(sprinter), armalab_col)
+                  if spr_on and tab_w(kind_type(sprinter), armalab_col) > 0;
+              1 otherwise)
+           -- The factor on a type's weight in the factories against a light mass: Janus first, whose blast clears a crowd, then the
+           -- Blitz; no Stout and no Shellshocker.
+           pr_bw: 1 = (1 if not pr_light_mass;
+              0 if type_is(T, stout) or type_is(T, shellshocker);
+              bar.pr_bw_janus if type_is(T, janus);
+              bar.pr_bw_blitz if type_is(T, blitz);
+              1 otherwise)
+           -- The vehicle plant builds against a mass (pr_bw): while we answer one, and before that on the early signal, which counts
+           -- until pr_false_s when no mass was seen.
+           line_on = live_m or (pr_open and pr_sig and (now() < bar.pr_false_s or pr_mass_at(my_start(self))))
+           -- pr_live a think late, for readers whose cost would go over the host's budget.
+           live_m = pr_on_at(my_start(self))
+
+query gantry_fac(F: own_unit): bool = unit_is(F, experimental_gantry_armshltx)
+
+-- An ordinary ground fighter: no scout, no long-ranged one, nothing that builds.
+query isf_normal(T: unit_type): bool =
+    isf_land_fighter(T) and T.dps > 0 and T.ground_range > 0 and count(type_options(T)) = 0
+    and m_kind_of(T) != mk_scout and not isf_lr(T)
+
+-- The factories' weight for a fighter on a closed map (mg_lf_w). One that cannot reach the enemy is a home guard: made up
+-- to mg_guard_metal, the long-ranged first, never a scout. Those that cross the water weigh mg_amph_w.
+query mg_stranded(T: unit_type): bool = move_domain(T) = 1 and class_of(T) = combat and not mg_reach_e(T)
+query mg_guard_metal: metal = sum over U in {U in own(combat) : mg_stranded(type_of(U))} of type_of(U).cost
+query mg_lf_w(T: unit_type): 1 =
+    1                     if not mg_closed or T = none;
+    0                     if mg_stranded(T) and (m_kind_of(T) = mk_scout or mg_guard_metal >= bar.mg_guard_metal);
+    1                     if mg_stranded(T) and T.ground_range >= bar.mg_long_range_elmos;
+    bar.mg_guard_short_w  if mg_stranded(T);
+    bar.mg_amph_w         if class_of(T) = combat and move_domain(T) != 1 and mg_reach_e(T);
+    1                     otherwise
+
+-- The production table of a factory that has none of its own (gt_): drawn by role, and only fighters that reach the enemy.
+-- Its opener is the cheapest raider, then the cheapest constructor.
+query gt_fac(F: own_unit): bool =
+    not unit_is(F, construction_turret) and not gantry_fac(F)
+    and not unit_is(F, armada_bot_lab) and not unit_is(F, armada_vehicle_plant)
+    and not unit_is(F, armada_advanced_bot_lab) and not unit_is(F, armada_advanced_vehicle_plant)
+query gt_builder(F: own_unit): unit_type =
+    argmin over T in {T in options(F) : class_of(T) = constructor and T.speed > 0 and count(type_options(T)) > 0} of T.cost

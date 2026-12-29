@@ -1,0 +1,116 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > the front: one place before our land army. No fighter is sent behind itself: a goal may lie at most
+-- fnt_back_elmos of way behind it. The place moves only by where the army stands.
+
+enum fnt_note_key { fnt_at, fnt_home_at };  -- on the commander (our_com): the front's place, and till there is one the army's
+
+-- The land fighters at half health or more: guns, Titans, raiders; no scouts, no ships.
+query fnt_army: set(own_unit) tier remembered = {U in own(combat) : ground_fighter(U) and texts_fit(U)}
+-- There is a way to the enemy's base; with none there is no front and everything stays. Nor without a commander, whom
+-- the note hangs on: the army would await a front that is never noted, and stand (fnt_wait).
+query fnt_has: bool kept = our_com != none and oma_end != none and dist(oma_end, far_side) <= bar.win_start_elmos
+query fnt_way(X: point): elmos kept = way_ln(oma_end, X)
+query fnt_uw(U: own_unit): elmos kept tier remembered = fnt_way(pos(U))
+query fnt_noted: point = noted(our_com, fnt_at) if our_com != none
+query fnt_pt: point kept tier remembered = lt_wait(fnt_home if fnt_in; fnt_noted otherwise) if fnt_has
+-- The front lies in our base: a new army, or one built again. It does not stand there but goes on to where the free
+-- army waits (fnt_home); the note follows when it is past that place.
+query fnt_in: bool kept tier remembered =
+    fnt_noted != none and fnt_home != none and not fnt_falls(my_start(self)) and dist(fnt_noted, my_start(self)) <= bar.cfo_base_elmos
+    and fnt_way(fnt_home) + bar.fnt_step_elmos <= fnt_way(fnt_noted)
+-- There is a front, noted or (in the first think) about to be.
+query fnt_is: bool kept tier remembered = fnt_has and (fnt_noted != none or fnt_fwd != none)
+query fnt_lets(U: own_unit, P: point): bool kept tier remembered =
+    P = none or not fnt_is or fnt_falls(my_start(self)) or type_of(U).air or sea_type(type_of(U))
+    or fnt_way(P) <= fnt_uw(U) + bar.fnt_back_elmos
+-- An enemy goal that the front has not passed, or one beside it (within fnt_step_elmos of its way), is forward for
+-- everybody: going there is attacking, also for one who stands farther ahead.
+query fnt_fore(P: point): bool kept tier remembered =
+    P != none and fnt_pt != none and fnt_way(P) <= fnt_way(fnt_pt) + bar.fnt_step_elmos
+query fnt_own(U: own_unit, P: point): point kept tier remembered =
+    P if fnt_lets(U, P);
+    pos(U) otherwise
+-- A front is about to be noted: that is no reason to go home.
+query fnt_wait: bool kept tier remembered = fnt_is and fnt_pt = none
+-- Where a gathering squad's unit goes: never behind itself; while the front is awaited it keeps its place. One within
+-- fnt_ring_elmos of the place is there already and closes up with the others, or a squad split by the line would stand
+-- apart.
+query fnt_gather(U: own_unit, P: point): point kept tier remembered =
+    pos(U) if fnt_wait and not type_of(U).air and not sea_type(type_of(U));
+    P if fnt_fore(P) and unit_within(U, P, bar.fnt_ring_elmos);
+    fnt_own(U, P) otherwise
+-- The enemy's known mobile army at the front is more than half of ours there: no raid, and who has not passed the front
+-- stays.
+query fnt_foe: bool kept tier remembered =
+    fnt_pt != none
+    and (sum over E in {E in enemies_near(fnt_pt, bar.cq_on_elmos) : wy_foe(E) and enemy_type(E).speed > 0} of enemy_type(E).cost)
+        > bar.half * force_near(fnt_pt, bar.fnt_ring_elmos)
+-- The front has gone forward to a spot just won (fnt_won, marked by the winning push and kept while the front stands
+-- there): who stands at it holds it and goes to no hold post, as long as the front does not fall back.
+query fnt_at_won: bool kept tier remembered =
+    fnt_pt != none and not fnt_falls(my_start(self))
+    and (some S in metal_spots() : fnt_won(S) and dist(S, fnt_pt) <= bar.fnt_step_elmos)
+query fnt_keeps(U: own_unit): bool = fnt_at_won and unit_within(U, fnt_pt, bar.fnt_ring_elmos)
+-- In an attack or a probe that has set out; a won push that goes on nowhere is out no longer (cq_pu_held).
+query fnt_out(U: own_unit): bool kept =
+    cq_pt(U) != none and not cq_isdj(cq_pt(U)) and not cq_pu_held(cq_pt(U))
+    and (cq_pu_went(cq_pt(U)) or cq_pu_off(cq_pt(U)) or cq_went_at(cq_pt(U)))
+    or cqp_inprobe(U) and task_gathered_s(task_of_unit(U)) != none
+
+-- ---- where the army stands -------------------------------------------------------------------------------------------
+
+query fnt_metal: metal kept tier remembered = sum over U in fnt_army of type_of(U).cost
+query fnt_mass(U: own_unit): metal kept tier remembered = force_near(pos(U), bar.fnt_ring_elmos)
+-- The middle of U's ring: the fighter in it nearest its centre, so a place one can stand on.
+query fnt_ring(U: own_unit): set(own_unit) kept tier remembered = {V in fnt_army : unit_within(V, pos(U), bar.fnt_ring_elmos)}
+query fnt_mid(U: own_unit): point kept tier remembered =
+    pos(argmin over V in fnt_ring(U) of dist(pos(V), centre(fnt_ring(U)))) if U != none
+-- The front moves forward to the one nearest the enemy's base with fnt_go_share of our free army round it. Who is out in
+-- an attack counts nothing round one who is not, or a single free unit beside an attack that has arrived would draw the
+-- whole line after it.
+query fnt_outs: set(own_unit) tier remembered = {U in fnt_army : fnt_out(U)}
+query fnt_free: set(own_unit) = {U in fnt_army : not fnt_out(U)}
+query fnt_free_metal: metal kept tier remembered = sum over U in fnt_free of type_of(U).cost
+query fnt_free_mass(U: own_unit): metal kept tier remembered =
+    fnt_mass(U) - (sum over V in {V in fnt_outs : unit_within(V, pos(U), bar.fnt_ring_elmos)} of type_of(V).cost)
+query fnt_fwd: own_unit tier remembered =
+    argmin over U in {U in fnt_free : fnt_free_mass(U) >= max(bar.fnt_go_share * fnt_free_metal, bar.fnt_min_metal)} of fnt_uw(U)
+-- The foremost place holding fnt_hold_share: the front moves back to it when less than that is left near it or ahead.
+query fnt_rear: own_unit tier remembered =
+    argmin over U in {U in fnt_army : fnt_mass(U) >= max(bar.fnt_hold_share * fnt_metal, bar.fnt_min_metal)} of fnt_uw(U)
+query fnt_held: metal tier remembered =
+    sum over U in {U in fnt_army : unit_within(U, fnt_pt, bar.fnt_ring_elmos) or fnt_uw(U) <= fnt_way(fnt_pt)} of type_of(U).cost
+-- The enemy's mobile army at the front is wy_turn times ours there.
+query fnt_fall: bool kept tier remembered =
+    fnt_pt != none
+    and (sum over E in {E in enemies_near(fnt_pt, bar.fnt_ring_elmos) : wy_foe(E) and enemy_type(E).speed > 0} of enemy_type(E).cost)
+        > bar.wy_turn * force_near(fnt_pt, bar.fnt_ring_elmos)
+-- Then everybody goes to our foremost safe turret behind it,
+query fnt_tw_pt: point tier remembered =
+    walk_toward(rbk_type(fnt_pt), pos(rbk_new(fnt_pt)), fnt_pt, bar.rbk_front_elmos) if rbk_new(fnt_pt) != none
+-- ... or, with no turret on the way back, to our foremost own place (fnt_home), where that lies behind the front.
+query fnt_fb_pt: point tier remembered =
+    fnt_tw_pt else (fnt_home if fnt_home != none and fnt_way(fnt_home) > fnt_way(fnt_pt))
+query fnt_next: point tier remembered =
+    fnt_fb_pt if fnt_fall and fnt_fb_pt != none;
+    fnt_mid(fnt_fwd) if fnt_fwd != none and not fnt_fall and not fnt_falls(my_start(self))
+                        and (fnt_noted = none or fnt_way(fnt_mid(fnt_fwd)) <= fnt_way(fnt_pt) - bar.fnt_step_elmos);
+    fnt_mid(fnt_rear) if fnt_pt != none and not fnt_in and fnt_rear != none and fnt_held < bar.fnt_hold_share * fnt_metal
+
+-- Before the first front, where the free army waits and so where an attack meets: our forward place nearest the enemy
+-- outside our base (a turret at home would draw the army back there).
+query fnt_home: point = noted(our_com, fnt_home_at) if our_com != none
+query fnt_home_new: point tier remembered =
+    (argmin over T in {T in fw_spots : out(T)} of fnt_way(T)) else m_front
+  with     out(T: point) = mg_land_reaches(T) and dist(T, my_start(self)) > bar.cfo_base_elmos
+
+-- fnt_falls: the army falls back; no forward step, and the way back is open (keyed by our start)
+rule fnt_note "the front is looked at every fnt_look_s, and when an attack is won: forward, back or to the turret"
+  when     fnt_has and our_com != none and (not fnt_looked(my_start(self)) or some S in live_keys(pd_push) : cq_pu_held(S))
+  do       mark fnt_looked(my_start(self)) for bar.fnt_look_s;
+           mark fnt_won(S) for bar.cq_done_s for S in metal_spots() if fnt_won(S) and fnt_at_won and dist(S, fnt_pt) <= bar.fnt_step_elmos;
+           mark fnt_falls(my_start(self)) for bar.atk_home_s if fnt_fall and fnt_fb_pt != none;
+           micro_note(unit: C, as: fnt_at, at: fnt_next) for C in own(commander) if C = our_com and fnt_next != none;
+           micro_note(unit: C, as: fnt_home_at, at: fnt_home_new) for C in own(commander) if C = our_com and (fnt_pt = none or fnt_in)
+  tier     remembered
+  priority P1

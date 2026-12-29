@@ -1,0 +1,183 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The micro layer's moves: bait and dive, kite and spread, beside the retreat, the repair and the dodge of repair.tacl
+-- (whose queries it reads: mr_units, mr_armed, mr_dodges, mr_retreats, ...). Generic rules tailored per unit type by
+-- the table (table.tacl, or a version's generated one): every number is in micro/moves_params.toml. Ten times a game
+-- second, on the micro states host.micro_units asks for. The binding's time parameters are whole seconds, so the short
+-- times are given in tenths: `..._tenths_s`, compared with a time times `mt_tenths`, 10.
+--
+-- Each move is a step (`micro_step`: a move in front of the unit's queue, then it goes on with its orders), at most
+-- one a unit every `mk_gap_tenths_s`, and only for a unit that is not held, not dodging and not taking a hold now.
+-- In this order (the first that applies):
+--
+-- 1. Bait and dive (`mk_dive`), for the types the table lets bait: an enemy that outranges the unit by
+--    `mk_outranged_elmos`, reloads `mk_slow_reload_s` or longer and whose shots the table rates undodgeable (the Janus:
+--    7.5 s, a homing missile; not the Shellshocker, whose shells a moving unit jinks through) is loaded until its
+--    reload has passed since its last volley (its last hit on one of ours, `enemy_hit_s`, less the volley's flight
+--    `mk_flight_s`). While more than `mk_dive_loaded_share` of such enemies near a unit are loaded, every baiting
+--    unit of ours within a loaded one's reach plus `mk_hold_margin_elmos` steps back to that edge, except the one
+--    nearest to it, which goes on (the bait: it draws the volley). Once most of them fired, every baiting unit that
+--    reaches its own range of one in its reload within `mk_dive_share` of the reload left steps in to
+--    `mk_dive_close` of its range (the dive), so the volleys meet one unit and the reloads meet them all.
+-- 2. Kite (`mk_kite`), for the types the table lets kite: while its weapon reloads (`mk_kite_reload_tenths_s` or more
+--    left), a unit with an enemy that it outranges by `mk_kite_margin_elmos` and outruns (`mk_kite_speed_share`) within
+--    that enemy's range plus `mk_kite_keep_elmos` steps straight away from it, to that distance (within its own range
+--    less `mk_kite_slack_elmos`): it fires, backs off while it reloads, and comes back to fire.
+-- 3. Spread (`mk_spread`): a unit within the reach (plus `mk_spread_reach_elmos`) of an enemy whose blast the table
+--    rates `mk_splash_min_elmos` or more steps away from its nearest unit of ours when the two stand closer than that
+--    blast plus both bodies plus `mk_spread_slack_elmos`: one shell meets one unit, and a shot aimed at the unit ahead
+--    does not land in the next one's lap.
+--
+-- To use it: copy this file, repair.tacl and a table into a version's texts, add micro/moves_params.toml's keys to
+-- its parameters, spawn the tactic beside micro_repair (`spawn tactic micro_moves for self`) and set its `serves`.
+
+binding bar {
+  -- the layer's own clock: the unit's last step of this layer
+  enum mk_clock { mk_step };
+}
+
+tactic micro_moves "bait and dive, kite and spread: the micro units step to where the enemy's shots do least and theirs do most; ten times a second"
+  scope    any
+  cycle    bar.micro_s
+  serves   fight
+  runs     mk_hold, mk_dive_in, mk_kite_off, mk_spread_out
+  orient   {}
+  decide   {}
+  act      {}
+  assess   {}
+
+-- The armed enemies in view near it: its range plus the scan.
+query mk_foes(U: own_unit): set(enemy) =
+    {E in enemies_near(pos(U), type_of(U).ground_range + bar.mk_scan_elmos, seen) : mr_armed(E)}
+
+-- 1. Bait and dive.
+
+-- An enemy that outranges the unit, reloads slowly and whose shots cannot be dodged (a dodgeable slow shot, the
+-- Shellshocker's, is jinked through instead).
+query mk_slow(E: enemy, U: own_unit): bool =
+    enemy_type(E, seen).reload_time >= bar.mk_slow_reload_s
+    and enemy_type(E, seen).ground_range >= type_of(U).ground_range + bar.mk_outranged_elmos
+    and mt_undodgeable(enemy_type(E, seen))
+
+-- Loaded: its reload has passed since its last volley (its last hit on ours, which lags the shot by the flight).
+query mk_loaded(E: enemy): bool = enemy_hit_s(E) + bar.mk_flight_s >= enemy_type(E, seen).reload_time
+
+-- The seconds of its reload left.
+query mk_reload_left(E: enemy): s = enemy_type(E, seen).reload_time - bar.mk_flight_s - enemy_hit_s(E)
+
+-- The edge of its reach the waiting units keep.
+query mk_reach(E: enemy): elmos = enemy_type(E, seen).ground_range + bar.mk_hold_margin_elmos
+
+-- The nearest loaded slow enemy whose reach holds the unit (none: none).
+query mk_waits_for(U: own_unit): enemy =
+    argmin over E in {E in mk_foes(U) : mk_slow(E, U) and mk_loaded(E) and dist(pos(U), enemy_pos(E, seen)) < mk_reach(E)}
+    of dist(pos(U), enemy_pos(E, seen))
+
+-- The bait: of our baiting units near it, the nearest one goes on.
+query mk_bait(E: enemy): own_unit =
+    argmin over O in {O in mr_units : mt_baits(type_of(O)) and not micro_held(O)
+                                      and dist(pos(O), enemy_pos(E, seen)) < mk_reach(E) + bar.mk_scan_elmos}
+    of dist(pos(O), enemy_pos(E, seen))
+
+-- The slow enemies near it, and those of them loaded: the dive waits while more than `mk_dive_loaded_share` of them
+-- are loaded (a group of them fires at different moments, so one volley seldom leaves all reloading).
+query mk_slow_foes(U: own_unit): set(enemy) = {E in mk_foes(U) : mk_slow(E, U)}
+query mk_loaded_foes(U: own_unit): set(enemy) = {E in mk_slow_foes(U) : mk_loaded(E)}
+query mk_mostly_loaded(U: own_unit): bool =
+    count(mk_loaded_foes(U)) > count(mk_slow_foes(U)) * bar.mk_dive_loaded_share
+
+query mk_holds(U: own_unit): bool =
+    mk_waits_for(U) != none and mk_mostly_loaded(U) and mk_bait(mk_waits_for(U)) != U
+
+-- The nearest slow enemy in its reload that the unit reaches within its own range before the reload ends (none: none);
+-- it dives while at most `mk_dive_loaded_share` of the slow enemies near are loaded.
+query mk_dive_at(U: own_unit): enemy =
+    argmin over E in {E in mk_foes(U) : mk_slow(E, U) and not mk_loaded(E)
+                       and dist(pos(U), enemy_pos(E, seen)) > type_of(U).ground_range * bar.mk_dive_close
+                       and dist(pos(U), enemy_pos(E, seen)) - type_of(U).ground_range
+                           <= type_of(U).speed * mk_reload_left(E) * bar.mk_dive_share}
+    of dist(pos(U), enemy_pos(E, seen))
+
+-- 2. Kite.
+
+-- The nearest enemy it outranges that is about to reach it (within that enemy's range plus the keep) and that it
+-- outruns (its speed at least `mk_kite_speed_share` of the enemy's: backing off from a faster one only loses fire).
+query mk_kite_from(U: own_unit): enemy =
+    argmin over E in {E in mk_foes(U) : enemy_type(E, seen).ground_range + bar.mk_kite_margin_elmos <= type_of(U).ground_range
+                       and dist(pos(U), enemy_pos(E, seen)) < enemy_type(E, seen).ground_range + bar.mk_kite_keep_elmos
+                       and type_of(U).speed >= enemy_type(E, seen).speed * bar.mk_kite_speed_share}
+    of dist(pos(U), enemy_pos(E, seen))
+
+-- The distance it backs off to: the enemy's range plus the keep, within its own range less the slack.
+query mk_kite_to(U: own_unit, E: enemy): elmos =
+    min(type_of(U).ground_range - bar.mk_kite_slack_elmos, enemy_type(E, seen).ground_range + bar.mk_kite_keep_elmos)
+
+-- 3. Spread.
+
+-- The enemy with the largest blast that reaches it (none: none).
+query mk_splasher(U: own_unit): enemy =
+    argmin over E in {E in mk_foes(U) : mt_splash(enemy_type(E, seen)) >= bar.mk_splash_min_elmos
+                       and dist(pos(U), enemy_pos(E, seen)) <= enemy_type(E, seen).ground_range + bar.mk_spread_reach_elmos}
+    of bar.mk_splash_max_elmos - mt_splash(enemy_type(E, seen))
+
+-- The spacing that blast asks for.
+query mk_spacing(U: own_unit): elmos =
+    mt_splash(enemy_type(mk_splasher(U), seen)) + type_of(U).radius + type_of(U).radius + bar.mk_spread_slack_elmos
+
+-- Its nearest micro unit of ours (within `mk_spread_look_elmos`; none: none).
+query mk_crowd(U: own_unit): own_unit =
+    argmin over O in {O in mr_units : O != U and dist(pos(U), pos(O)) < bar.mk_spread_look_elmos} of dist(pos(U), pos(O))
+
+query mk_spreads(U: own_unit): bool =
+    mk_splasher(U) != none and mk_crowd(U) != none and dist(pos(U), pos(mk_crowd(U))) < mk_spacing(U)
+
+-- Which move is due (the first that applies; the switch and the table first, so a unit no move fits costs little).
+query mk_hold_due(U: own_unit): bool = bar.mk_dive > 0 and mt_baits(type_of(U)) and mk_holds(U)
+query mk_dive_due(U: own_unit): bool =
+    bar.mk_dive > 0 and mt_baits(type_of(U)) and not mk_mostly_loaded(U) and mk_dive_at(U) != none
+query mk_kite_due(U: own_unit): bool =
+    bar.mk_kite > 0 and mt_kites(type_of(U)) and reload_left_s(U) * bar.mt_tenths >= bar.mk_kite_reload_tenths_s
+    and mk_kite_from(U) != none
+query mk_spread_due(U: own_unit): bool = bar.mk_spread > 0 and mk_spreads(U)
+
+-- Free for it: not held, its last step `mk_gap_tenths_s` ago; and (in the rules, read last: the dearest) not taking
+-- a hold now and not dodging.
+query mk_ready(U: own_unit): bool = not micro_held(U) and micro_stamp_s(U, mk_step) * bar.mt_tenths >= bar.mk_gap_tenths_s
+
+rule mk_hold "while a slow-reloading enemy that outranges them is loaded, our baiting units wait at the edge of its reach, all but the nearest, which draws its volley"
+  scope    any
+  do       micro_step(unit: U, to: toward(enemy_pos(mk_waits_for(U), seen), pos(U), mk_reach(mk_waits_for(U))))
+             for U in mr_units if mk_hold_due(U) and mk_ready(U) and not mr_retreats(U) and not mr_dodges(U);
+           micro_stamp(unit: U, as: mk_step)
+             for U in mr_units if mk_hold_due(U) and mk_ready(U) and not mr_retreats(U) and not mr_dodges(U)
+  priority P1
+
+rule mk_dive_in "once it fired, every baiting unit that gets within its own range before the reload ends dives in"
+  scope    any
+  do       micro_step(unit: U, to: toward(enemy_pos(mk_dive_at(U), seen), pos(U), type_of(U).ground_range * bar.mk_dive_close))
+             for U in mr_units if mk_dive_due(U) and mk_ready(U) and not mr_retreats(U) and not mr_dodges(U);
+           micro_stamp(unit: U, as: mk_step)
+             for U in mr_units if mk_dive_due(U) and mk_ready(U) and not mr_retreats(U) and not mr_dodges(U)
+  priority P1
+
+rule mk_kite_off "a unit that outranges an enemy about to reach it backs off while its weapon reloads, then comes back to fire"
+  scope    any
+  do       micro_step(unit: U, to: away_from(pos(U), enemy_pos(mk_kite_from(U), seen),
+                                         max(bar.mk_step_min_elmos,
+                                             mk_kite_to(U, mk_kite_from(U)) - dist(pos(U), enemy_pos(mk_kite_from(U), seen)))))
+             for U in mr_units if mk_kite_due(U) and mk_ready(U) and not mk_hold_due(U) and not mk_dive_due(U)
+                                  and not mr_retreats(U) and not mr_dodges(U);
+           micro_stamp(unit: U, as: mk_step)
+             for U in mr_units if mk_kite_due(U) and mk_ready(U) and not mk_hold_due(U) and not mk_dive_due(U)
+                                  and not mr_retreats(U) and not mr_dodges(U)
+  priority P1
+
+rule mk_spread_out "a unit a splash weapon reaches steps away from its nearest one of ours until one blast meets one unit"
+  scope    any
+  do       micro_step(unit: U, to: away_from(pos(U), pos(mk_crowd(U)),
+                                         max(bar.mk_step_min_elmos, mk_spacing(U) - dist(pos(U), pos(mk_crowd(U))))))
+             for U in mr_units if mk_spread_due(U) and mk_ready(U) and not mk_hold_due(U) and not mk_dive_due(U)
+                                  and not mk_kite_due(U) and not mr_retreats(U) and not mr_dodges(U);
+           micro_stamp(unit: U, as: mk_step)
+             for U in mr_units if mk_spread_due(U) and mk_ready(U) and not mk_hold_due(U) and not mk_dive_due(U)
+                                  and not mk_kite_due(U) and not mr_retreats(U) and not mr_dodges(U)
+  priority P1

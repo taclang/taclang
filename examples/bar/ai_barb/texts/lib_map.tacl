@@ -1,0 +1,338 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- Shared names: the map. Our side and the far side, the front, clusters and spots, what a type reaches, islands.
+
+-- ---- our side, the far side and the front ---------------------------------------------------------------------------
+
+-- The place on the axis from our start (0) to the enemy's (1).
+query axis_share(P: point): 1 = m_seg_foot(P, my_start(self), far_side) / dist(my_start(self), far_side)
+
+-- The map's size in blocks of 512 x 512 elmos.
+define map_blocks: 1 = (map_width() / bar.bar_unit_elmos) * (map_height() / bar.bar_unit_elmos) if map_width() != none and map_height() != none; bar.def_origin_blocks otherwise
+
+-- The builders held behind the front line: the mobile constructors, not the commander.
+query flc_builder(B: own_unit): bool =
+    class_of(type_of(B)) = constructor and type_of(B).speed > 0 and not unit_is(B, construction_turret)
+
+-- Builder B may take a job at P: the place and the straight way are secure (the host's fl_ queries), and no constructor was
+-- lost there lately. Secure: no known tower reaches it, our metal there holds against the armed enemies seen, and it is
+-- not unknown ground in the enemy's half. A shut-in one (trp_shut) takes only what lies in its build range.
+query flc_job_ok(B: own_unit, P: point): bool =
+    not flc_builder(B)
+    or ((not trp_shut(B) or in_build_range(B, P)) and fl_secure(P) and fl_secure_way(pos(B), P) and not fl_lost_job(pos(B), P) and can_build_near(B, P) and not pr_hot(P))
+
+-- A metal spot is open to our builders (flc_spot_ok): no known enemy extractor stands on it and no known tower reaches it.
+query flc_spot_held(S: point): bool tier remembered =
+    some E in enemies_near(S, bar.fl_spot_elmos) : enemy_class(E) = extractor
+query flc_spot_ok(S: point): bool = (not fl_tower(S) and not flc_spot_held(S))
+
+-- A constructor at work that the guard watches; one on a reclaim on its way is left to that rule's own safety.
+query flc_moving(B: own_unit): bool =
+    flc_builder(B) and B.done and not B.idle and not retreating(B) and not flc_held(B)
+    and flc_job_at(B) != none and not (bj_wrcl(B) and current_command(B) = task_reclaim)
+query flc_walk_bad(B: own_unit): bool =
+    flc_moving(B) and not in_build_range(B, flc_job_at(B))
+    and not (fl_secure(flc_job_at(B)) and fl_secure_way(pos(B), flc_job_at(B)))
+
+-- An idle constructor on insecure ground gets no job: it goes to secure ground first.
+query flc_out_bad(B: own_unit): bool =
+    flc_builder(B) and B.done and B.idle and not retreating(B)
+    and not fl_secure(pos(B)) and fl_haven(pos(B)) != none
+
+-- The commander flees only to ground clearly nearer our start than it stands.
+query cg_own_side(C: own_unit, P: point): bool =
+    P != none and dist(P, my_start(self)) + bar.cg_flee_back_elmos <= dist(pos(C), my_start(self))
+
+-- On a map with many starts the enemy's base is the start nearest the mirror of ours through the map's centre (eb_base), not
+-- the farthest one.
+query eb_on: bool = map_size() != none and count(start_points()) > bar.eb_min_starts
+query eb_origin: point = away_from(my_start(self), map_size(), bar.beyond_map_elmos)
+query eb_centre: point = toward(eb_origin, map_size(), dist(eb_origin, map_size()) * bar.half)
+query eb_mirror: point = toward(my_start(self), eb_centre, dist(my_start(self), eb_centre) + dist(my_start(self), eb_centre))
+query eb_base: point = argmin over P in {P in start_points() : P != my_start(self)} of dist(P, eb_mirror)
+
+-- The bridge reports a reclaim order with the object's id as its place, far off the map: farther from the centre than
+-- half the diagonal and some slack. Such a place is no job place.
+query flr_off_map(P: point): bool =
+    P != none and map_size() != none
+    and dist(P, eb_centre) > dist(eb_origin, map_size()) * bar.half + bar.flr_slack_elmos
+
+-- The advanced land factory waits until we hold the map's centre: our armed strength there is above a floor and beats
+-- what we know of the enemy's; a nearly full metal store lets it come anyway.
+query t2c_centre: point = mg_centre(kind_type(armada_construction_bot))
+query t2c_r: elmos = dist(my_start(self), far_side) * bar.t2c_share
+query t2c_held: bool =
+    t2c_ours >= bar.t2c_floor_barb * bar.mil_power_per_barb and t2c_ours >= bar.t2c_beat * theirs
+  with     t2c_ours: 1 = power_near(t2c_centre, t2c_r)
+           theirs: 1 tier remembered = enemy_power_near(t2c_centre, t2c_r, remembered)
+
+query mg_estart: point = enemy_start() else far_side
+
+-- The base range: the distance from our start to the map's centre, within limits.
+define m_base_range: elmos = min(max(dist(map_centre, my_start(self)), bar.base_rad_min_elmos), bar.base_rad_max_elmos)
+
+query m_in_territory(P: point): bool =
+    dist(P, my_start(self)) <= m_base_range
+    or defend_infl
+  -- P is near something of ours to defend: a constructor or unarmed building, or within a tower's reach.
+  with     defend_infl = (some X in own_within(constructor, P, bar.mil_defend_infl_elmos) + own_within(factory, P, bar.mil_defend_infl_elmos) + own_within(extractor, P, bar.mil_defend_infl_elmos) + own_within(energy_maker, P, bar.mil_defend_infl_elmos) + own_within(other, P, bar.mil_defend_infl_elmos) : not type_of(X).air and type_of(X).dps = 0 and dist(pos(X), P) < bar.mil_defend_infl_elmos)
+             or (m_far_tower != none and (some X in own_within(defence, P, m_far_tower) : type_of(X).ground_range > 0 and dist(pos(X), P) < m_tower_reach(type_of(X))))
+-- As m_in_territory, but of the towers only those of a range below psh_far_elmos count: a long-range cannon's reach would
+-- make the whole strait our territory.
+query psh_ours(P: point): bool =
+    dist(P, my_start(self)) <= m_base_range
+    or defend_infl
+  with     defend_infl = (some X in defend_unarmed : dist(pos(X), P) < bar.mil_defend_infl_elmos)
+             or (some X in m_defend_towers : type_of(X).ground_range < bar.psh_far_elmos
+                   and dist(pos(X), P) < m_tower_reach(type_of(X)))
+           defend_unarmed: set(own_unit) =
+             {X in own(constructor) + own(factory) + own(extractor) + own(energy_maker) + own(other) :
+                not type_of(X).air and type_of(X).dps = 0}
+query m_own_clusters: set(cluster) = {K in clusters() : some X in own(extractor) : cluster_of(pos(X)) = K}
+query m_safe_clusters: set(cluster) tier remembered =
+    {K in m_own_clusters : influence_at(cluster_centre(K), bar.mil_front_elmos) >= 0}
+
+-- Where the idle army stands: the cluster of our extractors nearest the map's centre that the enemy does
+-- not dominate; in the opening a point ahead of our outermost extractor.
+define m_front: point =
+    op_front if op_front_on; cluster_centre(argmin over K in m_safe_clusters of dist(cluster_centre(K), map_centre)) if count(m_safe_clusters) > 0;
+    my_start(self) otherwise
+
+-- The distance from C to the line from A to B.
+query m_seg_dist(C: point, A: point, B: point): elmos =
+    min(dist(C, A), dist(C, B))
+        if dist(A, B) < bar.one_elmos
+           or dist(C, A) * dist(C, A) > dist(C, B) * dist(C, B) + dist(A, B) * dist(A, B)
+           or dist(C, B) * dist(C, B) > dist(C, A) * dist(C, A) + dist(A, B) * dist(A, B);
+    sqrt(max(dist(C, A) * dist(C, A) - m_seg_foot(C, A, B) * m_seg_foot(C, A, B), 0)) otherwise
+
+-- How far along the way from A to B the place C lies (the foot of its perpendicular).
+query m_seg_foot(C: point, A: point, B: point): elmos =
+    (dist(C, A) * dist(C, A) - dist(C, B) * dist(C, B) + dist(A, B) * dist(A, B)) / (dist(A, B) + dist(A, B))
+
+query op_at_ours(P: point): bool =
+    dist(P, my_start(self)) <= m_base_range
+    or (some X in own(extractor) + own(constructor) + own(factory) + own(energy_maker) + own(defence) + own(other) :
+                dist(pos(X), P) <= bar.op_raid_near_elmos)
+
+query op_axis_of(P: point): elmos = m_seg_foot(P, my_start(self), far_side)
+query op_outer: own_unit = argmax over X in own(extractor) of op_axis_of(pos(X))
+query op_front_on: bool = op_opening and op_outer != none
+
+-- In the opening the army stands ahead of our outermost extractor, toward the enemy.
+define op_front: point = toward(pos(op_outer), far_side, bar.op_front_ahead_elmos)
+
+-- The enemy's side, for orientation only (which half is ours, the front's axis, where towers face): never a target.
+define far_side: point =
+    eb_base   if eb_on;
+    argmax over P in start_points() of dist(P, my_start(self)) if count(start_points()) > 0;
+    eb_mirror if map_size() != none
+
+-- the midpoint between the two starts, as the map's centre
+define map_centre: point = toward(my_start(self), far_side, dist(my_start(self), far_side) * bar.half)
+
+-- ---- what a type reaches, land and water ----------------------------------------------------------------------------
+
+query cw_land_type: unit_type = kind_type(param_kind(bar.cw_land_kind))
+
+-- How long a Pawn walks from the enemy's base to ours: this measures how close the bases are.
+query owa_walk_s: s =
+    walk_dist(kind_type(pawn), far_side, my_start(self)) / kind_type(pawn).speed
+        if walk_dist(kind_type(pawn), far_side, my_start(self)) != none and kind_type(pawn).speed > 0
+
+-- A unit is sent only where it can go; aircraft always can, a static unit is not asked.
+define can_walk_from(T: unit_type, From: point, P: point): bool =
+    T.air or T.speed = 0 or reachable(T, From, P)
+define can_walk(U: own_unit, P: point): bool = can_walk_from(type_of(U), pos(U), P)
+define can_build_near(B: own_unit, P: point): bool =
+    type_of(B).air or type_of(B).speed = 0
+    or (area_point(type_of(B), pos(B), P, type_of(B).build_range) != none if alo_stuck(B);
+        reachable_near(type_of(B), pos(B), P, type_of(B).build_range) otherwise)
+
+-- A constructor that cannot come home by itself from where it stands (a Stork set it down on a mesa) is marked alo_stuck
+-- (alo_note): it gets no order whose target it cannot reach from there, build range counted. area_point reads its own
+-- cell, without reachable_near's snap to the low ground at a mesa's edge.
+query alo_can(B: own_unit, P: point): bool =
+    not alo_stuck(B) or area_point(type_of(B), pos(B), P, type_of(B).build_range) != none
+-- It can walk there (a safety move goes nowhere else).
+query alo_walk(B: own_unit, P: point): bool =
+    not alo_stuck(B) or area_point(type_of(B), pos(B), P, bar.alo_walk_elmos) != none
+
+-- The mobile types we can come to build, aircraft left out.
+query mg_types: set(unit_type) = {T in buildable_types() : T.speed > 0 and not T.air}
+
+-- The type can bring its weapon to the enemy start from ours. A ship starts at its sea site and counts already when its
+-- sea comes near the enemy's shore.
+query mg_reach_e(T: unit_type): bool =
+    reachable_near(T, mg_ship_site, mg_estart, max(T.ground_range, bar.sy_shore_elmos))
+        if sea_type(T);
+    reachable_near(T, my_start(self), mg_estart, max(T.ground_range, bar.mg_reach_pad_elmos)) otherwise
+
+-- The map's main distinction, measured and not named: some land fighter of ours reaches the enemy start, or none does (a
+-- closed map: islands). move_domain 1 is land; the others are the bar.mg_dom_ numbers.
+query mg_land_open: bool =
+    (some T in mg_types : move_domain(T) = 1 and class_of(T) = combat and mg_reach_e(T))
+
+define mg_closed: bool = not mg_land_open
+
+query mg_builders: set(unit_type) = {T in mg_types : class_of(T) = constructor and mex_able(T)}
+  -- The builders that can take a metal spot: by land, and the island builders, which cross the sea floor or hover.
+  with     mex_able(T: unit_type) = some X in type_options(T) : class_of(X) = extractor
+query mg_land_builders: set(unit_type) = {T in mg_builders : move_domain(T) = 1}
+
+-- A builder of the type reaches the spot from our start within its build range.
+query mg_reach_s(T: unit_type, S: point): bool = reachable_near(T, my_start(self), S, T.build_range)
+query mg_land_reaches(S: point): bool = some T in mg_land_builders : mg_reach_s(T, S)
+
+-- Our cheapest land builder: the measure for what is one land area.
+query mg_land_type: unit_type = argmin over T in mg_land_builders of T.cost
+
+query mg_centre_src(T: unit_type): point =
+    mg_ship_site if sea_type(T);
+    my_start(self) otherwise
+query mg_centre(T: unit_type): point =
+    map_centre if reachable(T, mg_centre_src(T), map_centre);
+    walk_toward(T, mg_centre_src(T), mg_estart, walk_e * bar.half) if walk_e != none;
+    (area_point(T, mg_centre_src(T), map_centre, bar.mg_centre_search_elmos) else mg_centre_src(T)) otherwise
+  -- The centre a type can reach (mg_centre): the map's, else the middle of its way to the enemy, else the point of its area
+  -- nearest the map's centre. A ship starts at its sea site.
+  with     walk_e: elmos = walk_dist(T, mg_centre_src(T), mg_estart)
+
+-- The ship that measures the sea: the shipyard itself does not move and has no movement area.
+query mg_ship_type: unit_type = argmin over T in {T in mg_types : move_domain(T) = bar.mg_dom_float} of T.cost
+query mg_ship_site: point = build_place(mg_shipyard_type, my_start(self), bar.sea_site_elmos) if mg_shipyard_type != none; my_start(self) otherwise
+
+-- ---- the metal spots ------------------------------------------------------------------------------------------------
+
+-- The open metal spots: free, none on order there, the spot and its cluster's centre safe, not a lost spot that waits
+-- (rb_wait_spots), not under a known enemy extractor or in a known tower's reach; until near_spots_until_s only near
+-- our start.
+query open_spots: set(point) =
+    {S in metal_spots() : spot_free(S) and not own_mex_at(S) and not spot_taken(S) and queued_at(S, bar.spot_elmos) = 0 and spot_safe(S) and (now() >= bar.near_spots_until_s or dist(S, my_start(self)) <= bar.near_spots_elmos)
+                          and not (rb_any and S in rb_wait_spots) and flc_spot_ok(S)}
+query def_taken_clusters: set(cluster) = {K in clusters() : def_taken(cluster_centre(K))}
+
+-- A defended spot lies in an economy cluster with a tower of ours, standing or ordered (tested once a cluster, not a
+-- spot).
+query dsp_c2_def(C: cluster): bool =
+    (some D in own(defence) : cluster2_of(pos(D)) = C)
+    or (some K in def_taken_clusters : cluster2_of(cluster_centre(K)) = C)
+query defended_spots: set(point) =
+    {S in metal_spots() : dsp_c2_def(cluster2_of(S))}
+query spot_defended(S: point): bool = S in defended_spots
+
+query own_mex_at(S: point): bool = some X in own(extractor) : dist(pos(X), S) <= bar.spot_elmos
+
+query next_spot_far(C: own_unit): bool =
+    count(open_spots_for(C)) = 0
+    or min over S in open_spots_for(C) of dist(pos(C), S) > type_of(C).build_range + type_of(C).speed * bar.start_mex_travel_s
+
+-- The commander's opening: after its first co_first_n extractors it takes the spots of a dense cluster forward.
+query co_on: bool =
+    now() < bar.co_until_s and count(own(extractor)) >= bar.co_first_n
+
+-- Every spot of the cluster counts, taken or not.
+query co_dense(S: point): bool = count({T in metal_spots() : dist(S, T) <= bar.co_dense_elmos}) >= bar.co_min_dense
+
+-- The forward clusters' open spots the commander may take, by its queue's own tests.
+query co_spots: set(point) =
+    {S in open_spots : co_on and axis_share(S) >= bar.co_min_axis and co_dense(S)
+                       and (some C in own(commander) : mex_ok_for(C) and reach_ok(C, S) and escort_ok(C, S)
+                                                       and comm_travel_ok(C, S))}
+query co_any: bool = count(co_spots) > 0
+
+-- The metal spot an extractor stands on.
+query mex_spot(X: own_unit): point =
+    argmin over S in metal_spots() : dist(pos(X), S) <= bar.spot_elmos of dist(pos(X), S)
+
+-- ---- islands --------------------------------------------------------------------------------------------------------
+
+-- The number of P's land area: an island has another one than our start (isf_home_a). 0: no land near.
+query isf_area(P: point): 1 = move_area(mg_land_type, P) if mg_land_type != none and P != none; 0 otherwise
+query isf_home_a: 1 = isf_area(my_start(self))
+query on_other_island(P: point): bool = isf_area(P) > 0 and isf_area(P) != isf_home_a
+query isf_spots: set(point) = {S in metal_spots() : mg_isl_spot(S) and on_other_island(S)}
+query isf_area_spots(A: 1): set(point) = {S in isf_spots : isf_area(S) = A}
+
+-- The island's middle: its spot with the least summed distance to its other spots.
+query isf_mid(A: 1): point = argmin over S in isf_area_spots(A) of sum over X in isf_area_spots(A) of dist(S, X)
+query isf_fac(F: own_unit): bool =
+    not type_of(F).water and not unit_is(F, construction_turret)
+    and on_other_island(pos(F))
+query isf_facs: set(own_unit) = {F in own(factory) : isf_fac(F)}
+query isf_fac_in(A: 1): own_unit =
+    argmin over F in {F in isf_facs : isf_area(pos(F)) = A} of dist(pos(F), my_start(self))
+
+-- An islander: a land fighter on an island where a factory of ours stands.
+query isf_land_fighter(T: unit_type): bool = class_of(T) = combat and move_domain(T) = 1 and not T.air
+query isf_islander(U: own_unit): bool =
+    U.done and isf_land_fighter(type_of(U)) and on_other_island(pos(U))
+    and isf_fac_in(isf_area(pos(U))) != none
+query isf_isl_units: set(own_unit) = {U in own(combat) : isf_islander(U)}
+
+query isf_land_n(A: 1): 1 = count({U in isf_isl_units : isf_area(pos(U)) = A})
+query isf_towers_at(F: own_unit): 1 = count({D in own(defence) : unit_within(D, pos(F), bar.isf_site_elmos)})
+
+query isf_need(P: point): 1 tier remembered =
+    max(bar.isf_esc_min_power, bar.isf_esc_beat * enemy_power_near(P, bar.isf_enemy_elmos))
+
+-- What the escort serves: the builders on their way to an island factory, and the factories not yet secured.
+query isf_walkers: set(own_unit) =
+    {B in own(constructor) : isfby(B) and current_command(B) = task_build and command_at(B) != none
+                             and not (some F in isf_facs : dist(pos(F), command_at(B)) <= bar.isf_site_elmos)
+                             and fac_job(B)}
+  with     isfby(B: own_unit) = owned_by(B, own_isfby)
+           fac_job(B: own_unit) = isf_sent(B) or command_type(B) != none and class_of(command_type(B)) = factory
+query isf_young: set(own_unit) = {F in isf_facs : not secured(F)}
+  with     secured(F: own_unit) =
+             isf_land_n(isf_area(pos(F))) >= bar.isf_secure_units and isf_towers_at(F) >= bar.isf_secure_towers
+
+-- What an island factory makes: long-ranged fighters that guard the water, and amphibious ones that can leave the
+-- island; plain land fighters only up to isf_normal_max or while an enemy is on it.
+query isf_lr(T: unit_type): bool =
+    class_of(T) = combat and not T.air and T.speed > 0 and T.dps > 0 and T.ground_range >= bar.isf_lr_elmos
+    and not mg_ship(T)
+query isf_amph(T: unit_type): bool =
+    class_of(T) = combat and not T.air and T.speed > 0 and T.dps > 0 and T.ground_range > 0
+    and move_domain(T) = bar.mg_dom_floor
+
+query isf_amph_cons(T: unit_type): bool =
+    class_of(T) = constructor and T.speed > 0 and move_domain(T) = bar.mg_dom_floor
+    and count(type_options(T)) > 0
+
+query isf_frames: set(own_unit) = {F in isf_facs : not F.done}
+
+query mg_is_isl_type(T: unit_type): bool = move_domain(T) = bar.mg_dom_floor or move_domain(T) = bar.mg_dom_hover
+query mg_isl_types: set(unit_type) = {T in mg_builders : mg_is_isl_type(T)}
+
+-- The island spots: no land builder of ours reaches them, an island builder does.
+query mg_island_spots: set(point) =
+    {S in metal_spots() : not mg_land_reaches(S) and isl_reaches(S)}
+  with     isl_reaches(S: point) = some T in mg_isl_types : mg_reach_s(T, S)
+
+define mg_island_n: 1 = count(mg_island_spots)
+
+query isl_beaver_reaches(S: point): bool = mg_reach_s(kind_type(beaver), S)
+query isl_ground_reaches(S: point): bool =
+    some T in {kind_type(armada_construction_bot), kind_type(armada_construction_vehicle), kind_type(armada_advanced_construction_bot),
+               kind_type(butler_armfark), kind_type(armada_advanced_construction_vehicle), kind_type(consul_armconsul)} : mg_reach_s(T, S)
+
+-- The open island spots: those the Beaver reaches and no land constructor of ours does, and the marked ones.
+query isl_spots: set(point) =
+    {S in open_spots : (isl_beaver_reaches(S) and not isl_ground_reaches(S)
+                                             or mg_isl_spot(S))}
+
+query isl_any: bool = count({S in metal_spots() : mg_isl_spot(S)}) > 0
+
+query isl_door(B: own_unit): bool = B in door_set
+  -- On a map with island spots a new island builder counts as idle at its factory's door: it gets its first job there, not
+  -- after a walk to a rally point from which it may reach nothing.
+  with     door_set: set(own_unit) =
+             {B in own(constructor) : isl_any and B.done and not B.idle and mg_is_isl_type(type_of(B)) and current_command(B) = task_move
+                                      and (some F in own(factory) : F.done and unit_within(B, pos(F), bar.isl_door_elmos)
+                                                                    and type_of(B) in options(F))}
+
+-- An island spot needs no escort while no enemy, not even a scout, is known near it.
+query isl_safe_spots: set(point) tier remembered =
+    {S in isl_spots : not enemy_near(S)}
+  with     enemy_near(S: point) tier remembered = count(enemies_near(S, bar.isl_cover_elmos)) > 0
+query isl_safe(S: point): bool = S in isl_safe_spots

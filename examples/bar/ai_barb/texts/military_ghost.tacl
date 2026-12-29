@@ -1,0 +1,181 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > ghost_scouts: our Ghosts' only writer. Each shadows one enemy group, cloaked, gho_near_elmos from the
+-- closest enemy unit, so that we know where the enemy's mobile anti-air is and our long guns see their targets.
+
+-- Task under military_manager, spawned before the land army's tasks: at equal priority its claims go first. It never gives
+-- a self-destruct order: a Ghost's is an EMP blast without countdown.
+tactic ghost_scouts(J: gho_job) "our Ghosts: each shadows one enemy group unseen, the least valuable watch goes home when energy is short"
+  rules    P0
+  runs     gho_hold, gho_pick, gho_cloak, gho_go
+
+-- They hold fire for good: a shot of their own is the one thing that uncovers them for seconds.
+-- gho_hf: hold fire and hold position were sent to this Ghost
+rule gho_hold "our Ghosts belong to their task, hold their fire and hold their position"
+  when     count(gho_all) > 0
+  claims   unit(gho_units, as: own_gho, hold: bar.gho_hold_s)
+  do       fire_state(unit: U, mode: weapons_hold) for U in gho_all if not gho_hf(U);
+           move_state(unit: U, hold_position: 1) for U in gho_all if not gho_hf(U);
+           mark gho_hf(U) for bar.forever_s for U in gho_all if not gho_hf(U)
+
+-- ---- whom to shadow -----------------------------------------------------------------------------------------------
+-- gho_sees: this Ghost watches this enemy (renewed each think; the newest one counts)
+-- gho_rest: this Ghost was sent home to save energy lately
+-- gho_void: a Ghost looked for this enemy and did not find it
+-- gho_swapped: a Ghost was moved to a better group lately (keyed by our start)
+-- gho_dry: the energy store ran dry lately (keyed by our start)
+rule gho_pick "one Ghost a group, those with mobile anti-air first; one a think is sent out, moved or called home"
+  when     count(gho_units) > 0
+  do       mark gho_sees(U, gho_w(U)) for bar.sc_mark_s for U in gho_keepers if U != gho_off and U != gho_new_u;
+           mark gho_sees(gho_new_u, gho_best) for bar.sc_mark_s if gho_new_u != none;
+           mark gho_swapped(my_start(self)) for bar.gho_swap_s if gho_new_u != none and gho_w(gho_new_u) != none;
+           mark gho_rest(U) for bar.gho_rest_s for U in {gho_off} if gho_off != none;
+           mark gho_void(gho_w(U)) for bar.gho_void_s for U in gho_keepers if gho_lost(U);
+           mark gho_dry(my_start(self)) for bar.gho_dry_s if energy_stock(self) < bar.gho_dry_energy
+  tier     remembered
+
+query gho_aa(E: enemy): bool tier remembered =
+    enemy_type(E) != none and not enemy_type(E).air and enemy_type(E).speed > 0 and aa_type(enemy_type(E), bar.maa_min_aad)
+
+-- What one enemy adds to its group's worth: its metal, mobile anti-air several times, a fresh contact of unknown type a little.
+query gho_worth(E: enemy): metal kept tier remembered =
+    0 if last_seen_s(E) > bar.gho_mem_s;
+    (bar.gho_blip_metal if last_seen_s(E) <= bar.gho_fresh_s and fs_rc_ok(E); 0 otherwise) if enemy_type(E) = none;
+    0 if enemy_type(E).air or enemy_type(E).speed <= 0 or sea_type(enemy_type(E));
+    enemy_cost(E) * bar.gho_aa_w if gho_aa(E);
+    enemy_cost(E) otherwise
+
+query gho_heads: set(enemy) tier remembered =
+    {E in enemies() : gho_worth(E) > 0 and not gho_void(E)
+                      and (enemy_type(E) = none
+                           or enemy_cost(E) >= bar.gho_head_metal and class_of(enemy_type(E)) != commander
+                              and class_of(enemy_type(E)) != constructor and class_of(enemy_type(E)) != spy)}
+
+-- A long gun of ours reaches it and nobody sees it, or only the Ghost that watches it does.
+query gho_gun(E: enemy): bool tier remembered =
+    (not in_view(E) or (some U in gho_units : gho_sees(U, E)))
+    and (some G in fs_units : unit_within(G, enemy_pos(E), type_of(G).ground_range))
+
+-- The worth of the group round E. The bonus for anti-air puts every group with a Shredder before all others, and makes the
+-- Shredder itself the watched unit.
+query gho_v(E: enemy): metal kept tier remembered =
+    (sum over X in {X in enemies_near(enemy_pos(E), bar.gho_group_elmos) : gho_worth(X) > 0} of gho_worth(X))
+    + (bar.gho_head_aa_metal if gho_aa(E); 0 otherwise)
+    + (bar.gho_gun_metal if gho_gun(E); 0 otherwise)
+
+-- The enemy a Ghost watches: its newest mark (a renewed mark keeps its age).
+query gho_w(U: own_unit): enemy kept tier remembered =
+    argmin over E in {E in enemies() : gho_sees(U, E)} of since(gho_sees(U, E))
+-- Where it is, or would be by its last speed.
+query gho_at(U: own_unit): point tier remembered = enemy_ahead(gho_w(U), min(last_seen_s(gho_w(U)), bar.gho_guess_s))
+query gho_lost(U: own_unit): bool tier remembered =
+    gho_w(U) != none and last_seen_s(gho_w(U)) > bar.gho_look_s
+    and dist(pos(U), gho_at(U)) <= bar.gho_near_elmos + bar.gho_look_elmos
+
+-- Another Ghost watches the same group from nearer its head: this one is free.
+query gho_twin(U: own_unit): bool tier remembered =
+    some V in gho_units : V != U and gho_w(V) != none
+                          and dist(enemy_pos(gho_w(V)), enemy_pos(gho_w(U))) <= bar.gho_merge_elmos
+                          and dist(pos(V), enemy_pos(gho_w(V))) < dist(pos(U), enemy_pos(gho_w(U)))
+query gho_keepers: set(own_unit) tier remembered =
+    {U in gho_units : gho_w(U) != none and not gho_rest(U) and not gho_void(gho_w(U))
+                      and gho_v(gho_w(U)) >= bar.gho_drop_metal and not gho_twin(U)}
+query gho_free: set(own_unit) tier remembered =
+    {U in gho_units : not (U in gho_keepers) and not gho_rest(U) and not gho_bare(U)}
+
+query gho_best: enemy tier remembered =
+    argmax over E in {E in gho_heads : gho_v(E) >= bar.gho_min_metal
+                                       and not (some U in gho_keepers :
+                                                  dist(enemy_pos(gho_w(U)), enemy_pos(E)) <= bar.gho_apart_elmos)} of gho_v(E)
+query gho_worst: own_unit tier remembered = argmin over U in gho_keepers of gho_v(gho_w(U))
+-- Called home: more are out than the energy carries.
+query gho_off: own_unit tier remembered = gho_worst if count(gho_keepers) > gho_lim; none otherwise
+-- Sent to the best open group: the nearest free Ghost, else the one with the worst watch when the new group is worth clearly more.
+query gho_new_u: own_unit tier remembered =
+    none if gho_best = none or count(gho_keepers) > gho_lim;
+    argmin over U in gho_free of dist(pos(U), enemy_pos(gho_best)) if count(gho_free) > 0 and count(gho_keepers) + 1 <= gho_lim_up;
+    gho_worst if count(gho_keepers) > 0 and not gho_swapped(my_start(self))
+                 and gho_v(gho_best) >= bar.gho_swap_w * gho_v(gho_w(gho_worst));
+    none otherwise
+
+-- ---- the cloak ----------------------------------------------------------------------------------------------------
+-- gho_cl: it was unsafe lately, so it stays cloaked
+-- gho_told: it is told to cloak (since() is how long)
+-- gho_bare: it was uncovered with an armed enemy near: it flees
+rule gho_cloak "a Ghost is cloaked wherever the enemy could see it, and shows itself only among our towers and fighters"
+  when     count(gho_all) > 0
+  do       cloak(unit: U, active: 1) for U in gho_all if gho_wish(U) and not wants_cloak(U);
+           cloak(unit: U, active: 0) for U in gho_all if not gho_wish(U) and wants_cloak(U);
+           mark gho_cl(U) for bar.gho_cl_s for U in gho_all if gho_unsafe(U);
+           mark gho_told(U) for bar.sc_mark_s for U in gho_all if wants_cloak(U);
+           mark gho_bare(U) for bar.gho_bare_s for U in gho_all if gho_shown(U)
+  tier     remembered
+
+-- A known enemy that can uncover it or see it: a building not taken as gone, or a unit seen lately. No aircraft.
+query gho_known(E: enemy): bool kept tier remembered =
+    last_seen_s(E) <= bar.gho_fresh_s if enemy_type(E) = none;
+    not enemy_type(E).air and not dmf_dead(E) and (enemy_type(E).speed <= 0 or last_seen_s(E) <= bar.gho_fresh_s) otherwise
+query gho_unsafe(U: own_unit): bool tier remembered =
+    (some E in enemies_near(pos(U), bar.gho_hide_elmos) : gho_known(E))
+    or count(own_within(defence, pos(U), bar.gho_ours_elmos)) + count(own_within(combat, pos(U), bar.gho_ours_elmos)) = 0
+query gho_wish(U: own_unit): bool tier remembered = gho_cl(U) or gho_unsafe(U)
+query gho_shown(U: own_unit): bool tier remembered =
+    gho_told(U) and since(gho_told(U)) >= bar.gho_told_s and not cloaked(U)
+    and (some E in enemies_near(pos(U), bar.gho_hide_elmos) : gho_known(E) and armed_foe(E))
+
+-- ---- the way ------------------------------------------------------------------------------------------------------
+-- gho_inn: this Ghost goes home or waits there (renewed each think)
+rule gho_go "a Ghost keeps its distance to the closest enemy unit, follows its group, flees when it is uncovered, and waits behind our towers without a group"
+  when     count(gho_units) > 0
+  claims   unit(gho_units, as: own_gho, hold: bar.gho_hold_s)
+  owns     class covert
+  do       micro_note(unit: U, as: gho_home_at, at: gho_inn_pt(U)) for U in gho_units
+             if gho_homing(U) and (not gho_inn(U) or not gho_calm(gho_home(U)));
+           mark gho_inn(U) for bar.sc_mark_s for U in gho_units if gho_homing(U);
+           first for U in gho_units {
+             move_to(unit: U, to: gho_place(U)) if gho_walks(U);
+             stop(unit: U) if gho_stands(U) }
+  tier     remembered
+
+query gho_homing(U: own_unit): bool tier remembered = gho_w(U) = none or gho_bare(U)
+
+-- Home: behind our nearest finished armed tower with no known armed enemy round it, else our start.
+query gho_calm(P: point): bool kept tier remembered =
+    not (some E in enemies_near(P, bar.gho_calm_elmos) : gho_known(E) and armed_foe(E))
+query gho_inn_d(U: own_unit): own_unit tier remembered =
+    argmin over D in {D in own(defence) : D.done and type_of(D).dps > 0 and gho_calm(pos(D))} of dist(pos(D), pos(U))
+query gho_inn_pt(U: own_unit): point tier remembered =
+    toward(pos(gho_inn_d(U)), my_start(self), bar.gho_home_elmos) if gho_inn_d(U) != none;
+    my_start(self) otherwise
+query gho_home(U: own_unit): point = noted(U, gho_home_at) if gho_inn(U) and noted(U, gho_home_at) != none; my_start(self) otherwise
+
+-- The enemies near that can uncover it, and the distance to the closest.
+query gho_round(U: own_unit): set(enemy) tier remembered = {E in enemies_near(pos(U), bar.gho_scan_elmos) : gho_known(E)}
+query gho_gap(U: own_unit): elmos tier remembered =
+    (min over E in gho_round(U) of dist(enemy_pos(E), pos(U))) else bar.gho_scan_elmos
+-- Something is too near, or will be by its present speed.
+query gho_close(U: own_unit): bool tier remembered =
+    some E in gho_round(U) : dist(enemy_pos(E), pos(U)) < gho_tight
+                             or dist(enemy_ahead(E, bar.gho_ahead1_s), pos(U)) < gho_tight
+                             or dist(enemy_ahead(E, bar.gho_ahead_s), pos(U)) < gho_tight
+define gho_tight: elmos = bar.gho_near_elmos * bar.gho_tight_w
+-- Its group moved away: the closest enemy is too far, or the watched unit is at the edge of its sight.
+query gho_far(U: own_unit): bool tier remembered =
+    gho_gap(U) > min(bar.gho_near_elmos * bar.gho_far_w, type_of(U).sight * bar.gho_sight_share)
+    or dist(pos(U), gho_at(U)) > type_of(U).sight * bar.gho_sight_share
+
+-- A move is thought about only when something asks for it: standing costs 15 energy a second, walking 40.
+query gho_due(U: own_unit): bool tier remembered =
+    gho_bare(U) or not U.idle or gho_close(U)
+    or (dist(pos(U), gho_home(U)) > bar.gho_arrive_elmos if gho_homing(U); gho_far(U) otherwise)
+query gho_keep(U: own_unit): elmos = max(bar.gho_flee_elmos, bar.gho_near_elmos) if gho_bare(U); bar.gho_near_elmos otherwise
+query gho_place(U: own_unit): point kept tier remembered =
+    shadow_step(type_of(U), pos(U), gho_home(U), gho_keep(U), bar.gho_home_near_elmos, bar.gho_step_elmos) if gho_homing(U);
+    shadow_step(type_of(U), pos(U), gho_lead(U), gho_keep(U), bar.gho_near_elmos, bar.gho_step_elmos) otherwise
+-- It follows the place where the watched unit will be shortly: so it walks along with a group and does not stop and go behind it.
+query gho_lead(U: own_unit): point tier remembered =
+    enemy_ahead(gho_w(U), min(last_seen_s(gho_w(U)) + bar.gho_ahead1_s, bar.gho_guess_s))
+query gho_walks(U: own_unit): bool tier remembered =
+    gho_due(U) and gho_place(U) != none and dist(pos(U), gho_place(U)) > bar.gho_still_elmos
+    and task_elsewhere(U, gho_place(U), bar.gho_reorder_elmos)
+query gho_stands(U: own_unit): bool tier remembered =
+    not U.idle and gho_place(U) != none and dist(pos(U), gho_place(U)) <= bar.gho_still_elmos

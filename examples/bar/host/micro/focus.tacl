@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Focus fire: in a fight of several of ours against several of theirs, each micro unit fires first at the enemy the
+-- host's assignment gives it (`focus_pick`), with the game's set-target: the unit's orders stay (it goes on walking,
+-- retreating, dodging and spreading) and it is never sent toward its target, which is always one its weapon reaches
+-- now. Every number is in micro/focus_params.toml.
+--
+-- The assignment (focus.rs, at every state; its numbers bar.ff_*): the damage on its way to an enemy (each shooter's
+-- damage a second x its hit share against that type, from the shot-evasion table, x the longer of its reload and the
+-- horizon) reaches about its health and no more; the enemies go by Smith's rule, the weight a second of fire removes:
+-- (their damage a second on us + `ff_value_dps` x their metal) x the fire of ours that reaches them / their health, so
+-- the lowest kill time weighted by threat and value goes first; an assignment holds while its target is in reach and
+-- still needs the fire, and a unit whose target is covered takes the next one. (Sending every shooter at the enemy
+-- dying soonest puts all of them on one target; an attack put at the front of the queue makes the unit walk toward its
+-- target and re-aim at every switch: both lower the kills.)
+--
+-- The postures (survival before shooting): focus fire only picks what a unit that shoots anyway fires at. It never
+-- moves a unit, never holds one (a set-target claims only the target) and gives nothing to a unit a retreat or a mend
+-- holds, so the dodge, the retreat, the spread and grouping up keep their way in the survive posture. In the trade
+-- posture (a push, a destroy goal, a planned hard trade) `ff_stick` above 1, one number for the whole army, lets the
+-- units commit harder: a unit keeps its target until the damage on its way passes ff_stick x the need.
+--
+-- This text only decides who follows it: a micro unit, not held (a retreat, a mend), with `ff_options_min` enemies
+-- or more in its reach and at least `ff_mates_min` other units of ours reaching one of them (N and M above 1), whose
+-- weapon aims elsewhere now. The host sends a set-target once and not again while it stands, so an unchanged pick
+-- costs no order.
+--
+-- To use it: copy this file into a version's texts, add micro/focus_params.toml's keys to its parameters (the
+-- generated hit table, `ff_hit_*`, beside them) and spawn the tactic beside micro_repair (`spawn tactic micro_focus
+-- for self`); `mk_focus = 0` switches it off (the host still computes the assignment while `ff_cover` is set).
+
+tactic micro_focus "focus fire: each micro unit in a fight of several against several fires first at the enemy the assignment gives it, enough fire on each to kill it and no more, the most dangerous per health first; ten times a second"
+  scope    any
+  cycle    bar.micro_s
+  serves   fight
+  runs     ff_target
+  orient   {}
+  decide   {}
+  act      {}
+  assess   {}
+
+-- A unit follows the assignment: switched on, a micro unit not held, a choice of targets with others of ours beside
+-- it, and its weapon aiming at another enemy (or none) now.
+query ff_follows(U: own_unit): bool =
+    bar.mk_focus > 0 and not micro_held(U)
+    and focus_options(U) >= bar.ff_options_min and focus_mates(U) >= bar.ff_mates_min
+    and focus_pick(U) != none and focus_pick(U) != firing_at(U)
+
+rule ff_target "a micro unit in a fight of several against several fires first at the enemy the assignment gives it (the game's set-target: its orders stay)"
+  scope    any
+  do       target(unit: U, target: focus_pick(U)) for U in micro_units() if ff_follows(U)
+  priority P1

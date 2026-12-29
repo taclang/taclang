@@ -1,0 +1,48 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > building_strike: one strike at a time, at the known enemy building nearest the army that stands away from
+-- the metal spots: the nearest free fighters, taken only when they carry its need at once, gather short of it and go in
+-- together.
+
+tactic building_strike(E: enemy) "a group strikes an enemy building away from the metal spots"
+  grouped
+  priority P2
+  wants    main_group: until grp_metal(main_group) >= bs_need(E) of own_unit
+  min      wants
+  takes    free
+  give by  dist(pos(U), enemy_pos(E, remembered)) if bs_fit(U, E) and (task_gathered_s(task_of(building_strike, E)) = none or key_of(task_of_unit(U), building_strike) = E)
+  trims
+  leaves   when not bs_fit(U, E)
+  together bar.cq_gat_elmos at toward(enemy_pos(E, remembered), cq_anchor_pt, bar.cq_stage_elmos) share bar.cq_gat_share
+  continue while E in building_strike_keys(self)
+
+-- The strike's members fight their way to the building; until they are gathered the task holds them short of it.
+rule bs_go "the building strike's members go at the building"
+  when     count(task_units(my_task())) > 0
+  do       fight_to(unit: U, to: enemy_pos(E)) for U in task_units(my_task()) if m_due(U, enemy_pos(E))
+  tier     remembered
+  priority P2
+
+-- The force a strike at building E needs: tzone_beat times the metal that defends it.
+query bs_need(E: enemy): metal tier remembered =
+    max(bar.cq_floor_metal, bar.tzone_beat * lg_sa_their_metal(enemy_pos(E), bar.cq_def_elmos))
+
+query bs_cand(E: enemy): bool tier remembered = cq_conq_gate and m_static(E) and bs_away and point_ok(enemy_pos(E))
+  -- away from every metal spot: a building at a spot is the conquest jobs' to take
+  with     bs_away tier remembered = count({S in metal_spots() : dist(S, enemy_pos(E)) <= bar.cq_site_elmos}) = 0
+           -- After the opening no strike at a building goes beyond eg_strike_max_axis of the way to the enemy's start.
+           point_ok(P: point) = not eg_on
+             or m_seg_foot(P, my_start(self), far_side) <= dist(my_start(self), far_side) * bar.eg_strike_max_axis
+
+query bs_target: enemy tier remembered =
+    bs_kept
+        else argmin over E in {E in m_statics : bs_cand(E) and bs_need(E) <= bar.cq_afford_share * cq_army} of dist(enemy_pos(E), cq_anchor_pt)
+  -- The running strike keeps its building while it is known and its members with the free army carry the need.
+  with     bs_kept: enemy tier remembered = argmin over E in {E in m_statics : live(building_strike, E) and bs_cand(E)
+                                                and bs_need(E) <= task_value(task_of(building_strike, E)) + bar.cq_afford_share * cq_army}
+               of dist(enemy_pos(E), cq_anchor_pt)
+query building_strike_keys(Pl: player): set(enemy) tier remembered = {E in {bs_target} : E != none}
+
+define bs_fit(U: own_unit, E: enemy): bool tier remembered =
+    task_fighter(U) and spl_fit0(U) and not cq_home_reserve(U) and spl_can(U, E)
+
+query m_statics: set(enemy) tier remembered = {E in enemies() : m_static(E)}

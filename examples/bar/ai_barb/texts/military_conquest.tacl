@@ -1,0 +1,163 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > conquest: orders the field army every think: the conquest jobs' groups (cq_conq) and the hold posts of the
+-- units without a job (cq_hold); one instance, so each rule fires once a think. military > conquest_task, one a metal
+-- spot: its units stage, go in when gathered and fall back when beaten.
+
+tactic conquest "the conquest groups go for their spots, the rest of the field army stands at our frontier spots"
+  rules    P4
+  runs     pkg_state, wl_watch, cq_conq, cq_hold
+
+-- Every conquest job's members fight to their stage, then to the spot; outmatched before they have gone in, or beaten,
+-- they walk back. Not in conquest_task: its `together` would turn the fight orders to the stage into moves.
+rule cq_conq "the conquest groups gather, take their spots, and fall back when beaten"
+  when     count(cq_pmembers) + count(cq_backs) > 0
+  do       mark psh_m(U) for bar.think_s + bar.think_s for U in cq_pmembers if psh_out(cq_pt(U));  -- gone in: no micro
+           micro_note(unit: U, as: cq_way, at: cq_stage0(cq_pt(U))) for U in cq_pmembers if cq_pt(U) != none and not way_has(U, cq_pt(U));  -- before cq_at
+           micro_note(unit: U, as: cq_at, at: cq_pt(U)) for U in cq_pmembers if noted(U, cq_at) != cq_pt(U);  -- a member's last job, for cq_last_pt
+           mark cq_back(U) for bar.cq_back_s for U in cq_pmembers if cq_out(U) and not cq_went(U);
+           move_to(unit: U, to: wl_pt(U, cq_stage_of(U))) for U in fall_back;
+           micro_note(unit: U, as: cq_ord, at: wl_pt(U, cq_stage_of(U))) for U in fall_back;
+           move_to(unit: U, to: wl_pt(U, cq_stage_of(U))) for U in bk_idle;
+           micro_note(unit: U, as: cq_ord, at: wl_pt(U, cq_stage_of(U))) for U in bk_idle;
+           move_to(unit: U, to: wl_pt(U, atk_back_of(U, cq_pt(U)))) for U in bk_goes;
+           micro_note(unit: U, as: cq_ord, at: wl_pt(U, atk_back_of(U, cq_pt(U)))) for U in bk_goes;
+           -- before it has gone in it goes, together, at an enemy that comes near it
+           fight_to(unit: U, to: intruder_pt(U, gf_foe(cq_pt(U)))) for U in at_foe;
+           micro_note(unit: U, as: cq_ord, at: intruder_pt(U, gf_foe(cq_pt(U)))) for U in at_foe;
+           -- on the walk a unit ahead stops; hit by what it cannot reach, it walks back to the group's middle
+           stop(unit: U) for U in cq_pmembers if atk_halt(U, cq_pt(U)) and not m_hit_now(U) and not gf_goes(U, cq_pt(U));
+           move_to(unit: U, to: way_from(cq_pt(U))) for U in cq_pmembers if step_back_u(U);
+           micro_note(unit: U, as: cq_ord, at: way_from(cq_pt(U))) for U in cq_pmembers if step_back_u(U);
+           fight_to(unit: U, to: (cq_upt(U) if cq_mine_dj(U); wl_pt(U, cq_upt(U)) otherwise)) for U in cq_pmembers if walk_in_u(U);
+           micro_note(unit: U, as: cq_ord, at: (cq_upt(U) if cq_mine_dj(U); wl_pt(U, cq_upt(U)) otherwise)) for U in cq_pmembers if walk_in_u(U);
+           move_to(unit: U, to: (pkm_pt(U, cq_upt(U), cq_site_pt(cq_pt(U))) if cq_mine_dj(U); wl_go(U, cq_upt(U), lt_go(cq_pt(U))) otherwise)) for U in cq_pmembers if mass_on_u(U);
+           micro_note(unit: U, as: cq_ord, at: (pkm_pt(U, cq_upt(U), cq_site_pt(cq_pt(U))) if cq_mine_dj(U); wl_go(U, cq_upt(U), lt_go(cq_pt(U))) otherwise)) for U in cq_pmembers if mass_on_u(U)
+  tier     remembered
+  -- one that only idle units are given: it goes on while the unit is still on our order
+  with     idle_due(U: own_unit, P: point) = (U.idle if wl_pt(U, P) = P;
+              wl_back_due(U, P) and (U.idle or cq_ordered(U)) otherwise)
+           -- outmatched before the group has gone in: back to the gathering place
+           fall_back: set(own_unit) = {U in cq_pmembers : cq_out(U) and not cq_went(U)}
+           bk_idle: set(own_unit) = {U in cq_backs : idle_due(U, cq_stage_of(U)) and not cq_sk_mine(U) and not atk_goes(U)}
+           bk_goes: set(own_unit) = {U in cq_backs : atk_goes(U) and wl_back_due(U, atk_back_of(U, cq_pt(U)))}
+           at_foe: set(own_unit) = {U in cq_pmembers : gf_goes(U, cq_pt(U)) and m_chase_due(U, intruder_pt(U, gf_foe(cq_pt(U))))}
+           step_back_u(U: own_unit) = atk_ahead(U, cq_pt(U)) and m_hit_now(U) and not wl_shoots(U) and not gf_goes(U, cq_pt(U)) and m_due(U, way_from(cq_pt(U)))
+           walk_in_u(U: own_unit) = not cq_out(U) and not atk_ahead(U, cq_pt(U)) and cq_upt(U) != none and not pkm_on(U, cq_pt(U)) and not gf_goes(U, cq_pt(U)) and (m_due(U, cq_upt(U)) if cq_mine_dj(U); wl_fight_due(U, cq_upt(U)) otherwise)
+           mass_on_u(U: own_unit) = not cq_out(U) and not atk_ahead(U, cq_pt(U)) and pkm_on(U, cq_pt(U)) and not gf_goes(U, cq_pt(U)) and (pkm_due(U, pkm_pt(U, cq_upt(U), cq_site_pt(cq_pt(U)))) if cq_mine_dj(U); wl_go_due(U, cq_upt(U), lt_go(cq_pt(U))) otherwise)
+
+-- The sensor for jams at a wall, and the mark that sends the jammed round it (wl_lane).
+-- wl_ok: a member of an attack got on well lately ...
+-- wl_slow: ... does not get on now
+-- wl_right: ... and goes round it to the right of its way ...
+-- wl_left: ... or to the left
+rule wl_watch "members of an attack that jam at a wall go round it for a few seconds"
+  when     count(mem) > 0
+  do       mark wl_ok(U) for bar.wl_walked_s for U in mem if wl_step(U) and wl_fast(U);
+           mark wl_slow(U) for bar.wl_s + bar.sc_mark_s for U in mem if wl_step(U) and not wl_fast(U) and wl_walks(U);
+           mark wl_right(U) for bar.wl_aside_s for U in mem if jams(U) and not wl_jam(U) and rightward(U);
+           mark wl_left(U) for bar.wl_aside_s for U in mem if jams(U) and not wl_jam(U) and not rightward(U);
+           mark wl_jam(U) for bar.wl_aside_s for U in mem if jams(U) and not wl_jam(U);  -- ... stands in a jam at a wall ...
+           micro_note(unit: U, as: wl_at, at: pos(U)) for U in mem if noted(U, wl_at) = none or wl_noted(U) or not wl_walks(U)
+  tier     remembered
+  priority P3
+  -- Members of an attack that were walking and do not get on now, though nobody shoots at them, several of them close together and one
+  -- of them at a wall: a jam. For a few seconds they go round it on the side with more room; the goal and the attack stay as they are.
+  with     mem: set(own_unit) = {U in own(combat) : U.done and cq_pt(U) != none and not cq_mine_dj(U) and not sea_type(type_of(U))
+                                 and (key_of(task_of_unit(U), pd_push) != none or key_of(task_of_unit(U), conquest_task) != none)}
+           wl_step(U: own_unit) = wl_noted(U) and noted_s(U, wl_at) < bar.wl_s + bar.wl_s
+           wl_fast(U: own_unit) = dist(pos(U), noted(U, wl_at)) >= bar.wl_share * type_of(U).speed * noted_s(U, wl_at)
+           jams(U: own_unit) tier remembered kept = wl_stuck(U) and some V in wl_by(U) : core(V)
+           rightward(U: own_unit) tier remembered kept = wl_side(U, bar.wl_half_elmos) >= wl_side(U, 0 - bar.wl_half_elmos)
+           core(U: own_unit) tier remembered kept = count(wl_by(U)) >= bar.wl_min_n  -- asked of stuck units only (wl_by)
+             and wall_dist(way_t, pos(U)) != none and wall_dist(way_t, pos(U)) <= bar.wl_wall_elmos
+           -- which side has more room: how far to each side of the way the host lets it go
+           wl_side(U: own_unit, L: elmos): elmos tier remembered =
+             dist(walk_clear(way_t, pos(U), wl_goal(U), bar.wl_clear_elmos, L, bar.wl_half_elmos),
+                  walk_clear(way_t, pos(U), wl_goal(U), bar.wl_clear_elmos, 0, bar.wl_half_elmos))
+
+-- The fighters without a job stand at our spots most in need of a post, instead of idling where they are. Lowest
+-- priority: every other order comes first.
+rule cq_hold "the field army without a job stands at our frontier spots"
+  when     count(cq_posters) > 0
+  do       micro_note(unit: U, as: cq_post_key, at: cq_post_kept(U)) for U in cq_posters if repost(U);
+           fight_to(unit: U, to: cq_post_pt(U)) for U in post_due;
+           micro_note(unit: U, as: cq_ord, at: cq_post_pt(U)) for U in post_due
+  owns     class line
+  tier     remembered
+  with     repost(U: own_unit) = cq_post_kept(U) != none
+             and (noted(U, cq_post_key) = none or not cq_postmark(noted(U, cq_post_key))
+                  or cq_post_pt(U) != none and dist(pos(U), cq_post_pt(U)) > bar.cq_post_r_elmos)
+           post_due: set(own_unit) = {U in cq_posters : cq_post_pt(U) != none and m_due(U, cq_post_pt(U))}
+
+-- The nearest idle units that carry the spot's need gather at its stage and go in together. While the group is short of
+-- its need any other task may take its members; after the opening a group that carries it, or has gone in, keeps them
+-- (cq_holds), but for the takers `yields` names: the answers to a raid or a mass, the spot's holder, the way out of a
+-- trap, and the hunt of artillery whose range reaches the group.
+tactic conquest_task(P: point) "a group of idle units gathers short of a metal spot that is not ours and takes it"
+  priority P1
+  score    job_score
+  soft     except conquest_task until cq_holds
+  yields   only to cq_conq, gsm_go, ship_meet(X) when smt_stands and not cq_went_at(P), incursion(X) when not atk_locks(P) and (cq_sea(P) or psh_ours(enemy_pos(X, remembered))), mass_guard(X) when not atk_locks(P), spot_hold, cmf_door_exit, trp_exit, arty_hunt(X) when shelled(X) and not atk_locks(P)
+  wants    main_group: until grp_metal(main_group) >= cq_tneed(P) or atk_bt(P) or atk_shut(P) or lfd_due(P) or live(pd_push, P) and (not cq_rr(P) or cq_pu_gm(P) > 0) of own_unit  -- nobody joins a beaten one, nor one whose spot a push takes (behind the front a push without members takes nothing)
+  give by  cq_add_rank(U, P) if idle_fit(U)
+  leaves   when rch_miss(U) or atk_late(U, P) or cq_went_at(P) and sea_apart(U, P)  -- the engine stopped it short of its move lately
+  pace     add_pace_now  -- after the opening all at once
+  together cq_gat_rk(P) at cq_stage_k(P) until cq_goes_in(P)  -- the radius grows with the group
+  continue while cq_live(P) or atk_bt(P)  -- a beaten one until it is home
+  -- Among the conquest jobs the big one picks first, a small one after it; the big one's score equals the pushes'.
+  -- A marked place (lfd_first: it blocks our airlift) picks with the big one, before the small ones that wait.
+  with     job_score: 1 = (0 - 1 if cq_one and cq_small(P) and not lfd_first(P); 0 otherwise)
+           cq_holds = cq_one and (lkc or cq_gone_at(P))
+           -- The shooter X reaches the job's group at P: the outranger hunt may take its held members then.
+           shelled(X: enemy) tier remembered = P != none and X != none and live(conquest_task, P) and lg_ar_type(X) != none
+             and (some U in task_units(task_of(conquest_task, P)) : unit_within(U, enemy_pos(X, remembered), lg_ar_type(X).ground_range))
+           -- An idle fit unit that reaches the spot, or the job's own member (the allocation counts a member only where its
+           -- `give by` admits it).
+           idle_fit(U: own_unit) = task_fighter(U) and cq_fit0(U) and not cq_back(U) and cq_sea_dom_ok(U, P)
+             and (rch_fit(U, P) or cq_rr(P) and rch_fit0(U, P)) and sea_joins(U, P) and not (cq_went_at(P) and sea_apart(U, P))
+             and (ary_on or not sea_type(type_of(U)))  -- no ship into a job before the fleets exist
+             and (not cq_home_reserve(U) and cq_on_ours(U)
+                  or cq_kept(U) and key_of(task_of_unit(U), conquest_task) = P)
+           add_pace_now: 1 = (bar.cq_one_pace if cq_one; bar.cq_add_pace otherwise)
+           -- An attack group that holds its need or has gone in keeps its members from other takers: a conquest job by cq_holds, a
+           -- push by cq_lkp.
+           lkc = P != none and live(conquest_task, P) and cq_one_gm(P) >= cq_need(P)
+
+-- a member of a beaten group on its way back
+query atk_goes(U: own_unit): bool = cq_pt(U) != none and atk_bt(cq_pt(U))
+
+-- a push or the big conquest job has gone in at K
+query cq_gone_at(K: point): bool =
+    K != none and (cq_pu_went(K) or live(conquest_task, K) and cq_went_at(K) and not cq_small(K))
+
+query cq_post_load(S: point): metal =
+    sum over U in {U in cq_posters : noted(U, cq_post_key) = S} of type_of(U).cost
+
+query cq_post_kept(U: own_unit): point =
+    noted(U, cq_post_key)
+      if noted(U, cq_post_key) != none and cq_postmark(noted(U, cq_post_key));
+    post_for otherwise
+  -- a new poster's post: the nearest it can reach, the least manned ones first
+  with     post_for: point tier remembered =
+             (argmin over S in {S in metal_spots() : cq_postmark(S) and cq_post_load(S) = post_load_min and rch_fit(U, S)} of dist(pos(U), S))
+               else (argmin over S in {S in metal_spots() : cq_postmark(S) and rch_fit(U, S)} of dist(pos(U), S))
+           post_load_min: metal = min over S in {S in metal_spots() : cq_postmark(S)} of cq_post_load(S)
+
+-- its place at the post: a little toward our start; the shore where the post lies too deep for it. One that waits at a
+-- finished forward turret farther from home than its post stays there. When we are far ahead (lv_bold) it joins the
+-- front instead, and so does one at a front that stands on a spot just won (fnt_keeps).
+query cq_post_pt(U: own_unit): point =
+    fnt_own(U, uw_pt(U, fnt_pt)) if (lv_bold or fnt_keeps(U)) and fnt_pt != none;
+    fnt_own(U, uw_pt(U, lt_wait(toward(cq_post_kept(U), my_start(self), bar.cq_post_off_elmos)))) if cq_post_kept(U) != none and not fw_stay(U)
+query fw_stay(U: own_unit): bool tier remembered =
+    cq_one and not fw_any_open
+    and (some S in metal_spots() : fw(S) and unit_within(U, S, bar.cq_post_sep_elmos) and way_ln(my_start(self), S) > way_ln(my_start(self), cq_post_kept(U)))
+
+query cq_pmembers: set(own_unit) = {U in cq_members : key_of(task_of_unit(U), conquest_task) != none}
+
+-- The nearest units first; a small job weighs the price too, so the mass stays with the big group.
+-- For the one job behind the front (cq_rr) nobody turns round while one who need not is near enough.
+query cq_add_rank(U: own_unit, P: point): elmos =
+    way_least(pos(U), P) + (0 if fnt_lets(U, P); bar.spl_reach_elmos otherwise) if cq_rr(P);
+    way_least(pos(U), P) + bar.cq_small_cost_elmos * type_of(U).cost / bar.cq_task_metal if cq_one and cq_small(P);  -- many small jobs: a way map for each would be dear
+    way_u(U, P) otherwise

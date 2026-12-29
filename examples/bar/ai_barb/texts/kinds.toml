@@ -1,0 +1,50 @@
+# GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+# The unit roles as kinds (the host reads texts/kinds.toml): each a union of unit kinds,
+# the members of the role's sum in factory_tables.tacl.
+
+[kinds]
+role_enemy_anti_heavy_ass = ["starlight", "sharpshooter"]
+role_enemy_artillery = ["shellshocker", "mauser", "ambassador", "possum", "longbow", "vanguard", "catapult", "arbiter", "quaker", "mangonel", "messenger", "aggravator", "tremor", "negotiator", "wolverine"]
+role_enemy_assault = ["crocodile", "hound", "janus", "rocketeer", "banisher", "sheldon", "shiva"]
+role_enemy_heavy = ["dreadnought", "fatboy", "lunkhead", "marauder", "razorback", "despot", "tzar", "halberd", "karganeth", "shiva", "mammoth"]
+role_enemy_raider = ["platypus", "dolphin", "sprinter", "blitz", "jaguar", "marauder", "pincer_unit", "pawn", "seeker", "webber", "tumbleweed", "grunt", "duck", "garpike", "incisor", "karganeth", "poison_arrow", "fiend", "alligator", "goon", "skuttle", "orca", "termite"]
+role_enemy_riot = ["gunslinger", "ellysaw", "razorback", "centurion", "pounder", "riptide"]
+role_enemy_scout = ["rover", "tick", "gremlin", "skater", "ghost", "supporter", "rascal", "graverobber", "bedbug", "spectre"]
+role_enemy_skirmish = ["bull", "paladin", "mace", "lunkhead", "stout", "welder", "sumo", "buccaneer", "halberd", "brute", "tiger", "cayman", "cataphract", "thug"]
+role_enemy_static = ["advanced_aircraft_plant_armaap", "armada_advanced_fusion_reactor", "armada_advanced_bot_lab", "rattlesnake", "armada_amphibious_complex", "pulsar", "armada_aircraft_plant", "armada_advanced_shipyard", "moray", "armada_advanced_vehicle_plant", "beamer", "basilica", "dragons_claw", "armada_dragons_teeth", "paralyzer", "armada_energy_storage", "manta", "armada_naval_hovercraft_platform", "armada_fortification_wall", "armada_fusion_reactor", "armada_geothermal_powerplant", "gauntlet", "overwatch", "armada_hovercraft_platform", "sneaky_pete", "armada_juno", "gorgon", "armada_bot_lab", "sentry", "armada_energy_converter", "armada_metal_extractor", "armada_advanced_metal_extractor", "armada_metal_storage", "pit_bull", "armada_seaplane_platform", "armada_radar_tower", "experimental_gantry_armshltx", "experimental_gantry_armshltxuw", "armageddon", "armada_solar_collector", "armada_shipyard", "armada_pinpointer", "harpoon", "armada_hardened_metal_storage", "armada_naval_energy_storage", "armada_naval_fusion_reactor", "veil", "armada_vehicle_plant", "advanced_aircraft_plant_coraap", "cortex_advanced_bot_lab", "cortex_aircraft_plant", "cortex_advanced_shipyard", "lamprey", "cortex_advanced_vehicle_plant", "bulwark", "cortex_dragons_teeth", "cortex_energy_storage", "devastator", "coral", "cortex_naval_hovercraft_platform", "cortex_fortification_wall", "cortex_fusion_reactor", "experimental_gantry_corgant", "twin_guard", "warden", "cortex_hovercraft_platform", "castro", "cortex_juno", "cortex_bot_lab", "guard", "cortex_energy_converter", "dragons_maw", "cortex_metal_extractor", "advanced_exploiter", "cortex_advanced_metal_extractor", "cortex_metal_storage", "cortex_construction_turret", "cortex_naval_construction_turret", "agitator", "cortex_radar_tower", "shroud", "apocalypse", "cortex_shipyard", "cortex_pinpointer", "urchin", "persecutor", "catalyst", "cortex_hardened_metal_storage", "cortex_naval_energy_storage", "cortex_naval_fusion_reactor", "cortex_naval_metal_storage", "scorpion"]
+role_enemy_super = ["titan", "paralyzer", "epoch", "armada_juno", "armageddon", "thor", "black_hydra", "behemoth", "cortex_juno", "juggernaut", "apocalypse", "catalyst"]
+role_own_anti_air =["archangel", "dragonslayer", "sweeper", "chainsaw", "ferret", "falcon", "arbalest", "highwind", "crossbow", "mercury", "nettle", "whistler", "shredder"]
+role_own_anti_heavy_ass = ["starlight", "sharpshooter"]
+role_own_artillery = ["shellshocker", "mauser", "ambassador", "possum", "longbow", "vanguard"]
+role_own_assault = ["crocodile", "hound", "janus", "rocketeer", "stiletto"]
+role_own_builderT2 = ["armada_advanced_construction_bot", "armada_advanced_construction_sub", "armada_advanced_construction_vehicle"]
+role_own_heavy = ["dreadnought", "hornet", "fatboy"]
+role_own_raider = ["platypus", "roughneck", "dolphin", "sprinter", "blitz", "banshee", "jaguar", "marauder", "pincer_unit", "pawn", "seeker", "webber", "tumbleweed"]
+role_own_riot = ["gunslinger", "ellysaw", "razorback", "centurion"]
+role_own_scout = ["oracle", "rover", "tick", "gremlin", "blink", "skater", "pawn", "ghost"]
+role_own_skirmish = ["sweeper", "bull", "paladin", "mace", "lunkhead", "sabre", "stout", "welder"]
+role_own_support = ["advanced_aircraft_plant_armaap", "armada_advanced_bot_lab", "armada_aircraft_plant", "smuggler", "armada_advanced_vehicle_plant", "haven_armcarry", "umbra", "compass", "groundhog", "armada_construction_turret", "armada_naval_construction_turret", "grim_reaper", "lazarus", "whistler", "umbrella", "prophet", "experimental_gantry_armshltx", "experimental_gantry_armshltxuw", "bermuda", "recluse"]
+# Every mobile ground combat unit of Armada and Cortex, amphibious and hover too: no ships, no commander, no
+# constructors, no aircraft, no anti-air. The enemy's army as prs_theirs counts it (lib_economy.tacl).
+prs_ground_unit = ["aggravator", "alligator", "ambassador", "arbiter", "banisher", "bedbug", "behemoth", "blitz", "brute", "bull", "cataphract", "catapult", "cayman", "centurion", "crocodile", "demon", "duck", "fatboy", "fiend", "garpike", "goon", "gremlin", "grunt", "gunslinger", "halberd", "hound", "incisor", "jaguar", "janus", "juggernaut", "karganeth", "lasher", "lunkhead", "mace", "mammoth", "mangonel", "marauder", "mauser", "negotiator", "pawn", "pincer_unit", "platypus", "poison_arrow", "possum", "pounder", "quaker", "rascal", "razorback", "recluse", "rocketeer", "rover", "salamander", "seeker", "sharpshooter", "sheldon", "shellshocker", "shiva", "siegebreaker", "skuttle", "sprinter", "starlight", "stout", "sumo", "termite", "thor", "thug", "tick", "tiger", "titan", "tremor", "tumbleweed", "turtle", "tzar", "vanguard", "welder", "whistler", "wolverine"]
+# The units of the four factory tables (factory_tables.tacl).
+armlab_units = ["armada_construction_bot", "pawn", "lazarus", "rocketeer", "mace", "crossbow", "centurion", "tick"]
+armvp_units = ["armada_construction_vehicle", "beaver", "groundhog", "rover", "blitz", "pincer_unit", "stout", "shellshocker", "janus", "whistler"]
+armalab_units = ["armada_advanced_construction_bot", "butler_armfark", "sprinter", "welder", "fatboy", "gunslinger", "hound", "archangel", "umbrella", "compass", "smuggler", "webber", "recluse", "sharpshooter", "tumbleweed", "platypus"]
+armavp_units = ["armada_advanced_construction_vehicle", "consul_armconsul", "gremlin", "jaguar", "bull", "starlight", "mauser", "ambassador", "shredder", "prophet", "umbra", "turtle"]
+# Lists of units that several forms ask for (military_roles.tacl, lib_economy.tacl).
+fight_scouts = ["tick", "rover", "gremlin"]
+fight_raiders = ["pawn", "blitz", "pincer_unit", "sprinter", "webber", "tumbleweed", "platypus", "jaguar"]
+fight_support = ["lazarus", "groundhog", "whistler", "umbrella", "compass", "smuggler", "recluse", "sharpshooter", "starlight", "prophet", "umbra"]
+fight_aa = ["crossbow", "archangel", "shredder"]
+fight_arty = ["shellshocker", "mauser", "ambassador"]
+pawn_and_scouts = ["pawn", "tick", "rover", "gremlin"]
+siege_units = ["rocketeer", "shellshocker", "whistler", "hound", "sharpshooter", "starlight", "mauser", "ambassador"]
+escorted_builders = ["armada_construction_bot", "armada_construction_vehicle", "beaver", "armada_advanced_construction_bot", "butler_armfark", "armada_advanced_construction_vehicle", "consul_armconsul"]
+own_retreat_first = ["tumbleweed", "gunslinger"]
+# Land and naval construction turrets together.
+any_construction_turret = ["construction_turret", "naval_construction_turret"]
+# Our aircraft plants, one air force: each plant has its own table.
+air_plants = ["aircraft_plant", "seaplane_platform", "advanced_aircraft_plant"]
+weak_ground_fighter = ["jaguar", "gremlin", "mauser", "ambassador", "turtle", "hound", "welder", "sprinter", "recluse", "webber", "sharpshooter", "tumbleweed", "platypus"]
+factories_before_gantry = ["armada_bot_lab", "armada_vehicle_plant", "armada_advanced_bot_lab", "armada_advanced_vehicle_plant", "experimental_gantry_armshltx"]

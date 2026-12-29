@@ -1,0 +1,230 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- builder > repair_job: the repairs by constructors and by the home Lazarus: on the way, as a task, while idle; also
+-- the army's hurt heavy units. The army's own repairers are repair_trail's.
+
+enum        bjr_notes { bjr_at_key };  -- the place of the interrupted job
+
+tactic repair_job(J: bj_job) "the constructors' and the home Lazarus' repairs: on the way, as a task, while idle"
+  rules    P2
+  grouped
+  priority P4
+  leaves   when bj_left(U)
+  runs     bd_rep_on_way, bd_rep_drop, repair_task, hr_repair, rpt_note, rpx_note, lz_repair, mb_heavy_repair
+
+-- A builder walking to its build or reclaim repairs a hurt unit of ours standing in its reach, when that takes at most
+-- bar.rp_rep_max_s, with its job queued behind the repair.
+-- bd_job: build it was walking to (resumed when repair drops)
+rule bd_rep_on_way "a builder walking to its build or reclaim repairs a hurt unit of ours standing in its reach, then goes on with its job"
+  twin     com
+  -- The builder has a begun building to go back to, so it repairs nothing on its way. Keep this cheap test there: fkf_for is
+  -- too dear for the rule that reads it.
+  each     B in {RX in rep_walkers : not com_is(RX)} : not fkf_own(B)
+  do       repair(unit: B, target: bd_rep_target(B));
+           build(unit: B, type: command_type(B), at: nbz_fix(command_type(B), command_at(B)), queue: 1)
+             if current_command(B) = task_build and command_type(B) != none;
+           reclaim(unit: B, at: command_at(B), radius: bar.bd_rec_radius_elmos, queue: 1) if current_command(B) = task_reclaim;
+           mark tow_queued(B) for bar.tow_queued_s if current_command(B) = task_build and command_type(B) != none and stw_tower(command_type(B));
+           mark rep_sent(bd_rep_target(B)) for bar.think_s + bar.think_s;
+           mark bd_job(B, command_type(B)) for bd_rep_hold if current_command(B) = task_build and command_type(B) != none;
+           mark bd_job_rec(B) for bd_rep_hold if current_command(B) = task_reclaim;  -- it was walking to a reclaim
+           micro_note(unit: B, as: bjr_at_key, at: command_at(B))  -- the job's place, for bd_rep_drop
+  -- the repair is the builder's membership of repair_job (the commander's: of commander_job), for bd_rep_hold
+  claims   unit({X in own(constructor) + own(commander) : X = B}, as: own_wrep, life: 1)
+  priority P1
+  with     rep_walkers: set(own_unit) =
+             {B in own(constructor) + own(commander) : bd_on and walking(B) and bd_rep_target(B) != none
+                                                       and crep_ok(B, bd_rep_target(B))
+                                                       and not flc_walk_bad(B)
+                                                       and not fkf_keep(B)}
+           walking(B: own_unit) =
+             B.done and not B.idle and not retreating(B) and type_of(B).speed > 0 and type_of(B).build_power > 0
+             and not unit_is(B, construction_turret) and bj_free(B) and not tc_keep(B) and not rp_booked(B)
+             and (current_command(B) = task_build or current_command(B) = task_reclaim)
+             and command_at(B) != none and not in_build_range(B, command_at(B))
+
+-- A repair on the way whose target walked off, or that lasts too long, ends: the builder takes up the job it interrupted
+-- at that job's place (bjr_at); where that job is done or the way is insecure, it stops and takes a new task.
+rule bd_rep_drop "a repair on the way whose target walked off or that lasted too long ends, and the builder goes on with its job"
+  twin     com
+  do       build(unit: B, type: bd_job_type(B), at: nbz_fix(bd_job_type(B), bjr_at(B)))
+             for B in {RX in own(constructor) + own(commander) : not com_is(RX)} if bd_on and rep_stale(B) and bd_job_type(B) != none
+                                                          and flc_job_ok(B, bjr_at(B)) and not bjr_done(B);
+           reclaim(unit: B, at: bjr_at(B), radius: bar.bd_rec_radius_elmos)
+             for B in {RX in own(constructor) + own(commander) : not com_is(RX)}
+             if bd_on and rep_stale(B) and bd_job_type(B) = none and bd_job_rec(B) and flc_job_ok(B, bjr_at(B));
+           stop(unit: B)
+             for B in {RX in own(constructor) + own(commander) : not com_is(RX)}
+             if bd_on and rep_stale(B)
+                and (bd_job_type(B) = none and not bd_job_rec(B) or not flc_job_ok(B, bjr_at(B)) or bjr_done(B))
+  with     rep_stale(B: own_unit) =
+             bj_wrep(B) and current_command(B) = task_repair and command_unit(B) != none and command_unit(B).done
+             and (dist(pos(B), pos(command_unit(B))) > type_of(B).build_range + bar.bd_rep_reach_elmos + bar.bd_rep_slack_elmos
+                  or wrep_s(B) > bar.rp_rep_max_s + bar.bd_rep_slack_s)
+           -- That job needs B no more: a building of its type stands there, or another builder is at work on it.
+           bjr_done(B: own_unit) = bd_job_type(B) != none
+             and (some X in own(constructor) + own(factory) + own(extractor) + own(energy_maker) + own(defence) + own(other) :
+                    type_of(X) = bd_job_type(B) and unit_within(X, bjr_at(B), bar.bjr_place_elmos)
+                    and (X.done or (some V in own(constructor) + own(commander) : V != B and command_unit(V) = X)))
+           wrep_s(B: own_unit): s = task_joined_s(B)
+
+-- A hurt building of ours, or a retreating constructor or fighter, out of enemy reach, is repaired by the nearest idle
+-- constructor free for it; long-range units come first.
+goal repair_task "the nearest idle constructor repairs a hurt building, or a retreating unit, of ours"
+  each     B in {RX in ready_builders : not com_is(RX)} : can_repair(B)
+                                                        and not (help_frame(B) != none)
+           for X in due : rep_builder(X) = B
+  score    -dist(pos(B), pos(X)) * lr_rep_factor(X)
+  do       repair(unit: B, target: X); mark rep_sent(X) for bar.think_s + bar.think_s;
+           mark crep_marked(B) for bar.crep_marked_s if crep_on and crep_ctor(B) and not crep_has_build(B)  -- it still counts as free for a build
+  priority P1
+  with     due: set(own_unit) = {X in repair_targets : safe_at(pos(X)) and rep_open(X)}
+           -- The nearest candidate free for a repair (crep_ok), so a farther one goes when the nearest has a build job.
+           -- The test stands here, not in cands: there the query passes the host's step limit.
+           rep_builder(X: own_unit): own_unit = argmin over B in {B in cands(X) : crep_ok(B, X)} of dist(pos(B), pos(X))
+           cands(X: own_unit): set(own_unit) = {B in rep_ready : B != X and unit_within(B, pos(X), bar.repair_elmos)
+                               and reach_ok(B, pos(X)) and repair_first(B, X) and rep_meet_ok(B, X)
+                               and flc_job_ok(B, pos(X))}
+           repair_first(B: own_unit, X: own_unit) = no_spot_task(B) or dist(pos(B), pos(X)) < nearest_spot_elmos(B)
+           -- A hurt unit walking home is repaired only by a builder near it or nearer our start, which it meets on its way; one
+           -- farther out would follow it home. The commander repairs only what stands.
+           rep_meet_ok(B: own_unit, X: own_unit) = (now() < bar.bd_from_s or type_of(X).speed = 0
+              or unit_within(B, pos(X), bar.bd_rep_mobile_elmos)
+              or dist(pos(B), start_p) < dist(pos(X), start_p))
+             and (class_of(type_of(B)) != commander or bd_stands(X))
+           start_p: point = my_start(self)
+
+-- A constructor held while metal is short, with no wreck to reclaim (the reclaim goals rank higher), repairs a hurt ground
+-- unit or building of ours near it.
+goal hr_repair "a constructor held while metal is short, with no wreck to reclaim, repairs a hurt unit of ours near it"
+  each     B in {RX in hr_idle : not com_is(RX)}
+           for X in patients : B != X and unit_within(B, pos(X), bar.hr_rep_elmos) and reach_ok(B, pos(X))
+                                  and crep_ok(B, X)
+                                  and flc_job_ok(B, pos(X))
+  score    -dist(pos(B), pos(X)) * lr_rep_factor(X)
+  do       repair(unit: B, target: X); mark rep_sent(X) for bar.think_s + bar.think_s;
+           mark crep_marked(B) for bar.crep_marked_s if crep_on and crep_ctor(B) and not crep_has_build(B)  -- it still counts as free for a build
+  priority P4
+  with     hr_idle: set(own_unit) = {B in ready_builders : b_hold(B) and can_repair(B)}
+           -- Ground fighters to full (rp_full), buildings to repaired_share.
+           patients: set(own_unit) =
+             {X in own(combat) : X.done and not type_of(X).air and hp_share(X) < bar.rp_full and safe_at(pos(X)) and rep_open(X)
+                                 and not rep_skip(X)}
+             + {X in own(factory) + own(defence) + own(energy_maker) + own(extractor) + own(other) :
+                  X.done and not type_of(X).air and hp_share(X) < bar.repaired_share and safe_at(pos(X)) and rep_open(X)
+                  and not rep_skip(X)}
+
+-- The army's repairers withdraw for rpt_back_s when the army dwindles, and each one when an armed enemy comes near it.
+-- rpt_back: the repairer withdraws (its group dwindled, or a threat near it)
+-- rpt_full: the repairers stand at the army's want + the home reserve (keyed by our start)
+rule rpt_note "a repairer withdraws when its army dwindles or an armed enemy comes near"
+  do       mark rpt_back(R) for bar.rpt_back_s for R in rpt_units if falls or rpt_threat(R);
+           mark rpt_full(my_start(self)) for bar.think_s + bar.think_s
+             if count(own_kind(lazarus)) >= rpt_want + bar.rpt_home_n
+  tier     seen
+  priority P3
+  -- The army out has gone, or is losing more than stands: its repairers withdraw.
+  with     falls = rpt_body = none
+             or lost_near(rpt_body, bar.aal_screen_elmos, bar.aal_loss_s) > force_near(rpt_body, bar.aal_screen_elmos)
+           rpt_threat(R: own_unit) tier seen = laz_threat_near(pos(R), bar.rpt_safe_elmos)
+
+-- A patient that keeps walking away from the repairer behind it for rpx_chase_s is not chased for rpx_cool_s.
+-- rpx_trl: an army repairer works on this patient out of build range (renewed each think)
+rule rpx_note "a patient that walks away from its repairers is not chased for a while"
+  do       micro_note(unit: X, as: rpx_from, at: pos(X)) for X in trails if not rpx_trl(X);
+           mark rpx_gone(X) for bar.rpx_cool_s  -- the patient walked off from trailing repairers: not chased for rpx_cool_s
+             for X in trails if rpx_trl(X) and since(rpx_trl(X)) >= bar.rpx_chase_s
+                                   and noted(X, rpx_from) != none
+                                   and dist(pos(X), noted(X, rpx_from)) > bar.rpx_moved_elmos;
+           mark rpx_trl(X) for bar.sc_mark_s for X in trails
+  priority P3
+  -- The patients whose repairer follows them out of its build range.
+  with     trails: set(own_unit) =
+             {X in own(combat) : hp_share(X) < 1 and (some V in rpt_pool : rpx_mine(V, X) and not in_build_range(V, pos(X)))}
+
+-- One Lazarus a patient, the nearest free one; it takes its own nearest patient first.
+goal lz_repair "an idle Lazarus repairs the nearest hurt unit or building of ours standing near it in our half"
+  each     L in lz_free
+           for X in due : X != L and unit_within(L, pos(X), bar.lz_elmos) and lz_for(X) = L
+  score    -dist(pos(L), pos(X))
+  do       repair(unit: L, target: X); mark rep_sent(X) for bar.think_s + bar.think_s
+  -- What a Lazarus may repair: hurt units that stand and buildings, in our half, with no enemy near and no repair sent.
+  with     due: set(own_unit) =
+             {X in own(combat) + own(constructor) + own(commander) + own(factory) + own(extractor) + own(energy_maker)
+                   + own(defence) + own(other) :
+                X.done and hp_share(X) < bar.lz_share and not type_of(X).air and bd_stands(X)
+                and not rep_sent(X) and safe_at(pos(X)) and axis_share(pos(X)) <= bar.laz_max_axis
+                and not laz_threat_near(pos(X), bar.bd_rep_safe_elmos)}
+           lz_for(X: own_unit): own_unit = argmin over L in lz_free of dist(pos(L), pos(X))
+
+-- A heavy unit (the Fatboy) hit lately and hurt is repaired at once, while it fights.
+rule mb_heavy_repair "a heavy unit that was hit gets the nearest free repairer at once"
+  do       repair(unit: mb_repairer(U), target: U) for U in heavy_hurt if mb_repairer(U) != none;
+           mark crep_marked(mb_repairer(U)) for bar.crep_marked_s for U in heavy_hurt  -- a constructor so marked still counts as free for the builds
+             if mb_repairer(U) != none and crep_on and crep_ctor(mb_repairer(U)) and not crep_has_build(mb_repairer(U))
+  with     mb_repairer(U: own_unit): own_unit = (repairer_ded(U) if crep_on and repairer_ded(U) != none;
+              argmin over R in {R in own(constructor) : R.done and current_command(R) != task_repair and rep_may(R, U)
+                                                         and dist(pos(R), pos(U)) < bar.mb_repair_dist_elmos
+                                                         and (not crep_on or not crep_ctor(R) or not crep_has_build(R))}
+              of dist(pos(R), pos(U)) otherwise)
+           heavy_hurt: set(own_unit) = {U in own(combat) : U.done and heavy(type_of(U)) and hp_share(U) < bar.mb_heavy_repair
+                                 and hit_s(U) < bar.mil_hit_window_s}
+           -- The repairer (mb_repairer): the nearest one near that is not repairing already, a dedicated repair unit first, else a
+           -- constructor without a build job.
+           repairer_ded(U: own_unit): own_unit =
+             argmin over R in {R in own(constructor) : R.done and crep_rep_unit(R) and current_command(R) != task_repair
+                                                        and dist(pos(R), pos(U)) < bar.mb_repair_dist_elmos}
+             of dist(pos(R), pos(U))
+           heavy(T: unit_type) = type_is(T, fatboy)
+
+
+query bd_stands(X: own_unit): bool = type_of(X).speed = 0 or X.idle or current_command(X) = task_guard
+
+query bd_rep_target(B: own_unit): own_unit =
+    argmin over X in {X in bd_rep_mine(B) : X != B and dist(pos(B), pos(X)) <= type_of(B).build_range + bar.bd_rep_reach_elmos
+                                            and bd_rep_s(B, X) <= bar.rp_rep_max_s}
+      of dist(pos(B), pos(X))
+  with     bd_rep_mine(R: own_unit): set(own_unit) =
+             (bd_rep_still if cn_small and crep_ctor(R);
+              bd_rep_due   otherwise)
+           bd_rep_still: set(own_unit) = {X in bd_rep_due : not rep_skip(X)}
+           bd_rep_due: set(own_unit) =
+             {X in own(combat) + own(constructor) + own(commander) + own(factory) + own(extractor) + own(energy_maker)
+                   + own(defence) + own(other) :
+                X.done and hp_share(X) < bar.bd_rep_share and not type_of(X).air and not unit_is(X, construction_turret)
+                and not gsh_self_heal(type_of(X))
+                and stands_way(X) and not rep_sent(X) and not lc_down(X) and safe_at(pos(X))
+                and not laz_threat_near(pos(X), bar.bd_rep_safe_elmos)}
+           -- X stands, is the commander at its building, or is a constructor on a build or a reclaim.
+           stands_way(X: own_unit) = bd_stands(X)
+             or current_command(X) = task_build and command_at(X) != none
+                and in_build_range(X, command_at(X)) or rw_stands(X)
+           rw_stands(X: own_unit) = class_of(type_of(X)) = constructor and type_of(X).speed > 0
+             and (current_command(X) = task_reclaim or current_command(X) = task_build)
+
+query bd_job_type(B: own_unit): unit_type = argmin over T in {T in options(B) : bd_job(B, T)} of T.cost
+
+-- A patient takes another repairer while its cost exceeds the repair power on it times rep_goal_exec.
+query rep_open(X: own_unit): bool = type_of(X).cost > load * bar.rep_goal_exec * bar.one_metal and not lc_down(X)
+  with     load: 1 = (max(rep_power, bar.rep_sent_bp) if rep_sent(X); rep_power otherwise)
+           rep_power: 1 = sum over V in {V in own(constructor) : command_unit(V) = X} of build_speed(type_of(V))
+query rep_ready: set(own_unit) = {B in ready_builders : can_repair(B) and infl_ok(B)}
+  with     infl_ok(B: own_unit) tier remembered = influence_at(pos(B), bar.def_infl_elmos) > bar.def_infl_eps
+
+-- Damaged fire-support guns are repaired first.
+query lr_rep_factor(X: own_unit): 1 =
+    bar.lr_rep_factor if fs_class(X);
+    1 otherwise
+
+-- The Lazarus free for work at home, the ones that may go out for wrecks and the ones due home: never the army's.
+query lz_free: set(own_unit) = {L in ({L in own_kind(lazarus) : L.done and L.idle and not rp_booked(L) and not laz_left(L)}) : not owned_by(L, own_rpt)}
+
+-- The place of the job a builder left for a repair on its way: it takes the job up there again.
+query bjr_at(B: own_unit): point =
+    noted(B, bjr_at_key) else queue_end(B)
+
+-- B may repair X: while enough repair units stand, a constructor only when it has no build job, X is near and it is not
+-- on an idle repair already.
+query crep_ok(B: own_unit, X: own_unit): bool =
+    not crep_on or not crep_ctor(B)
+    or (not crep_has_build(B) and dist(pos(B), pos(X)) <= bar.crep_idle_elmos
+        and not (crep_marked(B) and current_command(B) = task_repair))

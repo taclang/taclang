@@ -1,0 +1,79 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > sea_picket, aa_ship: the ships' own tasks: the anti-submarine zone's picket, and each anti-air ship behind
+-- the strongest fleet.
+
+-- The navy's own units: ships and submarines, which take no land task. Hovercraft are no ships: they fight as land units.
+
+-- While an enemy submarine is noted (sps_az follows it), the nearest anti-sub ships go to its zone, one more a think, up to
+-- sps_asw_n and only from a fleet of sps_min_n. P0: this duty comes before a squad's or a conquest's use of the ship.
+tactic sea_picket(Pl: player) "a few anti-sub ships hold the zone of a noted submarine and fight what comes"
+  grouped
+  priority P0
+  wants    line: (line_n) own_unit as: own_navy
+  give by  dist(pos(U), sps_az) if fit(U) and (sps_ago(U) or count(sps_pool) >= bar.sps_min_n)
+  pace     1
+  leaves   when not fit(U)
+  continue while sps_az != none
+  with     fit(U: own_unit) = sps_ship(U) and as_type(type_of(U)) and not aan_go(U) and (sub_known or sea_stays(U, sps_az)) and ary_lets(U, sps_az)
+           sps_pool: set(own_unit) = {U in own(combat) : sps_on and sps_ship(U) and not aan_go(U)}
+           line_n: 1 = (bar.sub_ships_n if sub_known; bar.sps_asw_n otherwise)
+
+-- The sea_picket task's ships go to where an enemy submarine was last noticed and fight there.
+rule sps_amove "the anti-submarine ships go to the submarine zone and fight there"
+  do       fight_to(unit: U, to: agoal(U)) for U in task_units(my_task())
+             if agoal(U) != none and due_by(U, agoal(U), bar.nfg_arrive_elmos, bar.nfg_reorder_elmos)
+  priority P0
+  with     agoal(U: own_unit): point = ((post(U) else area_point(type_of(U), pos(U), sps_az, bar.nv_station_search_elmos)) if sps_ago(U))
+           post(U: own_unit): point =
+             area_point(type_of(U), pos(U), toward(sps_az, my_start(self), bar.asw_back_elmos), bar.nv_station_search_elmos)
+
+-- Each anti-air ship is its own task's only member; aan_move orders it.
+tactic aa_ship(S: own_unit) "one anti-air ship sails with our strongest fleet, behind its front"
+  grouped
+  priority P0
+  wants    watch_post: 1 own_unit as: own_navy
+  give by  0 if U = S
+  continue while S in aa_ship_keys(self)
+
+-- Anti-air ships sail with our strongest fleet, side by side: behind it, or in its middle when aircraft are near. They
+-- only move: they fire at what comes in reach and do not chase.
+rule aan_move "anti-air ships sail with our strongest fleet"
+  each     U in task_units(my_task()) : aan_goal(U) != none
+                                        and due_by(U, aan_goal(U), bar.aan_arrive_elmos, bar.aan_reorder_elmos)
+  do       move_to(unit: U, to: aan_goal(U))
+  priority P0
+  -- Where the ship goes: its place in the row, moved to the nearest water it reaches.
+  with     aan_goal(U: own_unit): point = goal_p(U, raw(U))
+           goal_p(U: own_unit, R: point): point = ((area_point(type_of(U), pos(U), R, bar.nfg_search_elmos) else R) if R != none)
+           raw(U: own_unit): point = raw_b(U, ary_air_base(U))  -- with the ship's own fleet
+           raw_b(U: own_unit, B: point): point = raw_p(U, raw0(B), aan_from(B))
+           raw_p(U: own_unit, R: point, F: point): point =
+             (aan_raw_s(R, F, aan_rank(U, F, R)) if R != none and F != none and dist(R, F) > 0;
+              R otherwise)
+           raw0(B: point): point tier remembered = (B if B != none and aan_flyer(B) != none;
+              toward(B, my_start(self), bar.aan_back_elmos) if B != none)
+           aan_from(B: point): point tier remembered = (enemy_pos(aan_flyer(B)) if aan_flyer(B) != none; B otherwise)
+           -- The anti-air ships stand side by side across the line from the fleet to the threat; this is a ship's rank in that row.
+           -- Keep the line's two points as parameters: read as queries here, they are computed again for every ship compared.
+           aan_rank(U: own_unit, F: point, R: point): 1 =
+             count({V in aan_ships : ary_air_mate(U, V) and across(pos(V), F, R) < across(pos(U), F, R)})
+               - (count({V in aan_ships : ary_air_mate(U, V)}) - 1) * bar.half
+
+query aan_go(U: own_unit): bool = sea_start and U.done and aan_ship_t(type_of(U))
+
+-- The anti-air ships' place: the fleet's centre with aircraft near, else a little behind it (raw0).
+query aan_flyer(B: point): enemy tier remembered = aa_flyer_near(B, bar.aan_near_elmos) if B != none
+
+query sps_ship(U: own_unit): bool =
+    sea_start and U.done and mg_ship(type_of(U)) and (type_of(U).dps > 0 or type_of(U).water_dps > 0) and not sbr_stuck(U)
+query sps_on: bool = sea_start and our_com != none and fleet
+  with     fleet = some U in own(combat) : sps_ship(U)
+
+-- The submarine zone's place (asw_at): where a submarine was seen or our units were hit from under water.
+query sps_az: point = (sub_place if sub_known; asw_at otherwise) if sps_on
+
+query aan_raw_s(R: point, F: point, S: 1): point = aside(R, F, abs(S) * bar.aan_gap_elmos, S)
+
+query aa_ship_keys(Pl: player): set(own_unit) = {U in own(combat) : aan_go(U)}
+
+query sea_pk_keys(Pl: player): set(player) = {X in {Pl} : sps_az != none}

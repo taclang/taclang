@@ -1,0 +1,21 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The classes v0 runs by another class's logic, or by none on purpose (checks 72 and 74; the binding's classes are in
+-- taxonomy.tacl). v0's army takes every fighter it makes, so the long-range, scouting, striking and disabling units move
+-- with the line; it builds no support units, transports or spies, and none of the infrastructure below.
+
+binding bar {
+  class       fire_support follows line;
+  class       scout follows line;
+  class       strike follows line;
+  class       controller follows line;
+  class       support follows none;
+  class       transport follows none;
+  class       covert follows none;
+  infra_class capacity follows none;
+  infra_class construction follows none;
+  infra_class barrier follows none;
+  infra_class sensor follows none;
+  infra_class protection follows none;
+  infra_class strategic follows none;
+  infra_class decoy follows none;
+}

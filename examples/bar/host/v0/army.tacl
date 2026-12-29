@@ -1,0 +1,50 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The army (campaign army): each factory makes the sturdiest fighter it can, new units go to the rally point, and a
+-- wave of the set size attacks the enemy's base; a wave's fighters that stand idle hunt the nearest enemy remembered.
+
+-- A finished factory gets its rally point (a move order to a factory sets it): the units it makes go to where the army
+-- gathers.
+reaction factory_rally
+  on       finished(F) at P
+  when     class_of(type_of(F)) = factory
+  do       move_to(unit: F, to: rally_point)
+  within   1 thinks
+  owns     infra_class production
+  priority P1
+
+-- Every finished factory with a short queue (fewer than factory_queue) adds one fighter: the land unit with the most
+-- hit points per metal that hits ground targets (fighter_for).
+goal factory_fighters "a factory makes the combat unit with the most hit points per metal while its queue is short"
+  each     F in own(factory) : F.done and queue_length(F) < bar.factory_queue
+  where    T = fighter_for(F)
+  score    0
+  do       build(unit: F, type: T, at: pos(F))
+  claims   command(F)
+  owns     infra_class production
+  priority P3
+
+-- A fighter with nothing to do, neither in a wave nor defending, that stands farther than rally_radius_elmos from the
+-- rally point goes there.
+rule gather_army "idle fighters away from the rally point, in no wave and defending nothing, go there"
+  do       move_to(unit: U, to: rally_point)
+             for U in own(combat) if U.done and U.idle and not in_wave(U) and not defending(U)
+                                     and dist(pos(U), rally_point) > bar.rally_radius_elmos
+  owns     class line
+  priority P3
+
+-- Once wave_size fighters have gathered, all of them attack-move to the enemy's base together and count as a wave for
+-- wave_s seconds.
+rule attack_wave "when the fighters gathered reach the wave size, all of them attack-move to the enemy's base"
+  when     count(gathered) >= bar.wave_size
+  do       fight_to(unit: U, to: enemy_base) for U in gathered;
+           mark in_wave(U) for bar.wave_s for U in gathered
+  owns     class line
+  priority P2
+
+-- A wave fighter that has finished its order does not stop there: it attack-moves to the nearest enemy remembered
+-- (none: the enemy's base), and its wave mark is renewed.
+rule hunt_after_wave "fighters of a wave that stand idle attack-move to the nearest enemy remembered"
+  do       fight_to(unit: U, to: hunt_target(pos(U))) for U in own(combat) if U.idle and in_wave(U);
+           mark in_wave(U) for bar.wave_s for U in own(combat) if U.idle and in_wave(U)
+  owns     class line
+  priority P2

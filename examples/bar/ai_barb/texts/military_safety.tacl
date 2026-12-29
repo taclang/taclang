@@ -1,0 +1,391 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > unit_safety: groups and fighters leave fire they cannot answer; it spawns the micro tasks
+-- (micro_*.tacl). military > safety, one a unit in danger: its rescue takes it from any holder and sends it home.
+
+
+-- The army leaves fire it cannot answer; the micro tactics it spawns retreat and repair, spread, share out fire, and step
+-- back from missiles and lost skirmishes. A rescue: its forms and theirs take a unit from any task.
+tactic unit_safety "the army's safety: units leave fire they cannot answer, whatever task holds them"
+  rules    P0
+  rescues
+  runs     rp_note, shs_mark, shs_go, uf_leave, hk_chase, uf_keep_out, idle_hit_leave, uwr_go, hurt_wait
+  -- Hurt units go to a repairer and come back
+  spawn    tactic micro_repair for self
+  -- Units step apart where one blast would meet two
+  spawn    tactic micro_moves for self
+  -- Focus fire
+  spawn    tactic micro_focus for self
+  -- Step out of a guided missile's way, step back from a losing skirmish
+  spawn    tactic lg_answer for self
+
+-- A unit under fire it cannot answer, or in the reach of a tower that outranges it, walks out of that reach at once when
+-- an assault would not pay. It is a rescue: it takes a unit from any job.
+-- uf_out: committed to leaving the shooter's reach, and staying out
+rule uf_leave "a unit under fire it cannot answer leaves the shooter's reach entirely, once, when the trade would not pay"
+  when     count(lv_cands) > 0
+  claims   unit({U in lv_cands : not uf_goes(U)}, as: own_uf, hold: uf_hold_now)
+  do       micro_note(unit: U, as: uf_goal, at: uf_out_to(U)) for U in lv_cands if not uf_goes(U);
+           micro_note(unit: U, as: uf_left, at: pos(U)) for U in lv_cands if not uf_goes(U);
+           move_to(unit: U, to: uf_out_to(U)) for U in lv_cands if not uf_goes(U);
+           mark uf_out(U) for bar.uf_out_s for U in lv_cands if not uf_goes(U)
+  with     lv_cands: set(own_unit) =
+             {U in own(combat) : uf_lv_free(U) and (uf_blind_me(U) and not uf_sea_ans(U) and not cgd_goes(U) or uf_in_tower(U)) and not uf_answers(U)
+                                 and not uf_brawl(U) and not lg_ar_goes(U)}
+
+-- A unit was hit just now and has nobody armed in its reach (shs_v): those that stand round it, itself included, leave the shooter's
+-- reach together, marked as uf_leave's units are; when they outweigh what is known there, uf_assault goes at the shooter.
+rule shs_go "those that stand where one of ours is shot at leave the shooter's reach together"
+  when     count(shs_us) > 0 and not uf_brawl(shs_v) and not shs_goes
+  claims   unit(shs_us, as: own_uf, hold: uf_hold_now)
+  do       micro_note(unit: U, as: uf_goal, at: uf_out_to(U)) for U in shs_us;
+           micro_note(unit: U, as: uf_left, at: pos(U)) for U in shs_us;
+           move_to(unit: U, to: uf_out_to(U)) for U in shs_us;
+           mark uf_out(U) for bar.uf_out_s for U in shs_us
+query shs_goes: bool =  -- never a push's member: the assault may not take it
+    count(shs_us) > 0 and not atk_lock(shs_v) and (uf_goes(shs_v) or uf_src_enemy(shs_v) != none and live(shooter_assault, uf_src_enemy(shs_v)))
+query shs_v: own_unit tier remembered = argmin over V in {V in own(combat) : hit_s(V) < bar.shs_hit_s and shs_may(V)} of hit_s(V)
+-- They stand: idle, or hardly moved since the last think.
+query shs_us: set(own_unit) tier remembered =
+    {U in own(combat) : shs_v != none and unit_within(U, pos(shs_v), bar.uf_zone_elmos) and shs_may(U)
+                        and (U.idle or noted_s(U, shs_at) <= bar.think_s + bar.half * bar.think_s and dist(pos(U), noted(U, shs_at)) <= bar.shs_still_elmos)}
+-- It could leave a think ago (shs_ok) and has not yet, cannot answer the fire, does not shoot, and is in no attack that goes on (shs_in)
+-- and in no hunt that goes at a long gun.
+query shs_may(U: own_unit): bool kept tier remembered =
+    shs_ok(U) and not uf_held(U) and not uf_answers(U) and fired_s(U) >= bar.shs_hit_s and not shs_in(U) and not lg_ar_goes(U)
+-- its attack has gone in, walks on or goes at an enemy near it, and it is not falling back
+query shs_in(U: own_unit): bool kept tier remembered =
+    cq_pt(U) != none and not cq_back(U)
+    and (cq_pu_went(cq_pt(U)) or cq_went_at(cq_pt(U)) or atk_walks(cq_pt(U)) or gf_foe(cq_pt(U)) != none)
+
+-- What tells whether a unit stands (shs_us).
+-- shs_ok: a ground fighter, no gun of long reach, on no way home and not leaving already (uf_lv_any)
+rule shs_mark "a unit near one that was hit notes where it stands"
+  do       micro_note(unit: U, as: shs_at, at: pos(U)) for U in {U in own(combat) : not U.idle and ground_fighter(U)} if some V in hits : unit_within(V, pos(U), bar.uf_zone_elmos);
+           mark shs_ok(U) for bar.sc_mark_s for U in {U in own(combat) : ground_fighter(U) and not m_arty(U)} if uf_lv_any(U)
+  with     hits: set(own_unit) = {V in own(combat) : hit_s(V) < bar.shs_hit_s}
+
+-- Finish the kill: while hk_win stands and its enemy is out of its range, the unit follows
+-- it with a fight order to the enemy's place -- for at most hk_chase_s and hk_chase_elmos from where the chase
+-- began, and an escort's chase ends when its constructor would be left too far behind (chase_due); then the unit
+-- retreats as any other. The claim is uf_leave's, so no leave or retreat takes it meanwhile.
+rule hk_chase "a unit that would kill its enemy first follows it out of range and finishes it"
+  claims   unit({U in own(combat) : chase_due(U)}, as: own_uf)
+  do       micro_note(unit: U, as: hk_from_key, at: pos(U))
+             for U in mr_units if chase_due(U) and hk_chase_new(U);
+           fight_to(unit: U, to: enemy_pos(hk_foe(U), seen))
+             for U in mr_units if chase_due(U)
+  -- Never a fire-support gun (its own rules move it) nor a unit whose task goes at an enemy already (hk_sent).
+  with     chase_due(U: own_unit) tier seen = U.done and type_of(U).dps > 0 and type_of(U).ground_range > 0
+             and not fs_class(U) and not hk_sent(U) and not type_is(type_of(U), gunslinger)  -- a Gunslinger chases by its own micro
+             and hk_win(U) and hk_foe(U) != none and enemy_type(hk_foe(U)) != none
+             and dist(pos(U), enemy_pos(hk_foe(U))) > type_of(U).ground_range
+             and (hk_chase_new(U)
+                  or noted_s(U, hk_from_key) <= (bar.hk_fast_chase_s if hk_fast(U, hk_foe(U)); bar.hk_chase_s otherwise)
+                     and dist(pos(U), noted(U, hk_from_key)) <= (bar.hk_fast_chase_elmos if hk_fast(U, hk_foe(U)); bar.hk_chase_elmos otherwise))
+             and (esc_con(U) = none or dist(pos(U), pos(esc_con(U))) <= bar.ctr_esc_fight_elmos + bar.hk_esc_pad_elmos)
+           -- U's task goes at an enemy already: the field push, a hunt, the answer to an intruder or an incursion, a probe. A chase
+           -- takes the unit from its task, and a probe is never broken off.
+           hk_sent(U: own_unit) =
+             key_of(task_of_unit(U), field_push) != none or key_of(task_of_unit(U), hunt) != none or cqp_inprobe(U)
+             or key_of(task_of_unit(U), intruder) != none or key_of(task_of_unit(U), incursion) != none or atk_lock(U) or owned_by(U, own_pr) and mm_live
+           -- The constructor an escort U guards, trial or escort task; none for a unit that escorts nobody.
+           esc_con(U: own_unit): own_unit =
+             key_of(task_of_unit(U), trial_escort) else key_of(task_of_unit(U), escort)
+
+-- A unit leaving fire keeps its claim and gets its goal again until it has arrived there; an assault's member is not
+-- sent back to an older leave's goal.
+rule uf_keep_out "a unit leaving fire it cannot answer is kept on its way out until it arrives"
+  claims   unit({U in own(combat) : uf_held(U) and uf_out(U) and U.done and not arrived(U) and not (cq_one and in_assault(U))}, as: own_uf)
+  do       move_to(unit: U, to: noted(U, uf_goal))
+             for U in own(combat) if uf_held(U) and uf_out(U) and U.done and model_posture(U) < 1
+                                     and noted(U, uf_goal) != none and not (cq_one and in_assault(U))
+                                     and not micro_held(U) and m_due(U, noted(U, uf_goal))
+                                     and not m_in_retreat(U)
+  with     arrived(U: own_unit) = uf_arr and noted(U, uf_goal) != none and dist(pos(U), noted(U, uf_goal)) <= bar.uf_margin_elmos
+
+-- A fighter standing idle beside a fight of others, in fire it cannot answer or in an outranging tower's reach, walks out
+-- of that reach, held and marked as uf_leave's units are.
+rule idle_hit_leave "a fighter standing idle where it is hit and cannot answer walks out of that fire, also beside a fight of others"
+  when     count(hit_cands) > 0
+  claims   unit(hit_cands, as: own_uf, hold: uf_hold_now)
+  do       micro_note(unit: U, as: uf_goal, at: hit_to(U)) for U in hit_cands;
+           micro_note(unit: U, as: uf_left, at: pos(U)) for U in hit_cands;
+           move_to(unit: U, to: hit_to(U)) for U in hit_cands;
+           mark uf_out(U) for bar.uf_out_s for U in hit_cands
+  -- The idle units uf_leave spares because others fight round them (uf_brawl).
+  with     hit_cands: set(own_unit) = {U in own(combat) : U.idle and uf_lv_free(U) and (uf_blind_me(U) or lg_tw_tower(U) != none)
+                                 and not uf_answers(U) and uf_brawl(U)}
+           hit_to(U: own_unit): point tier remembered = (toward(enemy_pos(lg_tw_tower(U)), pos(U),
+                     enemy_type(lg_tw_tower(U)).ground_range + bar.uf_margin_elmos) if lg_tw_tower(U) != none;
+              uf_out_to(U) otherwise)
+
+-- The land units hit from the water, and those in the water of the same zone, leave at once for dry ground.
+rule uwr_go "land units under fire from the water that they cannot answer leave for dry ground"
+  when     count(flees) > 0
+  claims   unit(flees, as: own_uwr, hold: bar.uwr_hold_s)
+  do       move_to(unit: U, to: dest(U)) for U in flees
+             if due_by(U, dest(U), bar.uwr_arrive_elmos, bar.uwr_reorder_elmos)
+  with     flees: set(own_unit) = {U in own(combat) + own(constructor) : flee(U)}
+           -- The unit's way out of the zone. Keep the wet_at tests: cw_dry gives a place where a land building fits, which can lie
+           -- in shallow water.
+           dest(U: own_unit): point =
+             (uwr_away(U)                          if uwr_away(U) != none and not wet_at(uwr_away(U)) and dist(uwr_away(U), uwr_zc) > dist(pos(U), uwr_zc);
+              uwr_ufl(U)                           if uwr_ufl(U) != none and not wet_at(uwr_ufl(U));
+              uwr_ufn(U)                           if uwr_ufn(U) != none and not wet_at(uwr_ufn(U));
+              toward(pos(U), my_start(self), bar.uwr_out_elmos) otherwise)
+           flee(U: own_unit) = uwr_zc != none and U.done and uwr_victim(type_of(U)) and unit_within(U, uwr_zc, bar.uwr_zone_elmos)
+             and (uwr_hit(U) or wet_at(pos(U)))
+           uwr_away(U: own_unit): point = cw_dry(away_from(pos(U), uwr_zc, bar.uwr_out_elmos), bar.uwr_dry_elmos)
+
+-- A repair runs to 100 %: a held unit that is being repaired is marked so (rp_on).
+rule rp_note "a held unit being repaired is marked so, and stays until full"
+  do       mark rp_mark(U) for bar.rp_hold_s for U in rp_held if rp_now(U);
+           -- since when it could wait (rp_due), and whether anybody has worked on it lately
+           mark rp_due(U) for bar.sc_mark_s for U in {U in own(combat) : U.done and mr_under(U, mt_mend(type_of(U)))
+                                                     and not mr_engaged(U) and hurt_trail_near(pos(U))};
+           mark rp_worked(U) for bar.fnt_mend_idle_s for U in {U in own(combat) : rp_due(U) and rp_now(U)}
+  with     rp_held: set(own_unit) = {U in own(combat) : U.done and owned_by(U, own_safe) and not type_of(U).air}
+
+query rp_now(U: own_unit): bool =
+    (micro_held(U) and micro_repairer(U) != none and rp_can(micro_repairer(U)))
+    or (some R in repairers() : current_command(R) = task_repair and command_unit(R) = U and rp_can(R))
+  -- Being repaired: a repairer or a construction turret is ordered to repair it (a turret's own repair shows the same
+  -- way: command_unit is the unit it works on), or the micro holds it for a repairer -- and that one can do it: the unit is
+  -- in its build range, or within rp_near_elmos more of a mobile one (an order from far off heals nothing).
+  with     rp_can(R: own_unit) = in_build_range(R, pos(U))
+             or type_of(R).speed > 0 and dist(pos(R), pos(U)) <= type_of(R).build_range + bar.rp_near_elmos
+query rp_on(U: own_unit): bool = rp_mark(U) or rp_now(U)
+-- A held unit stays so: being repaired until full, else until its release share.
+query m_held_hp(U: own_unit): bool =
+    hp_share(U) < bar.rp_full if rp_on(U); hp_share(U) <= well_hp(type_of(U)) otherwise
+  -- A hurt unit on its way home is let go at this share: mil_well_gap above its retreat share, at least mil_well_hp, at
+  -- most mil_retreat_recovered.
+  with     well_hp(T: unit_type): 1 = min(bar.mil_retreat_recovered, max(bar.mil_well_hp, m_retreat_hp(T) + bar.mil_well_gap))
+
+-- A hurt fighter out of a fight with a repairer of the trail near waits beside that repairer until it is mended or a fight
+-- reaches it; no task takes it meanwhile.
+rule hurt_wait "a hurt unit near the repair trail waits at its nearest trail repairer until it is mended"
+  when     count(hurt_waits) > 0
+  claims   unit(hurt_waits, as: own_safe)
+  do       move_to(unit: X, to: hurt_wait_pt(X)) for X in hurt_waits
+             if due_by(X, hurt_wait_pt(X), bar.hurt_wait_elmos, bar.mil_reorder_elmos)
+  priority P1
+  with     hurt_waits: set(own_unit) = {U in own(combat) : U.done and class_of(type_of(U)) != commander and not micro_held(U)
+                                 and hurt_patient(U)
+                                 and hurt_wait_pt(U) != none}
+
+-- One fighter in danger: hurt and hit just now, or due home. While it is due home the tactic holds it (hurt_go) and sends
+-- it to a factory; it ends once the unit has recovered.
+tactic safety(U: own_unit) "one unit of ours in danger: due home, it is taken from any task and retreats"
+  rescues
+  continue while U in own(combat) and (safety_danger(U) or hurt_due(U))  -- safety_keys, asked of this unit alone
+
+-- The one way home: the hurt unit is taken from any task and walks to its haven, just behind our nearest factory, until it
+-- has recovered. One that holds an attack-move or an attack is ordered even to the same place:
+-- it would stop to fight on the way.
+rule hurt_go "a hurt unit due home is taken from any task and retreats to a factory until it has recovered"
+  when     hurt_due(U) and hurt_taken(U)
+  claims   unit({X in own(combat) : X = U}, as: own_safe)
+  do       mark m_retreat(U) for bar.mil_retreat_hold_s;  -- a retreat, refreshed until recovered
+           move_to(unit: U, to: haven) if due_by(U, haven, bar.mil_haven_elmos, bar.mil_reorder_elmos)
+                                              or current_command(U) = task_fight or current_command(U) = task_attack
+  priority P1
+  -- Where a hurt unit retreats to, ships and land units alike, the first that holds: the trail repairer that
+  -- hurt_wait sends it to; a repairer near; a trail repairer farther off, but nearer than home; a safe place
+  -- behind the front, where it heals by itself, when home is far (hr_far); else home.
+  with     haven: point tier remembered =
+             (hurt_wait_pt(U)                       if hurt_patient(U) and hurt_wait_pt(U) != none;
+              sea_snap(U, rt_haven)           if rt_near and hr_meets(U, lg_rt_builder(U));
+              sea_snap(U, pos(trail))         if trail != none;
+              hr_wait                            if hr_far and hr_wait != none;
+              m_home(U)                             if sea_unit(U) and sea_haven_yard(U) != none;
+              rt_haven                        if rt_near;
+              m_home(U)                             otherwise)
+           rt_haven: point = (command_at(U)            if rt_keeps; pos(lg_rt_builder(U))    otherwise)
+           rt_near = lg_rt_builder(U) != none
+           -- The nearest trail repairer nearer than home, with no armed enemy near it, that can work on U.
+           trail: own_unit tier seen =
+             argmin over R in {R in repairers() : owned_by(R, own_rpt) and unit_within(R, pos(U), bar.hr_trail_elmos)
+                                 and dist(pos(R), pos(U)) < dist(m_home(U), pos(U)) and mr_rep_safe(pos(R)) and lg_rt_away(U, R) and not lt_hot(pos(R))
+                                 and hr_meets(U, R)}
+               of dist(pos(R), pos(U))
+           -- Where it waits: here, else the nearest safe place on the way home.
+           hr_wait: point tier remembered = (pos(U)                         if safe(pos(U)) and not m_hit_now(U);
+              hr_step(bar.hr_step1_elmos) if safe(hr_step(bar.hr_step1_elmos));
+              hr_step(bar.hr_step2_elmos) if safe(hr_step(bar.hr_step2_elmos));
+              hr_step(bar.hr_step3_elmos) if safe(hr_step(bar.hr_step3_elmos)))
+           -- Home does not pay: it is no faster than healing alone.
+           hr_far = alone_s <= home_s
+           -- A unit keeps the place it is heading for while such a builder stands near that place.
+           rt_keeps =
+             command_at(U) != none and count({B in lg_rt_cands(U) : unit_within(B, command_at(U), bar.lg_rt_keep_elmos)}) > 0
+           -- Safe to stand and heal: out of the reach of every armed enemy in sight and of every known tower by hr_safe_elmos.
+           safe(P: point) tier remembered = P != none and mr_safe_by(P, bar.hr_safe_elmos)
+             and count({T in enemies_near(P, bar.tw_out_look_elmos) : tw_known(T) and in_reach(P, T, bar.hr_safe_elmos)}) = 0
+           hr_step(D: elmos): point = sea_snap(U, toward(pos(U), my_start(self), D))
+           -- How long it takes to be well again: alone, once hr_rest_s have passed without a hit; at home, with the way
+           -- there and back.
+           alone_s: s = bar.hr_rest_s + (1 - hp_share(U)) * type_of(U).hp / bar.hr_heal_health * bar.one_s
+           home_s: s = (dist(pos(U), m_home(U)) + dist(pos(U), m_home(U))) / type_of(U).speed + bar.hr_repair_s
+
+-- A hurt fighter that is hit but need not retreat at once is noted: it retreats when it next stands idle (m_retreat_due).
+-- m_coward: hurt and hit with its target in range: retreats when idle (cowards)
+rule m_coward_mark "a hurt fighter hit while it still has its target in range retreats when it next goes idle (a coward)"
+  do       mark m_coward(U) for bar.forever_s if safety_danger(U) and not m_retreat_now(U) and not m_coward(U)
+  priority P3
+
+-- Who may leave fire: not a fire-support gun (fs_go decides its withdrawal; hurt, the retreat has it), and not
+-- a unit bound to its group (t_bound).
+query uf_lv_free(U: own_unit): bool = uf_lv_any(U) and not atk_lock(U)  -- an attack's member stays
+query uf_lv_any(U: own_unit): bool = task_free and not fs_class(U) and not t_bound(U) and not mm_in(U)
+  -- Leaving fire is a rescue, which takes a unit from any holder, but not one already on its way home.
+  with     task_free = U.done and model_posture(U) < 1 and unit_is(U, armed_mobile) and not type_of(U).air
+             and not uf_held(U) and not m_scout(U)
+             and not m_in_retreat(U)
+
+-- The leave turns single units, never the army: after the opening phase only a unit hit itself, or one that fire round it
+-- could kill, not every unit near the hits.
+query uf_blind_me(U: own_unit): bool =
+    uf_blind(U)
+    and (not cq_one or hit_s(U) <= bar.uf_win_s
+         or health_of(U) <= blind_fire_near(pos(U), bar.uf_zone_elmos, bar.uf_win_s))
+
+-- How far out: beyond the shooter's reach by uf_margin_elmos, at least uf_leave_min_elmos.
+query uf_out_d(U: own_unit): elmos =
+    bar.uf_leave_min_elmos if uf_src(U) = none;
+    max(uf_reach(U) + bar.uf_margin_elmos - dist(pos(U), uf_src(U)), bar.uf_leave_min_elmos) otherwise
+
+query uf_hold_now: s = bar.uf_arr_hold_s if uf_arr; bar.uf_out_s otherwise
+
+-- A small skirmish: few armed units of ours near.
+query retreat_small(U: own_unit): bool =
+    count({O in own(combat) : O.done and type_of(O).dps > 0 and unit_within(O, pos(U), bar.lg_ps_group_elmos)})
+       <= bar.retreat_small
+
+-- The builder B lies away from the fight: well farther from the enemies than the unit, and the way to it leads no nearer
+-- to them.
+query lg_rt_away(U: own_unit, B: own_unit): bool =
+    rt_threat = none
+    or dist(pos(B), rt_threat) >= dist(pos(U), rt_threat) + bar.lg_rt_away_elmos
+       and m_seg_dist(rt_threat, pos(U), pos(B)) >= dist(pos(U), rt_threat)
+  with     rt_threat: point tier seen = enemy_mean(pos(U), bar.lg_rt_threat_elmos)
+
+query lg_rt_cands(U: own_unit): set(own_unit) tier seen =
+    rt_ded if crep_on and count(rt_ded) > 0;
+    {B in own(constructor) : B.done and unit_within(B, pos(U), bar.lg_rt_haven_elmos)
+                             and lg_rt_away(U, B) and not lt_hot(pos(B))
+                             and count({E in enemies_near(pos(B), bar.lg_rt_safe_elmos) :
+                                          enemy_type(E) != none and enemy_type(E).dps > 0}) = 0
+                             and (not crep_on or not crep_has_build(B)) and rep_may(B, U)} otherwise
+  -- The builders a hurt unit may go to for repair, near, away from the fight and with no armed enemy in sight near: the
+  -- dedicated repair units first (rt_ded), else constructors without a build job (lg_rt_cands).
+  with     rt_ded: set(own_unit) tier seen = {B in own_kind(lazarus) + own_kind(butler_armfark) : B.done and crep_rep_unit(B)
+                                      and unit_within(B, pos(U), bar.lg_rt_haven_elmos)
+                                      and lg_rt_away(U, B) and not lt_hot(pos(B))
+                                      and count({E in enemies_near(pos(B), bar.lg_rt_safe_elmos) :
+                                                   enemy_type(E) != none and enemy_type(E).dps > 0}) = 0}
+query lg_rt_builder(U: own_unit): own_unit = argmin over B in lg_rt_cands(U) of dist(pos(B), pos(U))
+
+query uwr_ufn(U: own_unit): point = cw_dry(pos(U), bar.uwr_dry_elmos)
+query uwr_ufl(U: own_unit): point =
+    cw_dry(toward(pos(U), uwr_ufn(U), dist(pos(U), uwr_ufn(U)) + bar.uwr_out_elmos), bar.uwr_dry_elmos)
+        if uwr_ufn(U) != none and dist(pos(U), uwr_ufn(U)) > 0
+
+-- Where a unit under fire goes: the first place on its way out clear of the known towers, else our last secure ground
+-- (out_to0), made a place it reaches. Where that is no farther from the shooter than it stands now, our last secure
+-- ground.
+query uf_out_to(U: own_unit): point tier remembered =
+    sea_snap(U, out_to0) if uf_src(U) = none
+                                  or dist(sea_snap(U, out_to0), uf_src(U)) > dist(pos(U), uf_src(U));
+    sea_snap(U, fl_last_secure(my_start(self), pos(U))) otherwise
+  with     out_to0: point tier remembered = (ufd if uwr_uf(U);
+             ufw(way_out) if uwr_victim(type_of(U)) and wet_at(way_out);
+             way_out otherwise)
+           -- The first place on the way out that is clear of the known towers, else our last secure ground.
+           way_out: point tier remembered = (out_c if out_clear(out_c);
+             out_at(bar.uf_out_far2) if out_clear(out_at(bar.uf_out_far2));
+             out_at(bar.uf_out_far3) if out_clear(out_at(bar.uf_out_far3));
+             fl_last_secure(my_start(self), pos(U)) otherwise)
+           out_at(K: 1): point = toward(pos(U), my_start(self), K * uf_out_d(U))
+           ufd: point tier remembered = ufa else uwr_ufl(U) else uwr_ufn(U) else toward(pos(U), my_start(self), bar.uwr_out_elmos)
+           -- For a unit whose way out P ends in the water: dry ground away from P instead, or it stays.
+           ufw(P: point): point = cw_dry(away_from(pos(U), P, bar.uwr_out_elmos), bar.uwr_dry_elmos) else pos(U)
+           -- Beyond the shooter's reach on the line from it through the unit; when that point lies in another enemy's
+           -- reach, as far toward home; with no shooter known, a short way from the enemy's start.
+           out_c: point tier remembered =
+             (out_line                             if uf_src(U) != none and threat_at(out_line, bar.uf_pad_elmos) <= 0;
+              toward(pos(U), my_start(self), uf_out_d(U)) if uf_src(U) != none;
+              away_from(pos(U), far_side, bar.uf_leave_min_elmos) otherwise)
+           -- P lies outside every known tower's reach
+           out_clear(P: point) tier remembered = count({T in enemies_near(P, bar.tw_out_look_elmos) :
+                      tw_known(T) and in_reach(P, T, bar.tw_out_pad_elmos)}) = 0
+           ufa: point tier remembered =
+             (cw_dry(away_from(pos(U), uf_src(U), bar.uwr_out_elmos), bar.uwr_dry_elmos) if uf_src(U) != none)
+           out_line: point = toward(uf_src(U), pos(U), dist(pos(U), uf_src(U)) + uf_out_d(U))
+
+query tw_known(T: enemy): bool tier remembered =
+    foe_tower(T) and last_seen_s(T) <= bar.tw_known_s
+
+query safety_danger(U: own_unit): bool = U.done and m_hurt(U) and m_hit_now(U)
+query safety_keys(Pl: player): set(own_unit) = {U in own(combat) : (safety_danger(U) or hurt_due(U))}
+
+-- Small maps (rep_skip): a hurt unit goes home only while a repair bot or a construction turret of ours is there to
+-- mend it; with none it fights on.
+query hurt_taken(U: own_unit): bool =
+    not rep_skip(U)
+    or count({B in own_kind(lazarus) + own_kind(butler_armfark) + own_kind(construction_turret) : B.done}) > 0
+
+-- Due home, whoever holds it: a retreat is due, or one under way has not recovered it yet. Not the commander, not a unit
+-- the micro or another rescue moves, and not a probe's: a probe never turns back.
+query hurt_due(U: own_unit): bool =
+    U.done and class_of(type_of(U)) != commander and not micro_held(U)
+    and (not rescued(U) or owned_by(U, own_safe))
+    and not uf_held(U) and not cqp_held(U)
+    and not air_unit_own(U)  -- the air tasks steer it: aws_hurt_share and aws_well_share decide
+    and (hurt_starts or owned_by(U, own_safe) and m_held_hp(U))
+  with     hurt_starts = model_posture(U) <= 1 and m_retreat_due and retreat_small(U) and not hurt_stays(U)
+             and (hp_share(U) < bar.atk_hurt_hp or not atk_lock(U))  -- an attack's member only when badly damaged
+           -- A retreat is decided at a hit. A hurt unit goes home at once when it is nearly dead, has no target in range or
+           -- faces too strong a threat; else it fights on and goes home when it next stands idle (a coward).
+           m_retreat_due = m_hurt(U) and (m_hit_now(U) and m_retreat_now(U) or U.idle and m_coward(U))
+
+-- A hurt unit out of a fight with a repairer of the trail near. One already held and being repaired counts until it is
+-- full.
+query hurt_patient(U: own_unit): bool =
+    (mr_under(U, mt_mend(type_of(U))) or owned_by(U, own_safe) and rp_on(U) and hp_share(U) < bar.rp_full)
+    and not mr_engaged(U) and hurt_trail_near(pos(U))
+    and not rp_left(U)
+    and (hp_share(U) < bar.atk_hurt_hp or not cq_pu_mine(U))  -- from an attack only badly damaged, as hurt_due
+-- It waits no longer: nobody has worked on it for fnt_mend_idle_s.
+query rp_left(U: own_unit): bool = rp_due(U) and since(rp_due(U)) >= bar.fnt_mend_idle_s and not rp_worked(U)
+query hurt_wait_pt(U: own_unit): point =
+    toward(pos(trail_rep(pos(U))), pos(U), bar.hurt_wait_elmos) if trail_rep(pos(U)) != none
+  with     trail_rep(P: point): own_unit =
+             (argmin over R in {R in repairers() : owned_by(R, own_rpt) and not lt_hot(pos(R))} of dist(P, pos(R)) if P != none)
+
+query m_hurt(U: own_unit): bool = hp_share(U) < m_retreat_hp(type_of(U))
+
+query m_retreat_now(U: own_unit): bool =
+    hp_share(U) < bar.mil_retreat_emergency
+    or taskless
+    or target_lost
+    or m_threat(pos(U)) * bar.mil_retreat_threat_mult > power(U)
+  -- A unit that guards, supports or fires as artillery has no target: hurt and hit, it always retreats.
+  with     taskless = m_guarding(U) or m_support(U) or m_arty(U)
+           -- The unit's target, read from its order: none, beyond its range, or no enemy near that place.
+           target_lost tier seen = command_at(U) = none or dist(command_at(U), pos(U)) > type_of(U).range
+             or count(enemies_near(command_at(U), bar.mil_target_elmos)) = 0
+
+-- Home: just behind our nearest factory, a ship behind a yard, else our start.
+query m_home(U: own_unit): point =
+    sea_snap(U, away_from(pos(sea_haven_yard(U)), far_side, bar.mil_haven_back_elmos)) if sea_unit(U) and sea_haven_yard(U) != none;
+    away_from(pos(argmin over F in {F in own(factory) : F.done} of dist(pos(F), pos(U))), far_side, bar.mil_haven_back_elmos)
+        if count({F in own(factory) : F.done}) > 0;
+    my_start(self) otherwise
+
+-- The repairer B can work on U: U gets within B's build range (a ship meets a land repairer at the shore).
+query hr_meets(U: own_unit, B: own_unit): bool = dist(sea_snap(U, pos(B)), pos(B)) <= type_of(B).build_range
+
+-- A hurt ship's haven: our nearest finished water factory (m_home).
+query sea_haven_yard(U: own_unit): own_unit =
+    argmin over F in {F in own(factory) : F.done and type_of(F).water} of dist(pos(F), pos(U))

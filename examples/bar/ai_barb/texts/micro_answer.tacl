@@ -1,0 +1,54 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > unit_safety > lg_answer, ten times a second: the micro against fire we cannot answer. A unit steps out of
+-- a guided missile's way, or back from a losing skirmish.
+
+tactic lg_answer "the micro steps against fire we cannot answer, ten times a second"
+  rules    P1
+  cycle    bar.micro_s
+  runs     lg_jd_step, lg_ps_back
+
+-- The Janus dodge: its missile is guided only for the first part of its flight, so a unit farther off than that steps
+-- across the shot's line. The common dodge skips guided shots.
+rule lg_jd_step "a unit far enough from the shooter steps out of the way of a guided missile that would hit it"
+  do       micro_step(unit: U, to: dodge_to(U, lg_jd_shot(U), bar.mr_dodge_step_elmos)) for U in mr_units if jd_due(U);
+           micro_stamp(unit: U, as: mc_dodge) for U in mr_units if jd_due(U)
+  with     jd_due(U: own_unit) = not micro_held(U) and not psh_m(U)  -- not in an attack that has set out
+             and micro_stamp_s(U, mc_dodge) >= bar.mr_dodge_gap_s and not lg_ps_shooting(U)
+             and jd_far(U) and lg_jd_shot(U) != none and not mr_retreats(U)
+           jd_far(U: own_unit) tier seen = count({E in enemies_near(pos(U), bar.lg_jd_guided_elmos) : mr_armed(E)}) = 0
+
+-- A unit just hit in a small skirmish, not on an attack or a hunt, steps back rather than stand and shoot.
+rule lg_ps_back "a unit under fire in a small skirmish steps back toward our nearest squad, else home"
+  do       micro_step(unit: U, to: ps_to(U)) for U in mr_units if ps_back_due(U);
+           micro_stamp(unit: U, as: lg_step) for U in mr_units if ps_back_due(U)
+  with     ps_to(U: own_unit): point = (toward(pos(U), squad_centre(ps_join(U)), bar.lg_ps_step_elmos) if ps_join(U) != none;
+              toward(pos(U), my_start(self), bar.lg_ps_step_elmos) otherwise)
+           ps_back_due(U: own_unit) = hit_s(U) < bar.lg_ps_hit_s and not lg_trade(U) and lg_ready(U)
+             and ps_skirmish(U)
+             and not cqp_held(U)  -- a probe takes no step back
+             and not owned_by(U, own_gsm)  -- a Gunslinger steps by its own micro
+             and not psh_m(U)  -- not in an attack that has set out
+           -- The squad to step back to: the nearest sizeable one, but not one whose centre the unit already stands at.
+           ps_join(U: own_unit): squad = argmin over Q in {Q in squads() : count(squad_units(Q)) >= bar.lg_ps_join_min
+                                               and dist(squad_centre(Q), pos(U)) <= bar.lg_ps_join_elmos
+                                               and dist(squad_centre(Q), pos(U)) > bar.lg_ps_group_elmos}
+               of dist(squad_centre(Q), pos(U))
+           -- Few of ours against an enemy worth at least a share of them.
+           ps_skirmish(U: own_unit) = count(ps_ours_near(U)) <= bar.lg_ps_small
+             and ps_their_metal(U) >= bar.lg_ps_enemy_share * (sum over O in ps_ours_near(U) of type_of(O).cost)
+           ps_ours_near(U: own_unit): set(own_unit) = {O in mr_units : unit_within(O, pos(U), bar.lg_ps_group_elmos)}
+           ps_their_metal(U: own_unit): metal tier seen =
+             sum over E in {E in enemies_near(pos(U), bar.lg_ps_group_elmos) : mr_armed(E)} of enemy_cost(E)
+
+-- Free for a step: not held, retreating, dodging or leaving fire, and its last step not just now.
+query lg_ready(U: own_unit): bool =
+    not micro_held(U) and micro_stamp_s(U, lg_step) * bar.mt_tenths >= bar.lg_gap_tenths_s
+    and not mr_retreats(U) and not mr_dodges(U) and not uf_held(U)
+
+query lg_jd_shot(U: own_unit): projectile =
+    argmin over P in {P in projectiles_near(pos(U), bar.mr_dodge_scan_elmos) : jd_shot_at(P)} of pass_s(P, U)
+  -- A slow guided shot that would hit the unit, with time left to step out of its way.
+  with     jd_shot_at(P: projectile) = projectile_tracks(P) and not projectile_beam(P)
+             and projectile_speed(P) > 0 and projectile_speed(P) < bar.lg_jd_speed
+             and passes_within(P, U, bar.mr_dodge_time) and pass_s(P, U) * bar.mt_tenths >= mt_clear_tenths(type_of(U))
+             and pass_miss(P, U) <= projectile_aoe(P) + type_of(U).radius + bar.mr_dodge_slack_elmos

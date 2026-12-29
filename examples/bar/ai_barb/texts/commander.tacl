@@ -1,0 +1,925 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- root > commander_job: the commander's only writer. Its station and base defence, its builds, help and reclaims, its
+-- safety and its walk home; and the builder jobs offered to it, as the copies Taclang makes of them (the twin
+-- declaration below), each weighed against its own state. One instance runs for the whole game, not one a commander, so
+-- that the notes other forms read outlive it. The commander on a timed job is its member.
+
+enum  cj_key { cjk_main };            -- commander_job's key: one instance for the whole game
+
+tactic commander_job(K: cj_key) "everything the commander does: its station and defence, its builds, helps, reclaims and repairs, its safety, and its share of the builder jobs"
+  rules    P0
+  grouped
+  priority P4
+  leaves   when cj_left(U)
+  runs     fse_note, twx_note, twx_base, twx_base3, twx_again, fse_build, com_bd_rep_on_way, com_bd_rep_drop, bd_comm_fort, bd_comm_station, bd_comm_escape, note_comm_danger, com_gen,
+             com_chain_factory_tower, com_chain_factory_tower_later, com_assist_recruit, com_assist_recruit_later,
+             com_help_build, com_help_build_later, com_mexup_task, com_mexup_task_later, com_reclaim_near,
+             com_reclaim_near_later, com_soon_queue, com_soon_queue_later, com_queued_tasks, com_queued_tasks_later,
+             com_energy_fallback, com_energy_fallback_later, com_reclaim_any, com_reclaim_any_later, com_guard_factory,
+             com_guard_factory_later, com_gf_stall_reclaim, com_gf_stall_reclaim_later, com_fkf_back,
+             com_fkf_back_later, com_sb_energy, com_sb_energy_later, com_help_redo, cmr_repair, cmw_tower, cmb_help,
+             cmb_switch, ce_flee, ck_note, cw_flee, cw_note, cfh_note, com_defence_porc, com_defence_porc_later,
+             com_defence_radar, com_defence_radar_later, com_defence_base, com_defence_base_later, com_defence_chain,
+             com_defence_chain_later, ctd_tide, first_factory, com_switch_factory, com_switch_factory_later,
+             com_later_factory, com_later_factory_later, com_f2_second_factory, com_f2_second_factory_later,
+             com_sx_drop, tr_comm, com_cv_conv, com_cv_conv_later, rg_note, com_frf_back, com_frf_back_later,
+             com_sy_tier, com_sy_tier_later, com_syd_build, com_syd_build_later, ccs_note, ccs_out_note, ccs_leave,
+             ctr_note, ctr_comm, com_cft_fort, com_cft_fort_later, com_ayd_build, com_ayd_build_later, com_aas_post,
+             com_aas_post_later, com_aas_build, com_aas_build_later, com_aas_yard, com_aas_yard_later, ctr_clr_note,
+             com_syr_build, com_syr_build_later, com_uwr_tl, com_uwr_tl_later, cmhw_note, cmhw_walk, com_fnc_ord_stop,
+             com_fnc_far, com_fnc_far_later, com_bw_chain, com_bw_chain_later, bcs_stop, eop_guard_stop,
+             com_xt_fac_fort, com_xt_fac_fort_later, com_xt_ctr_fort, com_xt_ctr_fort_later, ctw_tower,
+             ctw_skip, com_ge_energy, com_ge_energy_later, com_cs_stop, com_solar, com_sol_note, cj_help, cj_assist, cs_note, cj_energy, cid_energy,
+             com_tw_stop, cwr_note, cwr_reclaim, dgun_fire, dgun_end, com_isf_tower, com_isf_tower_later,
+             com_sy_order, com_sy_order_later, m_comm_defend, m_comm_drop, m_comm_home, com_trp_reclaim,
+             com_trp_reclaim_later, com_door_reclaim, com_door_reclaim_later, com_rbs_rebuild, com_rbs_rebuild_later,
+             ctw_first, chd_keep, owalk_keep
+  -- When the commander leaves a timed job: idle, off its help, or the job's time over. A repair on the way ends by its
+  -- length only (bj_left says why).
+  with     cj_left(C: own_unit) = C.idle and not owned_by(C, own_wrep) or bh_off(C) or bj_way_done(C)
+
+-- The commander's tower of its station, and whether one fits at P with room R: the spacing, the cap, not off.
+define com_fort_t(C: own_unit): unit_type = option_of(C, param_kind(bar.bd_fort_kind))
+define com_fort_ok(C: own_unit, P: point, R: elmos): bool =
+    fnc_fits(C, com_fort_t(C), P, P, R) and tcap_fits(com_fort_t(C), P) and not xt_off(C, com_fort_t(C))
+
+-- The idle commander fortifies its station, one tower at a time up to bd_fort_n, while the metal store allows and the
+-- towers' rules (xt_off, the spacing and the cap) let it.
+rule bd_comm_fort "the idle commander builds a tower at its station while few stand there"
+  each     C in own(commander) : C.done and C.idle and fort_due and not rp_booked(C)
+                                 and com_fort_t(C) != none
+                                 and com_fort_ok(C, bd_station, bar.bd_fort_elmos)
+  where    T = bw_sub(type_of(C), com_fort_t(C))
+  do       build(unit: C, type: T, at: cf_place(C, T, bd_station, bd_station, bar.bd_fort_elmos), search: bar.task_search_elmos);
+           mark bd_fort_sent(bd_station) for bar.bd_fort_hold_s  -- station tower ordered lately
+  priority P1
+  with     fort_due = bd_comm_zone_now and fort_count < bar.bd_fort_n and not bd_fort_sent(bd_station)
+             and metal_stock(self) >= bar.bd_fort_store_metal and safe_at(bd_station)
+           fort_count: 1 = count({D in own(defence) : unit_within(D, bd_station, bar.bd_fort_elmos)})
+
+-- With no other job, an idle commander farther than bd_comm_home_elmos from its station walks back.
+rule bd_comm_station "an idle commander away from its station walks back to it"
+  each     C in own(commander) : C.done and C.idle and bd_comm_zone_now and not rp_booked(C)
+                                 and dist(pos(C), bd_station) > bar.bd_comm_home_elmos
+  do       move_to(unit: C, to: bd_station)
+  priority P4
+
+-- A commander below bd_comm_low_share health that was just hit steps back toward the base and raises its alarm, which
+-- keeps its tasks near the base for a while.
+rule bd_comm_escape "a hurt commander under fire steps back toward the base and raises its alarm"
+  do       move_to(unit: C, to: ce_esc_to(C))
+             for C in own(commander) if bd_comm_escape_due(C);
+           mark comm_alarm(my_start(self)) for bar.comm_danger_hold_s  -- the commander met a threat lately
+             for C in own(commander) if bd_comm_escape_due(C)
+
+-- Enough enemy power near the commander raises its alarm for comm_danger_hold_s.
+rule note_comm_danger "enough enemy power near the commander raises its alarm for a while"
+  do       mark comm_alarm(my_start(self)) for bar.comm_danger_hold_s
+             for C in own(commander)
+             if enemy_power_near(pos(C), bar.mil_infl_elmos) >= bar.comm_hide_threat * bar.mil_power_per_barb
+  tier     remembered
+  priority P1
+
+-- Once its help time is over, the commander stays on a producing factory of its station's zone as long as no other task of
+-- its own is open and the help does not stall; else it is stopped, free for new work.
+rule com_help_redo "a commander whose help time is over is stopped, unless it helps a producing factory and nothing else is open to it"
+  do       stop(unit: C) for C in task_units(my_task()) if help_end(C) and (help_stall or com_sol_due(C) or not help_keep(C));
+           stop(unit: C) for C in own(commander) if cid_left(C)
+  priority P2
+  with     help_end(C: own_unit) = C.done and bh_due(C) and not C.idle and not cmb_keep(C)
+           -- Its help for a factory should end now: energy is due (its own or the opening's), or metal is short with a wreck near it.
+           help_stall = our_com != none and (com_e_job or eop_due or gf_wreck(our_com) != none)
+           help_keep(C: own_unit) = bd_comm_zone_now and help_fac(C) and not help_other(C)
+           help_fac(C: own_unit) = command_unit(C) != none
+             and (some F in own(factory) : (command_unit(C) = F or command_unit(F) = command_unit(C)) and help_fac_ok(C, F))
+           -- Another task of its own is open: a building to help, a large structure, its energy.
+           help_other(C: own_unit) = (some X in own(factory) + own(energy_maker) + own(defence) + own(other) + own(extractor) :
+                not X.done and type_of(X).speed = 0 and safe_at(pos(X))
+                and (bd_comm_zone_ok(pos(X)) and unit_within(C, pos(X), bar.cj_help_elmos)
+                     or needs_help(X) and unit_within(C, pos(X), bar.help_build_elmos)))
+             or (some X in own(factory) + own(energy_maker) + own(defence) + own(other) :
+                   cmb_big(X) and unit_within(C, pos(X), bar.cmb_reach_elmos) and safe_at(pos(X)))
+             or com_e_job
+           help_fac_ok(C: own_unit, F: own_unit) =
+             F.done and not unit_is(F, construction_turret) and queue_length(F) > 0 and bd_comm_zone_ok(pos(F))
+           -- It still guards, but its help has ended: a step the engine put before the guard ended it (bh_off).
+           cid_left(C: own_unit) = C.done and current_command(C) = task_guard and bh_len(C) = 0
+
+-- The commander's job of last resort: idle, it repairs a damaged building of ours near it, a turret first, under enemy
+-- pressure too, unless it is hurt itself or the enemy there could kill it. It stays a ready builder, so any build job
+-- takes it at once.
+-- cmr_rep: the idle commander's repair (it stays a ready builder)
+goal cmr_repair "the idle commander with nothing else to do repairs a damaged building of ours near it, a turret first, under enemy pressure too"
+  each     C in own(commander) : C.done and C.idle and not rp_booked(C) and hp_share(C) >= bar.cmr_hp_share
+                                 and not (comm_alarm(my_start(self)) and cw_torp_seen(my_start(self)))  -- the walk may lead back into the water it fled from
+           for X in due : unit_within(C, pos(X), bar.cmr_elmos) and com_threat_dps(pos(X)) * com_kill_s < health_of(C)
+  score    -cmr_rank(C, X)
+  do       repair(unit: C, target: X); mark cmr_rep(C) for bar.crep_marked_s
+  priority P4
+  with     due: set(own_unit) = {X in own(defence) + own(factory) + own(extractor) + own(energy_maker) + own(other) :
+                X.done and type_of(X).speed = 0 and hp_share(X) < bar.repaired_share and not lc_down(X)}
+           cmr_rank(C: own_unit, X: own_unit): elmos =
+             (dist(pos(C), pos(X)) - bar.cmr_turret_elmos if class_of(type_of(X)) = defence;
+              dist(pos(C), pos(X)) otherwise)
+
+-- Before it has a station, an idle commander away from every factory builds a tower where it stands, up to cmw_fort_n
+-- there. Once the station holds, bd_comm_fort builds the towers.
+rule cmw_tower "an idle commander away from every factory, before its station, builds a tower where it stands"
+  each     C in own(commander) : tower_due(C) and com_fort_t(C) != none
+                                 and com_fort_ok(C, pos(C), bar.cmw_fort_elmos)
+  where    T = bw_sub(type_of(C), com_fort_t(C))
+  do       build(unit: C, type: T, at: cf_place(C, T, pos(C), pos(C), bar.cmw_fort_elmos), search: bar.task_search_elmos);
+           mark cmw_sent(C) for bar.cmw_hold_s  -- a tower where it stands was ordered lately
+  priority P3
+  with     tower_due(C: own_unit) = C.done and C.idle and not rp_booked(C) and not bd_comm_on and finished_factories > 0
+             and not comm_alarm(my_start(self)) and not fac_near(C) and cmw_towers(C) < bar.cmw_fort_n
+             and not cmw_sent(C) and safe_at(pos(C))
+           fac_near(C: own_unit) = count({F in own(factory) : F.done and unit_within(C, pos(F), bar.cmw_guard_elmos)}) > 0
+           cmw_towers(C: own_unit): 1 = count({D in own(defence) : unit_within(D, pos(C), bar.cmw_fort_elmos)})
+
+-- A large structure first: an idle commander helps build one (cmb_cost_metal or more) near it before it helps a factory.
+goal cmb_help "an idle commander helps build a large structure under construction within a short walk"
+  each     C in own(commander) : cj_free(C) and not comm_alarm(my_start(self))
+           for X in own(factory) + own(energy_maker) + own(defence) + own(other) :
+             cmb_big(X) and unit_within(C, pos(X), bar.cmb_reach_elmos) and safe_at(pos(X))
+  score    -dist(pos(C), pos(X))
+  do       assist(unit: C, target: X)
+  priority P1
+
+-- A commander helping a factory turns to a large structure under construction near it at once.
+rule cmb_switch "a commander assisting a factory turns to a large structure under construction within a short walk"
+  each     C in own(commander) : cmb_switch_due(C)
+  do       assist(unit: C, target: cmb_target(C));
+           mark cmb_sent(C) for bar.cmb_hold_s  -- the commander was turned to a large structure lately
+  priority P1
+  with     cmb_switch_due(C: own_unit) = C.done and not C.idle and bh_helps(C) and not cmb_on_big(C)
+             and not cmb_sent(C) and not comm_alarm(my_start(self)) and cmb_target(C) != none
+
+-- A commander that the armed enemies near it could kill within ce_kill_s steps back before it is hit, and raises its
+-- alarm. The step goes toward our start, never past it, or away from an enemy that stands on that way (ce_esc_to).
+rule ce_flee "a commander that the enemies it sees could soon kill steps back toward the base and raises its alarm"
+  each     C in own(commander) : ce_due(C)
+  do       move_to(unit: C, to: ce_esc_to(C));
+           mark comm_alarm(my_start(self)) for bar.comm_danger_hold_s
+  owns     class key_piece
+
+-- While an escape is due (ce_flee, bd_comm_escape) and ck_hold_s after, the commander is marked for ck_keep.
+-- ck_esc: the commander's escape was due lately
+rule ck_note "a commander whose escape is due is held by it for a while"
+  do       mark ck_esc(C) for bar.ck_hold_s for C in own(commander) if (ce_due(C) or bd_comm_escape_due(C))
+
+-- A commander in the water that an enemy torpedo unit reaches, or that works or flees there while one was seen lately,
+-- goes to dry ground at once and raises its alarm.
+rule cw_flee "a commander in the water with an enemy torpedo unit about goes to dry ground at once and raises its alarm"
+  each     C in own(commander) : cw_go(C)
+  do       move_to(unit: C, to: cw_land(C));
+           mark comm_alarm(my_start(self)) for bar.comm_danger_hold_s
+
+-- An enemy torpedo unit seen anywhere is remembered for cw_avoid_s as a fact: the host's own memory loses a submarine
+-- within seconds, once its last place is seen empty.
+rule cw_note "an enemy torpedo unit seen anywhere is remembered for a while"
+  when     torp_now > 0
+  do      mark cw_torp_seen(my_start(self)) for bar.cw_avoid_s  -- a torpedo-armed enemy mobile was seen lately
+  priority P3
+  with     torp_now: 1 tier remembered = count({E in enemies() : cw_torp(E) and last_seen_s(E) <= bar.cw_flee_seen_s})
+
+-- A commander that flees is marked, and the mark renewed while it is still unsafe, so no rule turns it back too early.
+rule cfh_note "a commander in flight is marked, and the mark is kept while it is still unsafe"
+  do       mark cfh_fled(C) for bar.cfh_hold_s  -- the commander was in flight lately (renewed while unsafe)
+             for C in own(commander) if (ce_due(C) or bd_comm_escape_due(C) or cw_due(C) or cfh_held(C))
+
+-- The commander that has finished a group of water extractors builds one tidal generator in their middle, so that the
+-- first constructor is free to leave for more extractors at once. One per group.
+rule ctd_tide "the commander that has finished the extractors of a group of water spots builds one tidal generator at its centre, then goes on as before"
+  each     C in own(commander) : C.done and C.idle and ctd_at(C) != none and option_of(C, e6_kind) != none
+  where    T = option_of(C, e6_kind)
+  do       build(unit: C, type: T, at: ctd_at(C), search: bar.task_search_elmos);
+           mark ctd_sent(ctd_at(C)) for bar.ctd_hold_s  -- the commander's tidal generator was ordered at this group's centre
+  with     ctd_at(C: own_unit): point =
+             (cluster_centre(argmin over K in {K in ks : unit_within(C, cluster_centre(K), bar.ctd_near_elmos)}
+                               of dist(pos(C), cluster_centre(K)))
+                  if (some K in ks : unit_within(C, cluster_centre(K), bar.ctd_near_elmos)))
+           -- The groups whose extractors of ours all stand, with no tidal generator yet.
+           ks: set(cluster) = {K in clusters() : wet_k(K) and count({S in cluster_spots(K) : not rbs_mex_done(S)}) = 0
+                                and not ctd_sent(cluster_centre(K)) and not tide_near(cluster_centre(K))}
+           -- A group of water spots: a cluster of at least ctd_min_spots metal spots, every one under water.
+           wet_k(K: cluster) = count(cluster_spots(K)) >= bar.ctd_min_spots and count({S in cluster_spots(K) : not wet_at(S)}) = 0
+           tide_near(P: point) =
+             some X in own(energy_maker) : type_of(X) = kind_type(e6_kind) and dist(pos(X), P) <= bar.ctd_near_elmos
+
+-- The commander builds the start factory once the metal income covers the share start_metal_share of the factory's use, or
+-- its next metal spot is far, and once the energy income or the store covers the factory's energy; else energy comes first.
+rule first_factory "with no factory, the commander builds the start factory once the income carries it or its next extractor is far, and energy covers it"
+  each     C in own(commander) : C.idle and C.done
+  where    T = ff_type(C)
+  when     factories = 0 and now() >= bar.start_factory_s
+
+  do       build(unit: C, type: T, at: factory_place, search: bar.base_search_elmos) if start_metal_ok(C) and start_energy_ok(C)
+  -- The factory the commander builds first: on a map closed to land fighters the one of the highest map value, else the
+  -- drawn kind (whose cost sets the income tests in both cases).
+  with     ff_type(C: own_unit): unit_type = (first_type(C) if mg_closed and first_type(C) != none;
+              none             if mg_closed and not mg_fac_noted(my_start(self));  -- the values are not noted yet: wait a think
+              start_type(C) otherwise)
+           first_type(C: own_unit): unit_type = argmin over F in {F in options(C) : mg_fac_first(F)} of F.cost
+
+-- ---- the start between two metal spots -----------------------------------------------------
+-- With two metal spots within twx_near_elmos of our start the commander builds the start base from where it stands: both
+-- extractors at the near edge of their spots, two solars beside the first on its far side from the enemy, the plant on the
+-- enemy's side of the start, two solars beside the second extractor, and last, after a step toward the enemy, one Sentry
+-- on the start itself, between both extractors. No place lies over a spot's middle, where a lost extractor may be built
+-- again. Then its opening walk begins.
+-- With three spots (twx_base3): the three extractors, five energy makers together in the rear (all before the plant, or
+-- the energy store would stand empty until the Sentry), the plant on the enemy's side, and last one Sentry between the
+-- two front extractors.
+-- twx_a: the base was ordered (keyed by our start)
+-- twx_had: this place's building stood finished once
+-- twx_c: the whole base stood (keyed by our start)
+-- twx_tried: this place's building was ordered again lately
+rule twx_base "with two metal spots at our start the commander builds the start base from where it stands"
+  each     C in own(commander) : C.done and twx_go and twx_3 = none and not twx_a(my_start(self)) and count(own(extractor)) = 0
+  where    M = option_of(C, metal_extractor)
+  where    T = option_of(C, twx_e)
+  do       build(unit: C, type: M, at: twx_edge(twx_1));
+           build(unit: C, type: M, at: twx_edge(twx_2), queue: 1);
+           build(unit: C, type: T, at: twx_q1, search: bar.twx_search_elmos, queue: 1);
+           build(unit: C, type: T, at: twx_q2, search: bar.twx_search_elmos, queue: 1);
+           build(unit: C, type: option_of(C, param_kind(bar.twx_plant_kind)), at: lay_at(my_start(self), bar.twx_px_elmos, bar.twx_pz_elmos), search: bar.base_search_elmos, queue: 1);
+           build(unit: C, type: T, at: twx_q3, search: bar.twx_search_elmos, queue: 1);
+           build(unit: C, type: T, at: twx_q4, search: bar.twx_search_elmos, queue: 1);
+           move_to(unit: C, to: twx_step, queue: 1);
+           build(unit: C, type: xt_type(C), at: twx_t1, queue: 1);
+           mark tow_queued(C) for bar.twx_until_s;
+           mark twx_a(my_start(self)) for bar.forever_s
+  priority P0
+rule twx_base3 "with three metal spots at our start the commander builds the start base from where it stands"
+  each     C in own(commander) : C.done and twx_go and twx_3 != none and not twx_a(my_start(self)) and count(own(extractor)) = 0
+  where    M = option_of(C, metal_extractor)
+  where    T = option_of(C, twx_e)
+  do       build(unit: C, type: M, at: twx_edge(twx_1));
+           build(unit: C, type: M, at: twx_edge(twx_2), queue: 1);
+           build(unit: C, type: M, at: twx_edge(twx_3), queue: 1);
+           build(unit: C, type: T, at: twx_w1, search: bar.twx_search_elmos, queue: 1);
+           build(unit: C, type: T, at: twx_w2, search: bar.twx_search_elmos, queue: 1);
+           build(unit: C, type: T, at: twx_w3, search: bar.twx_search_elmos, queue: 1);
+           build(unit: C, type: T, at: twx_w4, search: bar.twx_search_elmos, queue: 1);
+           build(unit: C, type: T, at: twx_w5, search: bar.twx_search_elmos, queue: 1);
+           build(unit: C, type: option_of(C, param_kind(bar.twx_plant_kind)), at: lay_at(my_start(self), bar.twx_p3x_elmos, bar.twx_p3z_elmos), search: bar.base_search_elmos, queue: 1);
+           build(unit: C, type: xt_type(C), at: twx_t3, search: bar.twx_search_elmos, queue: 1);
+           mark tow_queued(C) for bar.twx_until_s;
+           mark twx_a(my_start(self)) for bar.forever_s
+  priority P0
+-- The base goes on until it stands: a defence walk or a repair on the way ends the queue, and the commander, idle again,
+-- gets what is still missing. What stood once and was lost is the rebuild's work, not this list's.
+rule twx_note "the finished parts of the start base are noted"
+  when     twx_live and twx_a(my_start(self))
+  do       mark twx_had(P) for bar.forever_s for P in twx_sol if some X in own(energy_maker) : X.done and dist(pos(X), P) <= twx_there;
+           mark twx_had(P) for bar.forever_s for P in twx_tow if some D in own(defence) : D.done and dist(pos(D), P) <= twx_there;
+           mark chained(F) for bar.forever_s for F in own(factory);  -- no tower behind the plant
+           mark twx_c(my_start(self)) for bar.forever_s if finished_factories > 0 and count(twx_left) = 0
+  priority P3
+rule twx_again "the idle commander goes on with what is still missing of the start base"
+  each     C in own(commander) : C.done and C.idle and twx_live and twx_a(my_start(self)) and count(own(factory)) > 0
+                                 and not rp_booked(C) and not retreating(C) and (some P in twx_left : open(P)) and not frame_near(C)
+  where    T = option_of(C, twx_e)
+  do       build(unit: C, type: T, at: P, search: bar.twx_search_elmos, queue: 1) for P in twx_sol if open(P);
+           move_to(unit: C, to: twx_step, queue: 1) if twx_t1 in twx_tow and open(twx_t1);
+           build(unit: C, type: xt_type(C), at: P, search: bar.twx_search_elmos, queue: 1) for P in twx_tow if open(P);
+           mark tow_queued(C) for bar.tow_queued_s;
+           mark twx_tried(P) for bar.twx_again_s for P in twx_left if open(P)
+  priority P0
+  with     open(P: point) = P in twx_left and not twx_tried(P) and safe_at(P)
+           -- com_frf_back takes a frame nobody works on first.
+           frame_near(C: own_unit) = some X in own(energy_maker) + own(factory) + own(defence) + own(extractor) :
+             not X.done and unit_within(C, pos(X), bar.frf_elmos) and power_on(X) = 0 and safe_at(pos(X))
+
+-- Right after the start's factory the commander builds one more solar collector and the first extractor's turret at the
+-- usual place of an extractor's turret (xt_pt), then goes on with its opening. Ordered once a game: a lost one is the
+-- other defence rules' work. It counts as the factory's chain tower too (chain_factory_tower), so a large map gets one
+-- Sentry there, not two.
+-- fse_first: our first extractor
+-- fse_sent: the solar and the first extractor's turret were ordered (keyed by our start)
+rule fse_note "our first extractor is noted"
+  do       mark fse_first(X) for bar.forever_s for X in own(extractor) if factories = 0 and count(own(extractor)) = 1 and not fse_first(X)
+  priority P3
+rule fse_build "after the start's factory the commander builds a solar collector and the first extractor's turret"
+  each     C in own(commander) : C.done and C.idle and fse_due and not rp_booked(C) and xt_can(C) and xt_type(C) != none
+                                 and unit_within(C, my_start(self), bar.op_home_elmos)
+  where    T = option_of(C, twx_e)
+  do       build(unit: C, type: T, at: nbz_fix(T, beside), search: en_search(T)) if T != none;
+           build(unit: C, type: xt_type(C), at: cf_place(C, xt_type(C), tower_pt, pos(fse_x), bar.xt_search_elmos), search: bar.task_search_elmos, queue: 1);
+           mark tow_queued(C) for bar.tow_queued_s;
+           mark chained(F) for bar.forever_s for F in own(factory) if F.done;
+           mark fse_sent(my_start(self)) for bar.forever_s
+  priority P0
+  -- The layout's last place (fse_place), else the free place beside our first energy makers, in the commander's reach: with
+  -- a factory standing, energy_place lies energy_ahead_elmos toward the enemy, 20 s of walking and back.
+  with     tower_pt: point = (toward(pos(fse_x), map_centre, bar.fse_tower_elmos)
+                  if dist(pos(fse_x), my_start(self)) <= bar.op_home_elmos;
+              xt_pt(pos(fse_x)) otherwise)
+           beside: point = fse_place else (pos(argmin over E in own(energy_maker) of dist(pos(E), my_start(self))) if count(own(energy_maker)) > 0;
+              my_start(self) otherwise)
+
+-- The commander does not walk for a tree, and takes one only between two jobs: never with a building ordered or begun,
+-- and it hands no build back (a build put back behind a tree would begin a new frame at another place). The rule goes
+-- before the queue, else it never comes to it: a job always waits. One tree, then a job, at most one in tr_turn_s.
+-- tr_asked: this tree was asked for lately (its place): it is gone or somebody is at it; tr_had: the commander took one
+-- a moment ago
+rule tr_comm "while energy is short and metal is not, the commander between two jobs reclaims a tree in its reach"
+  each     C in own(commander) : C in comms
+  do       reclaim(unit: C, target: tr_tree(C, tr_comm_reach(C)));
+           mark tr_asked(feature_pos(tr_tree(C, tr_comm_reach(C)))) for bar.tr_again_s;
+           mark tr_had(C) for bar.tr_turn_s
+  priority P0
+  with     comms: set(own_unit) =
+             {C in own(commander) : tr_short and not tr_had(C) and C.done and current_command(C) != task_reclaim and not cw_go(C) and not rp_booked(C)
+                                    and current_command(C) != task_build and command_type(C) = none
+                                    and not fkf_keep(C) and not fkf_own(C) and (not opening(C))
+                                    and tr_tree(C, tr_comm_reach(C)) != none}
+           -- The opening's own orders: the start base, then the walk along the extractors. No tree interrupts them.
+           opening(C: own_unit) = twx_live or owalk_walk(C)
+
+-- The commander chases only a cheap raider with no strength behind it, near our start or a factory, and only while healthy.
+-- Marked here and read a think later: the test per reader is far over the budget.
+-- rg_fine: a raider the commander may chase
+rule rg_note "the raiders the commander may chase are marked: light, alone, at our base, the commander healthy"
+  do       mark rg_fine(E) for bar.think_s + bar.think_s for E in {E in op_raiders : our_com != none and fine_now(E)}
+  priority P3
+  with     fine_now(E: enemy) tier seen = enemy_type(E) != none and enemy_type(E).cost <= bar.rg_cost_metal
+             and hp_share(our_com) >= bar.rg_hp_share
+             and enemy_force_near(enemy_pos(E), bar.rg_alone_elmos, seen) <= bar.rg_alone_metal
+             and enemy_force_near(enemy_pos(E), bar.rg_group_elmos, remembered) <= bar.rg_group_metal
+             and based(enemy_pos(E))
+           based(P: point) = dist(P, my_start(self)) <= m_base_range + bar.rg_home_pad_elmos
+             or plant != none and dist(pos(plant), P) <= m_base_range + bar.rg_home_pad_elmos
+           -- Our factory nearest the commander. Parameterless, so found once a think: per raider it is far over the budget.
+           plant: own_unit = (argmin over F in {F in own(factory) : F.done} of dist(pos(F), pos(our_com)) if our_com != none)
+
+-- In the opening of a map where the commander may be bold, it works round a station toward the centre; while it is whole
+-- the base alarm does not call it home. Read the marks: every builder's place test asks for the station.
+-- ccs_firm: and the commander is whole: the base alarm does not lift it
+rule ccs_note "in the opening a bold commander works round a station toward the centre"
+  when     raw
+  do       mark ccs_live(my_start(self)) for bar.ccs_mark_s;  -- the commander's opening station holds (keyed by our start)
+           mark ccs_firm(my_start(self)) for bar.ccs_mark_s if ccs_whole;
+           micro_note(unit: C, as: ccs_st_key, at: ccs_station) for C in own(commander) if C = our_com
+  priority P3
+  -- The commander's station in the centre is open: after its opening, until ccs_until_s, and longer while our fighters there
+  -- are too few to hold it alone.
+  with     raw = ccs_bold > 0 and finished_factories > 0
+             and (now() < bar.ccs_until_s or chd_short and now() < bar.chd_max_s)
+             and (now() < bar.chd_end_s)  -- the last end; keep it here: in ccs_on it breaks the cost limit
+             and count(own(extractor)) >= bar.ccs_first_n
+             and ccs_station != none and after_co and not ccs_gone(my_start(self))
+           ccs_whole = not (some C in own(commander) : hp_share(C) < bar.bd_comm_low_share)
+           -- The commander's walk over its first extractors is over: the station begins.
+           after_co = (not ctr_walk_on if ctr_on; not co_on or not co_any otherwise)
+
+-- Too much enemy near the bold commander: its station is given up for ccs_gone_s and the commander's alarm is raised.
+rule ccs_out_note "the station toward the centre is given up when the enemy near the commander grows too strong"
+  when     ccs_out
+  do       mark ccs_gone(my_start(self)) for bar.ccs_gone_s;  -- the commander left the centre: the threat passed the bound
+           mark comm_alarm(my_start(self)) for bar.comm_danger_hold_s;
+           -- so it is no ready builder while it steps back
+           mark retreating(C) for bar.ccs_mark_s for C in own(commander) if C = our_com
+
+-- The commander steps back toward our start once the enemy near it is more than it can meet, until none is near.
+rule ccs_leave "the bold commander steps back from too strong an enemy"
+  each     C in own(commander) : C = our_com and C.done and (ccs_out or ccs_gone(my_start(self)) and ccs_threat > 0
+                                                         and dist(pos(C), my_start(self)) > bar.ccs_back_elmos)
+  do       move_to(unit: C, to: toward(pos(C), my_start(self), bar.ccs_back_elmos))
+
+-- While the bold opening holds, the spots on the commander's walk and those of the centre cluster are marked as its own,
+-- and its next spot is noted on it.
+-- ctr_wk: a spot on the commander's walk (marked each think)
+-- ctr_cs: a spot of our centre cluster (marked each think)
+rule ctr_note "in the bold opening the commander's metal spots and its next one are marked"
+  when     ctr_raw
+  do       mark ctr_live(my_start(self)) for bar.ccs_mark_s;  -- the bold opening holds (keyed by our start)
+           mark ctr_cen(my_start(self)) for bar.ccs_mark_s if not ctr_walk_on;  -- and the walk is done: the centre cluster's turn
+           mark ctr_wk(S) for bar.ccs_mark_s for S in metal_spots() if ctr_walk(S);
+           mark ctr_cs(S) for bar.ccs_mark_s for S in metal_spots() if ctr_cl(S);
+           micro_note(unit: C, as: ctr_nx_key, at: ctr_next) for C in own(commander) if C = our_com and ctr_next != none
+  priority P3
+
+-- In the centre the commander builds each extractor of our cluster with a tower on its enemy side: the tower first until
+-- our first factory is finished (finished_factories > 0), from then on after the extractor.
+rule ctr_comm "in the centre the commander builds an extractor and a tower toward the enemy at each spot of our cluster"
+  each     C in own(commander) : C = our_com and C.done and C.idle and ctr_cen(my_start(self)) and ctr_nx != none
+                                 and soon_ok(C, ctr_nx)
+                                 and not rp_booked(C) and com_fort_t(C) != none
+                                 and (ctr_tower_ok(ctr_nx) or finished_factories > 0 or fnc_fits(C, com_fort_t(C), ctr_tw(ctr_nx), ctr_tw(ctr_nx), bar.ctr_tower_near_elmos) and spot_fits(com_fort_t(C), ctr_tw(ctr_nx), ctr_nx))
+  where    T = bw_sub(type_of(C), com_fort_t(C))
+  do       build(unit: C, type: T, at: cf_place(C, T, ctr_tw(ctr_nx), ctr_tw(ctr_nx), bar.ctr_tower_near_elmos),
+                 search: bar.task_search_elmos)
+             if not ctr_tower_ok(ctr_nx) and finished_factories = 0;
+           build(unit: C, type: option_of(C, metal_extractor), at: ctr_nx) if ctr_tower_ok(ctr_nx) or finished_factories > 0;
+           build(unit: C, type: T, at: cf_place(C, T, ctr_tw(ctr_nx), ctr_tw(ctr_nx), bar.ctr_tower_near_elmos), search: bar.task_search_elmos, queue: 1) if not ctr_tower_ok(ctr_nx) and finished_factories > 0 and not xt_sen_off(C, com_fort_t(C));
+           mark tow_queued(C) for bar.tow_queued_s if not ctr_tower_ok(ctr_nx) and finished_factories > 0 and not xt_sen_off(C, com_fort_t(C));
+           mark xt_sent(ctr_nx) for bar.xt_hold_s if finished_factories > 0;
+           mark spot_taken(ctr_nx) for bar.spot_order_s if ctr_tower_ok(ctr_nx) or finished_factories > 0
+  priority P1
+  -- The cap's test for a tower built before its extractor: the spot S without a tower counts as an extractor.
+  with     spot_fits(T: unit_type, P: point, S: point) = tcap_fits(T, P) or S != none and count(fnc_near(S, bar.tcap_elmos)) = 0
+
+-- When the bold opening has no next metal spot for the commander, the spot still noted on it is void (ctr_nx).
+rule ctr_clr_note "the commander's noted metal spot is void when the bold opening has no next one"
+  when     ctr_raw and ctr_next = none
+  do       mark ctr_nil(my_start(self)) for bar.ctr_nil_s  -- ctr_next is none this think (keyed by our start)
+  priority P3
+
+-- The commander is marked while it stands idle: the mark's age tells how long.
+-- cmhw_id: the commander stands idle (renewed each think)
+rule cmhw_note "the commander is marked while it stands idle"
+  do       mark cmhw_id(C) for bar.sc_mark_s for C in own(commander) if C.done and C.idle
+  priority P3
+
+-- A commander idle for some seconds beyond base range walks back to near our start; any other work takes it on the way.
+-- Not while bd_comm_zone_now holds, nor in the opening of a map where the commander plays bold.
+rule cmhw_walk "an idle commander far from our start walks home until other work takes it"
+  each     C in own(commander) : due(C)
+  do       move_to(unit: C, to: toward(my_start(self), pos(C), bar.cmhw_stop_elmos))
+  priority P4
+  with     due(C: own_unit) = C.done and C.idle and cmhw_id(C) and since(cmhw_id(C)) >= bar.cmhw_idle_s
+             and dist(pos(C), my_start(self)) > m_base_range and not bd_comm_zone_now and not rp_booked(C)
+             and (now() >= bar.ccs_until_s or ccs_bold <= 0)
+
+-- A commander whose move cannot end, because something stands on its point, never turns idle and gets no builder work: it
+-- is stopped, and the builder rules take it in the next think.
+rule bcs_stop "a commander almost at the point of its only move is stopped, so it can work again"
+  do       stop(unit: C) for C in own(commander) if due(C)
+  priority P4
+  -- A commander close to the point of its only move. Not one that is booked for repair or flees: stopped short, a fleeing
+  -- one would be sent off again every few seconds (hence also none while a torpedo unit was seen lately).
+  with     due(C: own_unit) =
+             C.done and not C.idle and not rp_booked(C) and not ck_esc(C) and not cfh_held(C) and not cw_go(C) and not cw_torp_seen(my_start(self))
+             and current_command(C) = task_move and command_unit(C) = none and command_at(C) != none
+             and queued_builds(C) = 0
+             and dist(pos(C), command_at(C)) <= bar.bcs_arrive_elmos
+
+-- The commander that helps the first factory is stopped when the factory's draw is about to empty the energy store: it is
+-- then free to build energy.
+rule eop_guard_stop "the commander stops helping the first factory when energy runs out, to build energy"
+  do       stop(unit: C) for C in own(commander)
+             if bh_helps(C) and current_command(C) = task_guard and eop_due
+  priority P2
+
+-- An extractor in the centre falls to the first raider without a turret: the commander builds the missing one before it
+-- takes the next centre spot.
+rule ctw_tower "in the centre the commander first gives our extractor without a turret its turret"
+  each     C in own(commander) : C.done and C.idle and ctw_due(C)
+                                 and com_fort_t(C) != none
+                                 and fnc_fits(C, com_fort_t(C), ctw_at, ctw_at, bar.ctr_tower_near_elmos)
+  where    T = bw_sub(type_of(C), com_fort_t(C))
+  do       build(unit: C, type: T, at: cf_place(C, T, ctw_at, ctw_at, bar.ctr_tower_near_elmos),
+                 search: bar.task_search_elmos);
+           mark ctw_sent(ctw_spot) for bar.ctw_hold_s;  -- the centre spot's tower was ordered lately
+           mark xt_sent(ctw_spot) for bar.xt_hold_s
+
+-- Otherwise ctw_first would hold the commander's other builds for a turret that never comes.
+rule ctw_skip "a centre extractor's tower the commander cannot place is passed over for a while"
+  each     C in own(commander) : C.done and C.idle and ctw_due(C)
+                                 and (com_fort_t(C) = none
+                                      or not fnc_fits(C, com_fort_t(C), ctw_at, ctw_at, bar.ctr_tower_near_elmos))
+  do       mark ctw_sent(ctw_spot) for bar.ctw_hold_s
+  priority P4
+
+-- Keep it to cheap terms: the test of the turret's place is too dear for a constraint; ctw_skip covers that case.
+constraint ctw_first "while a centre extractor's tower is due, the commander builds nothing else first"
+  refuse   build(unit: U, type: T, at: P) where ctw_due(U) and P != none
+                                                and (T = none or T.dps <= 0
+                                                     or dist(P, ctw_at) > bar.ctr_tower_near_elmos + bar.task_search_elmos)
+  priority P0
+
+-- Without the commander the centre would fall: it builds, helps and repairs only in its own zone there.
+constraint chd_keep "while the centre station holds and our fighters there are short, the commander takes no job outside its zone"
+  refuse   build(unit: U, at: P) where chd_far(U, P)
+  refuse   assist, repair(unit: U, target: X) where chd_far(U, pos(X))
+  priority P0
+  with     chd_far(U: own_unit, P: point) =
+             chd_hold and class_of(type_of(U)) = commander and P != none and dist(P, bd_station) > bar.bd_comm_zone_elmos
+           chd_hold = chd_short and ccs_on
+
+-- On its opening walk the commander takes no other building of the queue while it waits for its next metal spot, so it
+-- does not lose its sequence.
+-- Before it leaves, the solar right after the start's factory passes (fse_build).
+-- The commander is on its opening walk toward the centre.
+query owalk_walk(U: own_unit): bool = class_of(type_of(U)) = commander and now() < bar.owalk_until_s
+    and ctr_live(my_start(self)) and ctr_walk_on and not ctr_cen(my_start(self))
+
+constraint owalk_keep "on its opening walk the commander builds only extractors and armed towers"
+  refuse   build(unit: U, type: T, at: P) where T != none and owalk_walk(U) and not ok(T) and not twx_live and not (fse_due and unit_within(U, my_start(self), bar.op_home_elmos))
+  priority P0
+  with     ok(T: unit_type) = class_of(T) = extractor or T.dps > 0
+
+-- While metal lies idle and energy is short, the commander at home builds solar collectors: they take metal, need no
+-- energy and give energy for good, and nobody leaves the field for them.
+goal com_solar "with metal idle and energy short, the idle commander at home builds a solar collector at the base's energy place"
+  each     C in own(commander) : cj_free(C) and com_sol_due(C)
+  where    T = option_of(C, param_kind(bar.sb_energy_kind))
+  score    -dist(pos(C), sb_energy_at)
+  do       build(unit: C, type: T, at: nbz_fix(T, sb_energy_at), search: bar.task_search_elmos)
+  claims   unit({X in own(commander) : X = C}, as: own_comsol, life: 1)
+  priority P1
+
+-- On a large map with a shipyard's site the commander neither stands nor walks about while the energy store is low:
+-- from gen_from_s it builds energy makers beside itself, one after another, whoever builds the shipyard. The shipyard,
+-- where it is the commander's to begin, and a begun building go first. It stands before its other jobs in runs. A tidal
+-- generator where the ladder picks it and its water is near; a solar while metal is banked, as it costs no energy; else
+-- a wind turbine where the wind pays.
+-- gen_wait: ordered at this place and still idle. Some places lie on a building of ours and the game drops the order
+-- without a word; after gen_fail_s the place counts as refused, the next one is taken.
+goal com_gen "while energy is low the idle commander builds one energy maker after another beside itself, on a map with a shipyard"
+  each     C in own(commander) : cj_free(C) and en_store_low and not prs_e_hold and safe_at(pos(C))
+                                 and gen_map and not gen_yard_due and not fkf_own(C)
+                                 and gen_t(C) != none and gen_at(C) != none
+  where    T = gen_t(C)
+  score    -dist(pos(C), my_start(self))
+  do       build(unit: C, type: T, at: gen_at(C), search: bar.gen_search_elmos);
+           micro_note(unit: C, as: gen_asked, at: gen_at(C));
+           mark gen_wait(gen_at(C)) for bar.think_s + bar.think_s;
+           mark bf_refused(gen_at(C)) for bar.bf_hold_s if gen_wait(gen_at(C)) and since(gen_wait(gen_at(C))) >= bar.gen_fail_s
+  claims   unit({X in own(commander) : X = C}, as: own_comsol, life: 1)
+  priority P0
+query gen_map: bool =
+    now() >= bar.gen_from_s and not cn_small and finished_factories > 0 and mg_shipyard_type != none and mg_ship_site != none
+    and not ctr_live(my_start(self)) and not (twx_live and count(twx_left) > 0)
+query gen_yard_due: bool =
+    mg_sea_ok and (ric_facs > 1 or sea_yard_early) and not sy_held
+    and count({F in own(factory) : type_of(F).water and not ap_type_is(type_of(F))}) = 0 and not sy_on_way
+    and our_com != none and com_sy_go(our_com)
+query gen_t(C: own_unit): unit_type =
+    option_of(C, e6_kind) if gen_tide(C);
+    option_of(C, e4_kind) if wind_ok and metal_stock(self) <= bar.sb_store_metal;
+    option_of(C, param_kind(bar.sb_energy_kind)) otherwise
+query gen_tide(C: own_unit): bool =
+    energy_pick = e6_kind and option_of(C, e6_kind) != none and noted(our_com, tide_spot) != none
+    and unit_within(C, noted(our_com, tide_spot), bar.gen_yard_elmos)
+-- Beside it toward our start; where that lies in a factory's lane, one step beside the field (sb_energy_at): the
+-- field's own place is the constructors'.
+query gen_beside(C: own_unit): point =
+    build_place(gen_t(C), toward(pos(C), my_start(self), bar.energy_step_elmos), bar.gen_search_elmos) if gen_t(C) != none
+query gen_by_field(C: own_unit): point =
+    build_place(gen_t(C), toward(sb_energy_at, pos(C), bar.energy_step_elmos), bar.gen_search_elmos)
+        if gen_t(C) != none and sb_energy_at != none
+-- Off the extractors' own turret places: a maker refused there twice would bar the turret as well (rjb_keep).
+query gen_clear(P: point): bool =
+    P != none and bf_ok(P) and nbz_fac(P, bar.nbz_pad_elmos) = none
+    and not (some X in own(extractor) : dist(pos(X), P) <= bar.tcap_elmos)
+    and (our_com = none or dist(pos(our_com), P) > bar.sx_off_elmos) and not gen_barred(P)
+-- gen_bad: a place asked for whose build was dropped; the next one asked differs by where he stands, so a place near it
+-- is left out as long as a refused one (bf_hold_s).
+enum gen_note_kind { gen_asked, gen_bad };
+query gen_barred(P: point): bool =
+    our_com != none and noted(our_com, gen_bad) != none and noted_s(our_com, gen_bad) < bar.bf_hold_s
+    and dist(noted(our_com, gen_bad), P) <= bar.sx_off_elmos
+query gen_at(C: own_unit): point =
+    noted(our_com, tide_spot) if gen_tide(C);
+    gen_beside(C)                 if gen_clear(gen_beside(C));
+    gen_by_field(C)               if gen_clear(gen_by_field(C));
+    sb_energy_at                  if bf_ok(sb_energy_at)
+
+-- com_sol_made: a solar collector the commander began by com_solar (kept for the game; counted to com_sol_n)
+rule com_sol_note "the solar collectors the commander began for its energy are noted"
+  do       mark com_sol_made(command_unit(C)) for bar.forever_s for C in own(commander)
+             if owned_by(C, own_comsol) and current_command(C) = task_build and command_unit(C) != none
+  priority P3
+
+-- The commander at its station first helps finish what is begun near it, where it is safe. So it helps with the shared
+-- turret set behind the T2 factories too, which it cannot begin itself: no commander has a construction turret among
+-- its build options (nano_place, builder.tacl).
+goal cj_help "an idle commander helps build an unfinished building of ours in its station's zone"
+  each     C in own(commander) : bd_comm_zone_now and cj_free(C) and not com_sol_due(C)
+           for X in own(factory) + own(energy_maker) + own(defence) + own(other) + own(extractor) :
+             not X.done and type_of(X).speed = 0 and bd_comm_zone_ok(pos(X))
+             and unit_within(C, pos(X), bar.cj_help_elmos) and safe_at(pos(X))
+  score    -dist(pos(C), pos(X))
+  do       assist(unit: C, target: X)
+  priority P1
+
+-- With nothing to finish, the commander speeds up a factory at work near its station.
+goal cj_assist "an idle commander assists a producing factory in its station's zone while the store carries it"
+  each     C in own(commander) : bd_comm_zone_now and cj_free(C) and not com_sol_due(C)
+           for F in own(factory) : F.done and not unit_is(F, construction_turret) and queue_length(F) > 0
+                                   and bd_comm_zone_ok(pos(F)) and assist_ok(C, F)
+  score    -dist(pos(C), pos(F))
+  do       assist(unit: C, target: F)
+  claims   unit({X in own(commander) : X = C}, as: own_cjassist, life: 1)
+  priority P2
+
+-- The places behind and beside the commander's station that are free for its buildings: in its zone and in no factory's
+-- lane, so that they never block a way out.
+rule cs_note "the commander's station places in its zone and out of every factory's lane, noted once a think"
+  do       mark cs_ok(P) for bar.sc_mark_s  -- a station place in the zone and out of every factory's lane, this think
+             for P in cs_cands if bd_comm_zone_ok(P)
+                                  and not (some F in own(factory) : not unit_is(F, construction_turret) and cs_in_lane(F, P));
+           mark cs_noted(my_start(self)) for bar.sc_mark_s  -- cs_note has run (at our start)
+  priority P3
+
+-- The commander's share of ge_energy, at its station: at most cj_e_parallel makers begun there at once.
+goal cj_energy "while energy is short, an idle commander builds the energy maker it can behind its station"
+  each     C in own(commander) : cj_free(C) and cj_e_type(C) != none
+           for P in cj_e_places : P != none and safe_at(P) and bf_ok(P)
+                                  and (not cs_first_wait
+                                       or bd_comm_zone_ok(P)
+                                          and not (some F in own(factory) : not unit_is(F, construction_turret) and cs_in_lane(F, P)))
+  where    T = cj_e_type(C)
+  when     cj_e_due
+  score    -dist(P, bd_station)
+  do       build(unit: C, type: T, at: P, search: bar.task_search_elmos)
+  priority P2
+
+-- Metal in store and nothing else to do: one solar after the other behind the station. It costs no energy; the solar
+-- limit does not count here.
+goal cid_energy "with metal in store and energy short, the commander idle at its station builds a solar collector behind it"
+  each     C in own(commander) : cj_free(C) and option_of(C, param_kind(bar.sb_energy_kind)) != none
+  where    T = option_of(C, param_kind(bar.sb_energy_kind))
+  when     cid_due
+  score    -dist(pos(C), cs_place)
+  do       build(unit: C, type: T, at: cs_place, search: bar.task_search_elmos)
+  priority P3
+
+-- The commander counts as busy for cwr_idle_s after its last work; only then does it go for wrecks (cwr_reclaim).
+-- cwr_busy: the commander was not idle lately
+rule cwr_note "the time of the commander's last work is noted"
+  do       mark cwr_busy(C) for bar.cwr_idle_s for C in own(commander) if C.done and not C.idle
+  priority P3
+
+-- The commander, idle for a while at its station with little metal in store, takes the richest wreck of its zone.
+rule cwr_reclaim "an idle commander at its station with the store short reclaims the richest wreck in its zone"
+  each     C in own(commander) : bd_comm_zone_now and cj_free(C) and not cwr_busy(C)
+                                 and metal_stock(self) < bar.cwr_store_metal and wreck(C) != none
+                                 and unit_within(C, bd_station, bar.bd_comm_home_elmos)
+  where    X = wreck(C)
+  do       reclaim(unit: C, target: X)
+  priority P2
+  with     wreck(C: own_unit): feature =
+             argmax over F in {F in features_near(bd_station, bar.bd_comm_zone_elmos) : feature_metal(F) >= bar.cwr_min_metal and comm_rec_ok(C, feature_pos(F))}
+               of feature_metal(F)
+
+-- The commander's D-gun: one shot at the dearest enemy in reach, else at the dearest a short step beyond it (the engine
+-- walks the commander into reach), when it kills, the commander lives through it and the rest does not outnumber us,
+-- and nothing of ours stands in the ray. For a target already in reach a fleeing commander asks neither whether it
+-- lives nor the odds.
+-- dgun_on: the commander's D-gun order at that enemy
+-- dgun_shot: a D-gun order was given lately
+rule dgun_fire "the commander fires its D-gun once at an enemy in its reach or a short step beyond it, then goes on with its task"
+  do       manual_fire(unit: C, target: dgun_target(C)) for C in own(commander) if dgun_ok(C) and dgun_target(C) != none;
+           mark dgun_on(C, dgun_target(C)) for bar.dgun_wait_s for C in own(commander) if dgun_ok(C) and dgun_target(C) != none;
+           mark dgun_shot(C) for bar.dgun_wait_s for C in own(commander) if dgun_ok(C) and dgun_target(C) != none
+
+-- The engine walks the commander toward its D-gun's target: the order is stopped once that walk is more than a short
+-- step, so it never chases.
+rule dgun_end "a D-gun order still loaded whose target is more than a step away or whose time is up is stopped: a step, never a chase"
+  do       stop(unit: C) for C in own(commander) if stops(C);
+           mark dgun_stopped(C) for bar.dgun_wait_s for C in own(commander) if stops(C)  -- ... and stopped (once)
+  with     stops(C: own_unit) = dgun_loaded(C) and dgun_left(C)
+           -- The D-gun's target is beyond a step, or still out of reach dgr_step_s after the order, or the shot took too
+           -- long: the commander gives it up.
+           dgun_left(C: own_unit) tier seen =
+             since(dgun_shot(C)) >= bar.dgun_timeout_s
+             or not (some E in enemies_near(pos(C), bar.dgr_elmos + bar.dgun_slack_elmos) : dgun_on(C, E))
+             or since(dgun_shot(C)) >= bar.dgr_step_s
+                and not (some E in enemies_near(pos(C), bar.dgun_range_elmos + bar.dgun_slack_elmos) : dgun_on(C, E))
+
+-- The commander defends the base: inside the base range and at no build, it walks to where the nearest
+-- enemy it outweighs will be, and shoots on the way; it gives no attack order that would make it chase.
+-- m_comm_combat: the commander moved to its target's lead point lately
+rule m_comm_defend "the commander inside the base range, not at a build, moves to meet the nearest enemy it outweighs"
+  do       move_to(unit: C, to: comm_lead(m_comm_target(C)))
+             for C in own(commander)
+             if C.done and dist(pos(C), my_start(self)) <= m_base_range and m_comm_target(C) != none and comm_free(C) and not hunting(C) and comm_def_ok(C);
+           mark m_comm_combat(C) for bar.think_s + bar.think_s
+             for C in own(commander)
+             if C.done and dist(pos(C), my_start(self)) <= m_base_range and m_comm_target(C) != none and comm_free(C) and not hunting(C) and comm_def_ok(C)
+  with     comm_lead(E: enemy): point tier seen = enemy_ahead(E, comm_lead_s(E))
+           -- The commander is at no build and on no step to its D-gun's target: idle, walking, guarding, or not yet in
+           -- range of its site.
+           comm_free(C: own_unit) = not dgun_loaded(C) and (
+             C.idle or command_at(C) = none or current_command(C) = task_guard or current_command(C) = task_move
+             or not in_build_range(C, command_at(C)))
+           -- In the opening the commander's defence walk is only for an enemy close to it: the hunts meet the others.
+           comm_def_ok(C: own_unit) tier seen = now() >= bar.op_window_s
+             or m_comm_target(C) != none and dist(enemy_pos(m_comm_target(C)), pos(C)) <= bar.op_comm_defend_elmos
+                and not (twx_live and com_threat_dps(pos(C)) * com_kill_s < health_of(C))  -- the list goes on past a lone raider: the commander shoots as it works
+           comm_lead_s(E: enemy): s tier seen =
+             (bar.mil_comm_lead_s if enemy_speed(E) * bar.mil_comm_lead_s <= bar.mil_comm_lead_max_elmos;
+              bar.mil_comm_lead_max_elmos / enemy_speed(E) otherwise)
+
+-- With no such enemy left the commander stops, and its building jobs take it again.
+rule m_comm_drop "a commander on its defence walk with no valid target left stops"
+  do       stop(unit: C)
+             for C in own(commander)
+             if C.done and m_comm_combat(C) and current_command(C) = task_move and m_comm_target(C) = none
+                and dist(pos(C), my_start(self)) <= m_base_range and not hunting(C)
+
+-- The defence walk does not lead out of the base range: beyond it the commander turns back to our start.
+rule m_comm_home "a commander whose defence walk led beyond the base range comes back"
+  do       move_to(unit: C, to: my_start(self))
+             for C in own(commander)
+             if C.done and m_comm_combat(C) and dist(pos(C), my_start(self)) > m_base_range and not hunting(C)
+                and (command_at(C) = none or dist(command_at(C), my_start(self)) > bar.mil_reorder_elmos)
+
+-- The commander's energy is due and cj_energy can give it: it can build a generator and a safe place is there.
+query com_e_job: bool =
+    cj_e_due and (
+                  our_com != none and cj_e_type(our_com) != none
+                     and (some P in cj_e_places : P != none and safe_at(P) and bf_ok(P)))
+
+-- The commander's share of a builder job. A job J with the line `twin com(B, P, W)` gets two generated copies: com_J in
+-- commander_job gives J's order to the commander when com_take holds, com_J_later notes why it does not, so J stays open
+-- for the constructors. In J, base_only(...) counts for J alone, twin_only(...) for its copies alone.
+twin com(Unit, Place, Work) "the commander's share of a builder job: its copy in commander_job, weighed, and the note where it declines"
+  split    com_is
+  in       commander_job
+  title    "(the commander's share) {title}"
+  when     com_take(Unit, Place, Work)
+  later    "the commander leaves {job}'s job to the other builders while its own state weighs against it, and notes why"
+  do       micro_note(unit: Unit, as: com_why(Unit, Place, Work), at: Place)
+
+-- Our first extractor as fse_note noted it, else the finished one nearest our start.
+query fse_x: own_unit =
+    argmin over X in {X in own(extractor) : X.done and fse_first(X)} of dist(pos(X), my_start(self))
+      else (argmin over X in {X in own(extractor) : X.done} of dist(pos(X), my_start(self)))
+-- The spots around a start that lies between them (twx_from_elmos: a start beside a spot is another layout).
+query twx_near: set(point) = {S in metal_spots() : dist(S, my_start(self)) <= bar.twx_near_elmos and dist(S, my_start(self)) >= bar.twx_from_elmos}
+-- twx_go: the start has two or three such spots; twx_live: and its base does not stand yet.
+query twx_go: bool = (count(twx_near) = bar.twx_spots_n or count(twx_near) = bar.twx_spots3_n)
+query twx_live: bool = twx_go and now() < bar.twx_until_s and not twx_c(my_start(self))
+query twx_1: point = argmin over S in twx_near of dist(S, my_start(self)) if twx_go
+query twx_2: point = argmin over S in {S in twx_near : S != twx_1} of dist(S, my_start(self)) if twx_go
+query twx_3: point = argmin over S in {S in twx_near : S != twx_1 and S != twx_2} of dist(S, my_start(self)) if twx_go
+-- The opening's energy maker: a wind turbine where the wind carries it (wind_ok).
+query twx_e: kind = e4_kind if wind_ok; param_kind(bar.sb_energy_kind) otherwise
+query twx_there: elmos = bar.twx_there_elmos if twx_3 = none; bar.twx_there3_elmos otherwise
+-- After the three-spot base the commander leaves the start for the next spots; other work there is the constructors'.
+query twx_leaves(C: own_unit): bool = twx_3 != none and now() < bar.twx_until_s and unit_within(C, my_start(self), bar.op_home_elmos)
+-- The place at the spot's edge toward our start whose extractor still covers the whole spot.
+query twx_edge(S: point): point = toward(S, my_start(self), spot_edge(S)) if S != none
+-- The base's places from its two extractors: the solars; then the Sentry, and where the commander steps aside for it.
+query twx_q1: point = lay_at(twx_edge(twx_1), bar.twx_s1x_elmos, bar.twx_s1z_elmos)
+query twx_q2: point = lay_at(twx_edge(twx_1), bar.twx_s2x_elmos, bar.twx_s1z_elmos)
+query twx_q3: point = lay_at(twx_edge(twx_2), bar.twx_s3x_elmos, bar.twx_s3z_elmos)
+query twx_q4: point = lay_at(twx_edge(twx_2), bar.twx_s4x_elmos, bar.twx_s3z_elmos)
+query twx_t1: point = my_start(self) if twx_3 = none
+query twx_step: point = lay_at(my_start(self), bar.twx_stepx_elmos, bar.twx_stepz_elmos)
+-- With three spots: from our start.
+rows 1 .. 5 query twx_w#: point = lay_at(my_start(self), bar.twx_w#x_elmos, bar.twx_w#z_elmos) if twx_3 != none
+query twx_t3: point = lay_at(my_start(self), bar.twx_t3x_elmos, bar.twx_t3z_elmos) if twx_3 != none
+query twx_sol: set(point) = {P in {twx_q1, twx_q2, twx_q3, twx_q4} : P != none and twx_3 = none} + {P in {twx_w1, twx_w2, twx_w3, twx_w4, twx_w5} : P != none}
+query twx_tow: set(point) = {P in {twx_t1, twx_t3} : P != none}
+query twx_left: set(point) = {P in twx_sol + twx_tow : not twx_had(P)}
+
+-- The start's first factory has just been finished and the first extractor has no turret yet (fse_build).
+query fse_due: bool =
+    (not wind_ok) and not twx_go and now() < bar.fse_until_s and finished_factories = 1 and not fse_sent(my_start(self))
+    and fse_x != none and not xt_towered(pos(fse_x))
+
+query cmb_target(C: own_unit): own_unit =
+    argmin over X in {X in own(factory) + own(energy_maker) + own(defence) + own(other) :
+                        cmb_big(X) and unit_within(C, pos(X), bar.cmb_reach_elmos) and safe_at(pos(X))}
+      of dist(pos(C), pos(X))
+
+define e5_full: bool = not e_under(e5_kind, e5_lim)
+
+query tr_comm_reach(C: own_unit): elmos = type_of(C).build_range
+
+-- The D-gun's targets reach up to dgr_elmos: its range and the short step the engine walks the commander.
+query dgun_cands(C: own_unit): set(enemy) tier seen =
+    {E in enemies_near(pos(C), bar.dgr_elmos) :
+       in_view(E) and enemy_type(E) != none and enemy_class(E) != commander and not enemy_type(E).air
+       and enemy_cost(E) >= bar.dgun_min_metal and unit_within(C, enemy_pos(E), bar.dgr_elmos) and not wet}
+           -- The commander stands too deep: the D-gun does not fire from under water.
+  with     wet = ground_height(pos(C)) != none and ground_height(pos(C)) < 0 - bar.dgr_wet_elmos
+
+query ccs_station: point =
+    toward(my_start(self), ccs_target, dist(my_start(self), ccs_target) * ccs_bold * bar.ccs_share) if ccs_target != none
+
+query ctr_tower_ok(S: point): bool =
+    some D in own(defence) : type_of(D).dps > 0 and unit_within(D, ctr_tw(S), bar.ctr_tower_near_elmos)
+
+-- The commander's next spot: the walk's nearest, then the centre cluster's, from the second on the one nearest a tower
+-- that already stands there.
+query ctr_next: point =
+    (argmin over S in walk_open of dist(S, pos(our_com)) if our_com != none)
+    else (none if ctr_walk_on;
+          argmin over S in cl_open of dist(S, pos(our_com)) if count(cl_towers) = 0 and our_com != none;
+          argmin over S in cl_open of dist(S, pos(argmin over D in cl_towers of dist(pos(D), S))) if count(cl_towers) > 0)
+  with     walk_open: set(point) = {S in open_spots : ctr_on and ctr_walk(S)}
+           cl_open: set(point) = {S in open_spots : ctr_on and ctr_cl(S)}
+           cl_towers: set(own_unit) =
+             {D in own(defence) : type_of(D).dps > 0 and (some S in metal_spots() : ctr_cl(S) and unit_within(D, ctr_tw(S), bar.ctr_tower_near_elmos))}
+query ctr_raw: bool =
+    ctr_on and now() < bar.ccs_until_s and count(own(factory)) > 0 and not ccs_gone(my_start(self))
+
+-- The centre's extractors of ours without a turret, begun or ordered ones counted as standing.
+query ctw_bare: set(point) =
+    {S in metal_spots() : ctw_in and ctr_cl(S) and own_mex_at(S) and not ctr_tower_ok(S) and not xt_towered(S)
+                          and not ctw_sent(S) and (ctw_ok or not tw_hot(ctr_tw(S)))}
+query ctw_spot: point = argmin over S in ctw_bare of dist(S, pos(our_com))
+query ctw_at: point = ctr_tw(ctw_spot) if ctw_spot != none
+query ctw_due(C: own_unit): bool = ctw_at != none and C = our_com and not rp_booked(C) and xt_can(C)
+
+query chd_centre_m: metal = chd_fighters(ccs_target, bar.chd_zone_elmos) if ccs_target != none; 0 otherwise
+
+-- Our fighters in the centre are too few to hold it without the commander.
+query chd_short: bool = (chd_centre_m < bar.chd_enough_metal) and ctr_on
+
+query cj_free(C: own_unit): bool = C.done and C.idle and not rp_booked(C)
+
+-- The commander's solar is due: from com_sol_from_s to com_sol_to_s, metal above com_sol_metal and the energy store under
+-- com_sol_e_share, fewer than com_sol_n begun this way. Not while the centre station holds the commander away from home
+-- (chd_keep would refuse the build).
+query com_sol_due(C: own_unit): bool =
+    now() >= bar.com_sol_from_s and now() < bar.com_sol_to_s
+    and not prs_e_hold  -- the enemy presses: no energy maker now (lib_economy.tacl)
+    and metal_stock(self) > bar.com_sol_metal and energy_stock(self) < energy_cap(self) * bar.com_sol_e_share
+    and bd_comm_zone_now and not (chd_short and ccs_on and not bd_comm_zone_ok(sb_energy_at))
+    and option_of(C, param_kind(bar.sb_energy_kind)) != none
+    and com_sol_begun < bar.com_sol_n
+query com_sol_begun: 1 = count({U in own(energy_maker) : com_sol_made(U)})
+
+-- Maker the commander can build: its land pick (never tidal), else the solar.
+query cj_e_type(C: own_unit): unit_type =
+    option_of(C, e_pick_b(C))
+    else (option_of(C, e5_kind) if not e5_full)
+
+-- Where the commander puts its energy: the station's noted place (cs_place), else the base's energy place. Until cs_note
+-- has run once, cj_energy tests the candidates itself.
+query cs_first_wait: bool = not cs_noted(my_start(self))
+query cj_e_places: set(point) = cs_cands if cs_first_wait; {e_place} otherwise
+  with     e_place: point = cs_place else energy_place
+
+
+query cs_in_lane(F: own_unit, P: point): bool =
+    door_along(F, P) >= door_half(F) - bar.cs_lane_pad_elmos
+    and door_along(F, P) <= door_half(F) + bar.fx_lane_elmos + bar.cs_lane_pad_elmos
+    and door_across(F, P) <= door_half(F) + bar.fx_side_elmos + bar.cs_lane_pad_elmos
+
+query cid_due: bool =
+    now() >= bar.cid_from_s and now() < bar.cid_to_s and bd_comm_zone_now
+    and metal_stock(self) >= bar.cid_metal and ge_short and not energy_full
+    and cs_place != none and safe_at(cs_place) and bf_ok(cs_place)
+
+query cj_e_due: bool =
+    bd_comm_zone_now  and ge_on and ge_short and not ge_rest and ge_open < ge_par and e_open < bar.cj_e_parallel
+    and not energy_full and not cmf_e_over
+  with     e_open: 1 = count({U in own(energy_maker) : not U.done and bd_comm_zone_ok(pos(U))})
+
+-- The dearest clear target in reach; only with none in reach, the dearest clear one a step beyond it.
+query dgun_target(C: own_unit): enemy tier seen =
+    (argmax over E in near of enemy_cost(E))
+    else (argmax over E in clear of enemy_cost(E))
+  with     near: set(enemy) tier seen = {E in clear : unit_within(C, enemy_pos(E), bar.dgun_range_elmos)}
+           clear: set(enemy) tier seen = {E in dgun_cands(C) : dgun_clear(E)}
+           -- The ray runs from the commander through the target to the weapon's reach: none of ours within
+           -- dgun_side_elmos of it.
+           dgun_clear(E: enemy) tier seen = count({O in ours_near :
+                      m_seg_dist(pos(O), pos(C), toward(pos(C), enemy_pos(E), bar.dgun_ray_elmos)) <= bar.dgun_side_elmos}) = 0
+           ours_near: set(own_unit) =
+             {O in own(combat) + own(constructor) + own(extractor) + own(energy_maker) + own(defence) + own(factory) + own(other) :
+                O != C and unit_within(O, pos(C), bar.dgun_ray_elmos)}
+-- A D-gun order is given and not yet fired: the commander steps toward its target or aims.
+query dgun_loaded(C: own_unit): bool = dgun_shot(C) and not dgun_stopped(C) and dgun_ready(C)
+-- A shot is ready and its target in reach: it goes before the commander's escape. A shot that needs a step does not.
+query dgun_now(C: own_unit): bool tier seen =
+    dgun_ok(C) and unit_within(C, enemy_pos(dgun_target(C)), bar.dgun_range_elmos)
+query dgun_ok(C: own_unit): bool tier seen =
+    C.done and dgun_ready(C) and energy_stock(self) >= bar.dgun_energy and not retreating(C)
+    and not dgun_shot(C) and count(dgun_cands(C)) > 0
+    and ok
+            
+  with     ok tier seen = dgun_target(C) != none and kills(dgun_target(C))
+             and (flees_at(dgun_target(C)) or dgk_lives(C) and alone(dgun_target(C)))
+           -- It flees and E is in reach, so it takes no step toward E.
+           flees_at(E: enemy) tier seen = unit_within(C, enemy_pos(E), bar.dgun_range_elmos)
+             and (ce_flees(C) or bd_comm_flees(C))
+           kills(E: enemy) tier seen = enemy_hp(E) <= bar.dgk_kill_health
+           alone(E: enemy) tier seen = enemy_force_near(pos(C), bar.dgun_crowd_elmos) - dgk_force(E)
+               <= force_near(pos(C), bar.dgun_crowd_elmos) * bar.dgun_outnumbered
+           -- The target's own part of enemy_force_near: its metal x its health share (an unarmed target counts none there).
+           dgk_force(E: enemy): metal tier seen = (enemy_cost(E) * enemy_hp(E) / enemy_type(E).hp if enemy_armed(E); 0 otherwise)
+
+query dgk_lives(C: own_unit): bool tier seen =
+    health_of(C) > enemy_fire_on(pos(C), bar.dgk_pad_elmos) * bar.dgk_shot_s
+
+-- Until opw_until_s a weak raider group (under opw_raid_metal) never moves the commander, neither to defend nor to
+-- hunt, whatever its queue holds, hit or not, at any distance: it shoots by itself while it walks and builds (its D-gun
+-- step stays). No new hunt takes it; one already running (on a stronger group) is not ended by this.
+query opw_leaves(C: own_unit, E: enemy): bool tier seen =
+    now() < bar.opw_until_s and C != none and E != none
+    and enemy_force_near(enemy_pos(E), bar.opw_group_elmos) < bar.opw_raid_metal
+
+query m_comm_target(C: own_unit): enemy tier seen = argmin over E in comm_targets of dist(enemy_pos(E), pos(C))
+  with     comm_targets: set(enemy) tier seen =
+             {E in enemies() : (dist(enemy_pos(E), my_start(self)) <= bar.mil_comm_rad_begin_elmos
+                                    or dist(enemy_pos(E), pos(C)) <= comm_rad)
+                                   and not (enemy_type(E) != none and enemy_type(E).air)
+                                   and m_in_territory(enemy_pos(E))
+                                   and m_threat(enemy_pos(E)) < power(C) * bar.mil_comm_power * bar.mil_comm_power_mod
+                                   and comm_chase_ok(E) and not opw_leaves(C, E)}
+           -- How far from itself the commander looks for enemies: from the begin param at our start to the end param at the base
+           -- range's edge.
+           comm_rad: elmos = bar.mil_comm_rad_begin_elmos
+             + (bar.mil_comm_rad_end_elmos - bar.mil_comm_rad_begin_elmos) * dist(pos(C), my_start(self)) / m_base_range
+           -- An enemy at least as fast as the commander counts only while it comes at it (within 30 degrees).
+           comm_chase_ok(E: enemy) tier seen = enemy_speed(E) < type_of(C).speed or enemy_heading(E, pos(C)) >= bar.mil_cos30

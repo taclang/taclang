@@ -1,0 +1,239 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > navy, one a sea: the fleet's ships without another job. military > ship_meet: free ships meet a mass on
+-- land at the water it crosses or walks along.
+
+-- ary_seen(S): this wet spot was looked at; ary_p1(S): the one with the greatest detour so far; ary_sea(S): it names a
+-- sea; ary_lab(S, A): the spot S lies in the sea A; ary_done: the map is read (keyed by our start)
+rule ary_map "the seas of the map are told apart once, by how much longer the way by water is than the straight line"
+  when     count(ary_wet) > 0 and not ary_done(my_start(self))
+  do       mark ary_seen(ary_x) for bar.forever_s if ary_x != none;
+           mark ary_p1(ary_x) for bar.forever_s if ary_better;
+           mark ary_sea(S) for bar.forever_s for S in {ary_p, ary_q} if bar.armies_sea_n > 1 and ary_x = none and count(ary_seas) = 0 and ary_det(ary_p, ary_q) >= bar.ary_apart_elmos;
+           mark ary_sea(ary_home1) for bar.forever_s if count(ary_seas) = 0 and (bar.armies_sea_n <= 1 or ary_x = none and ary_det(ary_p, ary_q) < bar.ary_apart_elmos);
+           mark ary_sea(ary_next) for bar.forever_s if count(ary_seas) > 1 and ary_more;
+           mark ary_lab(S, ary_near1(S)) for bar.forever_s for S in ary_wet if ary_near1(S) != none and count(ary_seas) > 0 and not (count(ary_seas) > 1 and ary_more);
+           mark ary_done(my_start(self)) for bar.forever_s if count(ary_seas) > 0 and not (count(ary_seas) > 1 and ary_more)
+  priority P3
+
+-- ary_foe(E, A): the enemy ship E lies in the sea A; ary_foed(E): in one of the seas; ary_far(A): the sea by the
+-- enemy's base
+-- ary_free(A): no attack of that fleet gathers; ary_fr(S): the same, asked by the wet spot
+-- ary_by(S, A): an attack on S belongs to the fleet A; ary_has(K, A): the attack on K that runs is A's; ary_aided(S):
+-- another fleet's attack has gone in near S
+-- ary_apart(S, T): the wet spots S and T lie in different seas; ary_ssd(S): that was marked for S
+-- ary_mt(S, X): X is the meeting place of the attack on S; ary_wt(S, X), ary_wy(S): the fleet of S waits at X, at the
+-- yard
+rule ary_state "a new ship gets its fleet once; what the fleets' choices read is held for the next think"
+  when     ary_done(my_start(self))
+  do       micro_note(unit: U, as: ary_at, at: ary_new(U)) for U in own(combat) if U.done and sea_type(type_of(U)) and ary_of(U) = none and ary_new(U) != none;
+           mark ary_foe(E, ary_wat(enemy_pos(E))) for bar.sc_mark_s for E in ary_foes if ary_wat(enemy_pos(E)) != none;
+           mark ary_foed(E) for bar.sc_mark_s for E in ary_foes if ary_wat(enemy_pos(E)) != none;
+           mark ary_apart(ary_sx, T) for bar.forever_s for T in {T in ary_wet : not ary_lab(T, ary_a(ary_sx))} if ary_sx != none;
+           mark ary_ssd(ary_sx) for bar.forever_s if ary_sx != none;
+           mark ary_fr(S) for bar.sc_mark_s for S in ary_wet if ary_free(ary_a(S));
+           mark ary_far(ary_wat(far_side)) for bar.sc_mark_s if ary_wat(far_side) != none;
+           mark ary_free(A) for bar.sc_mark_s for A in ary_seas
+             if not (some K in live_keys(pd_push) : cq_sea(K) and ary_by(K, A) and not cq_pu_went(K) and not cq_clr(K));
+           mark ary_by(S, ary_take(S)) for bar.sc_mark_s for S in ary_wet if ary_take(S) != none;
+           mark ary_has(K, ary_holder(K)) for bar.sc_mark_s for K in live_keys(pd_push) + live_keys(conquest_task)
+             if cq_sea(K) and ary_holder(K) != none;
+           mark ary_aided(S) for bar.sc_mark_s for S in ary_wet if ary_aid(S) > 0;
+           mark ary_mt(ary_tgt(A), ary_meet(A)) for bar.sc_mark_s for A in ary_seas if ary_tgt(A) != none and ary_meet(A) != none;
+           mark ary_wt(S, ary_wait(ary_a(S))) for bar.sc_mark_s for S in ary_wet if ary_a(S) != none and ary_wait(ary_a(S)) != mg_ship_site;
+           mark ary_wy(S) for bar.sc_mark_s for S in ary_wet if ary_a(S) != none and ary_wait(ary_a(S)) = mg_ship_site
+  tier     remembered
+  priority P3
+
+-- ary_up(A): the army (a fleet's key, or our start for the land) whose turn it is to look for a target: each think the
+-- next one after the last, by their way from our start.
+rule ary_turns "one army a think looks for a target"
+  when     ary_on
+  do       mark ary_up(next) for bar.sc_mark_s
+  tier     remembered
+  priority P3
+  with     next: point tier remembered = argmin over A in ary_seas + {my_start(self)} of ary_rank(A, ary_up_now)
+
+-- ary_busy(A): that fleet had work; ary_moved(U): sent over
+rule ary_send "a fleet long without work and without a target in reach goes over to the sea that lacks ships"
+  when     ary_on
+  do       mark ary_busy(A) for bar.ary_idle_s for A in ary_seas if ary_work(A);
+           micro_note(unit: U, as: ary_at, at: dst) for U in going;
+           mark ary_moved(U) for bar.ary_stay_s for U in going
+  tier     remembered
+  priority P3
+  -- A fleet whose attack or job is not over has work, also when it has just killed the last building there: sent over
+  -- then, its ships would count for the other fleet, and the attack would be judged by the few left.
+  with     idle(A: point): bool = not ary_work(A) and not ary_busy(A) and since(ary_done(my_start(self))) > bar.ary_idle_s
+                    and not (some K in live_keys(pd_push) + live_keys(conquest_task) : cq_sea(K) and ary_by(K, A))
+           src: point = argmin over A in {A in ary_seas : idle(A) and not (some S in ary_wet : cq_theirs(S) and ary_near(A, S))} of 0
+           dst: point = argmin over V in {V in ary_seas : V != src and ary_work(V) and ary_m(V) < ary_goal(V)} of 0
+           going: set(own_unit) = {U in ary_ships(src) : src != none and dst != none and not ary_moved(U)
+                    and (sum over W in ary_ships(src) of (type_of(W).cost if dist(pos(W), ary_wait(src)) <= dist(pos(U), ary_wait(src)); 0 otherwise)) > bar.ary_min_metal}
+
+tactic navy(A: point) "one fleet of ours: its ships without another job; it stays in its own sea"
+  grouped
+  priority P4
+  soft
+  wants    main_group: (navy_n) own_unit
+  give by  dist(pos(U), ary_wait(A)) if navy_has(U)
+  leaves   when not navy_has(U)
+  continue while A in navy_keys(self)
+  with     navy_has(U: own_unit) = ary_of(U) = A and sea_fit_noted(U) and not m_scout(U) and not aan_ship_t(type_of(U))
+           navy_n: 1 = count({U in ary_ships(A) : navy_has(U)})
+
+-- A ship with sonar that passes near a water spot turns to it and looks: what stands in the water there is found and
+-- shot at.
+-- sea_eyed(S): a sonar unit of ours stood at the wet spot S lately, and no building of the enemy's is known in the water near it
+-- sea_shut(S): the enemy has or had a building in the water near S, and no sonar of ours has looked since
+rule sea_look_note "which water spots our sonar has looked at"
+  do       mark sea_eyed(S) for bar.cq_unseen_s for S in ary_wet if cq_sea_sees(S) and sea_bld(S) = none;
+           mark sea_shut(S) for bar.sc_mark_s for S in ary_wet if sea_bld(S) != none or sea_shut(S) and not cq_sea_sees(S) and not cq_taking(S)
+  tier     remembered
+  priority P3
+
+-- the enemy's known building in the water near S, the nearest
+query sea_bld(S: point): enemy kept tier remembered =
+    argmin over E in {E in enemies_near(S, bar.cq_site_elmos) : enemy_type(E) != none and enemy_type(E).speed <= 0 and wet_at(enemy_pos(E))}
+      of dist(enemy_pos(E), S)
+query sea_look_pt(S: point): point kept tier remembered = enemy_pos(sea_bld(S)) if sea_bld(S) != none; S otherwise
+-- The wet spots of the sea A a passing ship looks at: not ours, not looked at lately, nothing known there that can hit
+-- it, and nothing of ours lost there lately.
+query sea_looks(A: point): set(point) kept tier remembered =
+    {S in ary_wet : ary_lab(S, A) and not cq_taking(S) and (sea_shut(S) or not sea_eyed(S))
+                    and lost_near(S, bar.cq_def_elmos, bar.cq_unseen_s) = 0 and not sea_hot(S) and not sea_hot(sea_look_pt(S))
+                    and flt_foes(sea_look_pt(S), bar.cq_def_elmos) = 0}
+
+-- To an enemy in its own sea near our water that the fleet outweighs; else a ship looks at a water spot beside it; else to
+-- its waiting place; with foes on the way there it stays.
+rule navy_go "a fleet meets who comes near, else it waits at its own place"
+  when     count(task_units(my_task())) > 0
+  do       fight_to(unit: U, to: goal(U)) for U in task_units(my_task()) if goal(U) != none and not shl_was(U) and m_order_due(U, goal(U))
+  tier     remembered
+  priority P4
+  with     foe: enemy tier remembered = (near if near != none and with_us >= bar.gf_beat * flt_foes(enemy_pos(near), bar.cq_def_elmos); none otherwise)
+           near: enemy tier remembered = argmin over E in {E in m_intruders : ary_wat(enemy_pos(E)) = A and sea_near(enemy_pos(E)) and sea_type(enemy_type(E))
+                          and dist(enemy_pos(E), ary_mid(A)) <= bar.ary_call_elmos} of dist(enemy_pos(E), ary_mid(A))
+           -- the ships that come along, and those that fight there already
+           with_us: metal tier remembered = sum over U in {U in flt_us :
+             (unit_within(U, enemy_pos(near), bar.cq_gat_elmos) or unit_within(U, ary_mid(A), bar.cq_gat_elmos) and U in flt_ready)} of type_of(U).cost
+           lead: own_unit = argmin over U in task_units(my_task()) of dist(pos(U), ary_mid(A))
+           lead_clear: bool = sea_clear(lead, ary_wait(A))
+           -- one ship a spot, the nearest one with sonar and a water weapon within reach of a look; the others sail on
+           eyes: set(own_unit) = {U in task_units(my_task()) : type_is(type_of(U), sonar_unit) and type_of(U).water_dps > 0 and not shl_was(U)}
+           eye_at(S: point): own_unit tier remembered = argmin over U in {U in eyes : unit_within(U, S, bar.sea_look_elmos)} of dist(pos(U), S)
+           look(U: own_unit): point tier remembered = argmin over S in {S in sea_looks(A) : eye_at(S) = U} of dist(pos(U), S)
+           goal(U: own_unit): point tier remembered =
+             (enemy_pos(foe)  if foe != none and hit_lets(U, foe) and unit_within(U, enemy_pos(foe), bar.ary_call_elmos);
+              sea_look_pt(look(U)) if look(U) != none;
+              none            if ary_wait_far(A, pos(U));
+              ary_wait(A)     if (lead_clear if unit_within(U, pos(lead), bar.mil_defend_merge_elmos); sea_clear(U, ary_wait(A)) otherwise);
+              none            otherwise)
+
+query navy_keys(Pl: player): set(point) = {A in ary_seas : ary_on and count(ary_ships(A)) > 0}
+
+-- ---- the ships meet a mass on land at the water it crosses or walks along --------------------
+-- A mass of the enemy that comes to within our ships' reach of water is met there: at the first place on its way to our
+-- start that has such water and that enough of our free ships reach before it has gone by.
+query smt_t: unit_type = kind_type(corsair)  -- the water the places are looked for in
+-- Ways from two fixed places only (our yard, our start): each new place a way is measured from costs a map of ways.
+query smt_sea(P: point): elmos kept = walk_dist(smt_t, mg_ship_site, P)
+query smt_land(P: point): elmos kept tier remembered = walk_dist(enemy_type(smt_core), my_start(self), P) if smt_core != none
+query smt_foes: set(enemy) tier remembered =
+    {E in enemies() : armed_ground(E) and enemy_type(E).speed > 0 and enemy_class(E) = combat and not sea_type(enemy_type(E)) and last_seen_s(E) <= bar.smt_seen_s}
+query smt_gm(E: enemy): metal kept tier remembered =
+    sum over D in {D in smt_foes : dist(enemy_pos(D), enemy_pos(E)) <= bar.smt_grp_elmos} of enemy_type(D).cost
+-- The mass is named by its foremost unit; the one we meet already (smt_was: E was in it a think ago) goes before all
+-- others, then one near water.
+query smt_stands: bool tier remembered = smt_core != none and smt_was(smt_core)
+query smt_core: enemy tier remembered =
+    argmin over E in {E in smt_foes : smt_gm(E) * (bar.smt_keep_k if smt_was(E); 1 otherwise) >= bar.smt_min_metal}
+      of (way_home(enemy_pos(E)) else dist(enemy_pos(E), my_start(self))) + (0 if area_point(smt_t, mg_ship_site, enemy_pos(E), bar.smt_by_elmos) != none; bar.beyond_map_elmos otherwise)
+         + (0 if smt_was(E); bar.beyond_map_elmos + bar.beyond_map_elmos otherwise)
+    if some U in own(combat) : sea_fit_noted(U)
+-- A ship that may come: its weapon reaches as far as the mass's; not shelling, not in an attack that has gone in, nor
+-- under fire already.
+query smt_in(U: own_unit): bool = instance_of(task_of_unit(U), ship_meet)
+query smt_ships: set(own_unit) tier remembered =
+    {U in own(combat) : sea_fit_noted(U) and type_of(U).ground_range + bar.trk_pad_elmos >= enemy_type(smt_core).ground_range
+       and (smt_in(U) or (free(U) or owner_priority(U) > 0) and not shl_was(U) and not (cq_pu_mine(U) and cq_pu_went(cq_pt(U))) and not flt_busy(U) and not flt_fire(U))}
+    if smt_core != none; {} otherwise
+-- The places on its way: where it is and every smt_step_elmos from there on.
+query smt_way(D: elmos): point kept tier remembered =
+    walk_toward(enemy_type(smt_core), my_start(self), enemy_pos(smt_core), max(0, smt_land(enemy_pos(smt_core)) - D)) if smt_core != none and smt_land(enemy_pos(smt_core)) != none
+query smt_ways: set(point) tier remembered =
+    {enemy_pos(smt_core), smt_way(g), smt_way(g2), smt_way(g2 + g), smt_way(g4), smt_way(g4 + g), smt_way(g4 + g2), smt_way(g4 + g2 + g), smt_way(g4 + g4)} if smt_core != none; {} otherwise
+  with     g: elmos = bar.smt_step_elmos
+           g2: elmos = g + g
+           g4: elmos = g2 + g2
+query smt_wat(Q: point): point kept = area_point(smt_t, mg_ship_site, Q, bar.smt_in_elmos)
+query smt_tm(Q: point): s kept tier remembered =                                 -- it is there after this time
+    max(0, (smt_land(enemy_pos(smt_core)) - smt_land(Q)) / enemy_type(smt_core).speed) if smt_land(Q) != none; 0 otherwise
+query smt_tu(U: own_unit, Q: point): s kept =                                    -- and U after this, at least
+    max(dist(pos(U), smt_wat(Q)), by_sea) / type_of(U).speed
+  with     by_sea: elmos = (abs(smt_sea(pos(U)) - smt_sea(smt_wat(Q))) if smt_sea(pos(U)) != none and smt_sea(smt_wat(Q)) != none; 0 otherwise)
+-- K: the margin, 1 to begin a meeting, smt_keep_k to go on with it
+query smt_come(U: own_unit, Q: point, K: 1): bool kept tier remembered = smt_tu(U, Q) <= smt_tm(Q) + K * bar.smt_linger_s
+query smt_here(Q: point, K: 1): metal kept tier remembered = sum over U in {U in smt_ships : smt_come(U, Q, K)} of type_of(U).cost
+-- The enemy's ships near there, as far as seen lately: a fleet that is a match for ours comes first.
+query smt_navy(P: point): metal kept tier remembered =
+    sum over E in {E in ary_foes : last_seen_s(E) <= bar.smt_seen_s and dist(enemy_pos(E), P) <= bar.smt_navy_elmos} of enemy_type(E).cost
+query smt_open(Q: point, K: 1): bool kept tier remembered =
+    smt_wat(Q) != none and K * smt_here(Q, K) >= bar.smt_share * smt_gm(smt_core)
+    and bar.shl_dare * (shl_hot(smt_wat(Q)) + smt_navy(smt_wat(Q))) <= K * smt_here(Q, K)
+query smt_at: point tier remembered =
+    (argmin over Q in {Q in smt_ways : smt_open(Q, 1)} of smt_tm(Q) if smt_core != none)
+    else (argmin over Q in {Q in smt_ways : smt_open(Q, bar.smt_keep_k)} of smt_tm(Q) if smt_stands)
+-- A submarine goes along where it can sail to within its reach of the mass in the water.
+query smt_sub(U: own_unit): bool tier remembered =
+    mg_torp(type_of(U)) and sea_fit_noted(U) and (smt_in(U) or (free(U) or owner_priority(U) > 0) and not flt_fire(U))
+    and wet_at(smt_at) and reachable_near(type_of(U), pos(U), smt_at, type_of(U).water_range)
+-- Where U stands: at its own reach from the mass's place, on the water side; together before that (smt_near_elmos
+-- farther out).
+query smt_st(U: own_unit): point kept tier remembered =
+    area_point(type_of(U), pos(U), toward(smt_at, from, max(far, dist(smt_at, smt_wat(smt_at)))), bar.sea_snap_elmos) else smt_wat(smt_at)
+  with     from: point = (pos(U) if dist(smt_at, smt_wat(smt_at)) <= bar.shl_inside_elmos; smt_wat(smt_at) otherwise)
+           far: elmos tier remembered = (reach if flt_ours(pos(U), bar.smt_near_elmos) >= bar.smt_share * smt_gm(smt_core); reach + bar.shl_ring_elmos otherwise)
+           reach: elmos tier remembered =
+             (max(0, type_of(U).water_range - bar.shl_inside_elmos) if mg_torp(type_of(U)) or uw_under(enemy_type(smt_core), smt_at) and type_of(U).water_dps > 0;
+              shl_reach(type_of(U)) otherwise)
+-- One of them comes near enough to hit U, which reaches farther: U steps back out of its reach.
+query smt_nigh(U: own_unit): enemy kept tier remembered =
+    argmin over E in {E in smt_foes : dist(enemy_pos(E), pos(U)) <= enemy_type(E).ground_range + bar.shl_at_elmos and type_of(U).ground_range >= enemy_type(E).ground_range + bar.shl_inside_elmos} of dist(enemy_pos(E), pos(U))
+query smt_back(U: own_unit): point tier remembered =
+    area_point(type_of(U), pos(U), toward(enemy_pos(smt_nigh(U)), pos(U), type_of(U).ground_range - bar.shl_inside_elmos), bar.sea_snap_elmos) if smt_nigh(U) != none
+
+-- Whom U shoots at from where it is, the weakest first: a ship reaches farther than it sees, and at a radar contact it
+-- fires on order only.
+query smt_aim(U: own_unit): enemy kept tier remembered =
+    argmin over E in {E in smt_foes : last_seen_s(E) <= bar.fs_blip_s and dist(enemy_pos(E), pos(U)) <= type_of(U).ground_range - bar.fs_gf_in_elmos
+                        and not uw_under(enemy_type(E), enemy_pos(E))} of enemy_hp(E)
+    if smt_nigh(U) = none
+query smt_shot(U: own_unit): bool tier remembered =                              -- its order is that attack already
+    current_command(U) = task_attack and command_at(U) != none and dist(command_at(U), enemy_pos(smt_aim(U))) <= bar.fs_retarget_elmos
+
+tactic ship_meet(P: point) "our free ships meet an enemy mass at the water it crosses or walks along"
+  grouped
+  priority P0
+  wants    main_group: until grp_metal(main_group) >= bar.smt_most * smt_gm(smt_core) of own_unit as: own_smt
+  give by  dist(pos(U), smt_at) if U in smt_ships and (smt_in(U) or smt_come(U, smt_at, 1)) or smt_sub(U)
+  leaves   when not sea_fit_noted(U) or not (U in smt_ships or smt_sub(U))
+  continue while P in smt_keys(self)
+
+query smt_keys(Pl: player): set(point) = {P in {my_start(self)} : smt_at != none}
+
+-- Keep it apart from smt_go: a refused order would drop the mark.
+rule smt_note "the mass our ships meet is kept in mind"
+  in       ship_meet
+  when     smt_at != none
+  do       mark smt_was(E) for bar.sc_mark_s for E in smt_foes if dist(enemy_pos(E), enemy_pos(smt_core)) <= bar.smt_grp_elmos
+  tier     remembered
+  priority P0
+
+rule smt_go "the ships go to the water in reach of the mass's way and shoot from their own reach"
+  when     count(task_units(my_task())) > 0 and smt_at != none
+  do       move_to(unit: U, to: smt_back(U)) for U in task_units(my_task()) if smt_back(U) != none and due_by(U, smt_back(U), bar.shl_at_elmos, bar.mil_reorder_elmos);
+           attack(unit: U, target: smt_aim(U)) for U in task_units(my_task()) if smt_aim(U) != none and not smt_shot(U);
+           move_to(unit: U, to: smt_st(U)) for U in task_units(my_task()) if smt_nigh(U) = none and smt_aim(U) = none and not unit_within(U, smt_st(U), bar.smt_near_elmos) and m_due(U, smt_st(U));
+           fight_to(unit: U, to: smt_st(U)) for U in task_units(my_task()) if smt_nigh(U) = none and smt_aim(U) = none and unit_within(U, smt_st(U), bar.smt_near_elmos) and m_due(U, smt_st(U))
+  tier     remembered
+  priority P0

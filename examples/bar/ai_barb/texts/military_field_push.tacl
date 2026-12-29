@@ -1,0 +1,66 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > field_push: the nearest fighters that outweigh an enemy group in the field, out of every tower's reach,
+-- gather out of its reach and go in together.
+
+enum        fpu_notes { fpu_sent_to };             -- a push member's go-in point, noted
+
+-- The field push at an enemy group in the open: it starts only with enough fighters to outweigh the group, gathers them
+-- out of its reach, goes in together, and gives back those it does not need. Scored after most other P0 tasks.
+tactic field_push(E: enemy) "the field push at an enemy field group out of every tower's reach: the nearest fighters that outweigh it"
+  grouped
+  priority P0
+  score    bar.pu_task_score
+  wants    main_group: until outweighs(grp_metal(main_group), fpu_their(enemy_pos(E, remembered)), bar.fpu_beat, bar.fpu_min_metal) of own_unit as: own_pu
+  min      wants
+  give by  dist(pos(U), enemy_pos(E, remembered)) if fpu_jfit(U, E)
+  trims
+  leaves   when not fpu_jfit(U, E)
+  together bar.fpu_at_elmos at fpu_rally_at(E) until fpu_ready
+  continue while E in field_push_keys(self)
+  -- Ready: most of its metal stands no farther from the target than the gather point (a member already fighting there
+  -- counts), or it waited long enough for its stragglers.
+  with     fpu_ready tier remembered = count(fpu_group) > 0
+             and ((sum over U in {U in fpu_group : unit_within(U, enemy_pos(E), bar.fpu_rally_elmos + bar.fpu_at_elmos)} of type_of(U).cost)
+                    >= bar.fpu_gather_share * task_value(fpu_task)
+                  or task_age_s(fpu_task) >= bar.fpu_wait_s)
+
+-- The members wait at the gather point until the push is ready, then go in together; one without company keeps waiting
+-- there.
+rule fpu_push "the field push's members gather out of the enemy group's reach, then go in together"
+  when     count(fpu_group) > 0 and fpu_target != none
+  do       move_to(unit: U, to: wait_pt(U)) for U in fpu_group if not (fpu_in and pgrp_ok(U)) and m_order_due(U, wait_pt(U))
+                                                                          and not pgrp_held(U, wait_pt(U));
+           fight_to(unit: U, to: go_pt(U)) for U in fpu_group if fpu_in and pgrp_ok(U) and m_chase_due(U, go_pt(U));
+           micro_note(unit: U, as: fpu_sent_to, at: fpu_goal) for U in fpu_group if fpu_in and pgrp_ok(U) and not fpu_sent(U)
+  priority P0
+  with     wait_pt(U: own_unit): point = dz_pt(U, uw_pt(U, fpu_rally_at(fpu_target)))
+           -- Towers hold the way to the push's gather point: a member without company waits where it stands.
+           pgrp_held(U: own_unit, P: point) tier remembered = P != none and not pgrp_ok(U) and tzone_metal(U, P) > 0
+           go_pt(U: own_unit): point = dz_pt(U, uw_pt(U, pt(U, goal_of(U))))
+           -- A push's goal inside a known outranging tower's reach moves to its edge, until the gathered push outweighs the tower.
+           pt(U: own_unit, P: point): point = (trk_pt(U, P) if P != none; P otherwise)
+           goal_of(U: own_unit): point = (noted(U, fpu_sent_to) if fpu_sent(U); fpu_goal otherwise)
+
+-- One gather point for every member, out of the target's reach, so split groups go in together.
+query fpu_rally_at(E: enemy): point tier remembered =
+    toward(enemy_pos(E, remembered), my_start(self), bar.fpu_rally_elmos)
+
+-- No chase: a member sent in keeps the goal it was given (noted as fpu_sent_to) for fpu_in_s, though the enemy moves on.
+query fpu_sent(U: own_unit): bool =
+    fpu_in and noted(U, fpu_sent_to) != none and noted_s(U, fpu_sent_to) <= min(task_gathered_s(fpu_task), bar.fpu_in_s)
+query field_push_keys(Pl: player): set(enemy) tier remembered = {E in {fpu_target} : E != none}
+
+define fpu_jfit(U: own_unit, E: enemy): bool tier remembered =
+    fpu_suit(U) and fpu_can(U, E)
+    and (fnt_lets(U, enemy_pos(E)) or key_of(task_of_unit(U), field_push) = E)  -- nobody turns round to join
+    and (unit_within(U, enemy_pos(E), bar.fpu_call_elmos)
+         or key_of(task_of_unit(U), field_push) = E and unit_within(U, enemy_pos(E), bar.fpu_call_elmos + bar.fpu_keep_elmos))
+
+-- A push's member goes in only with company: at least pgrp_n others beside it, or pgrp_metal of them. One that has
+-- gone in goes on.
+query pgrp_ok(U: own_unit): bool =
+    fpu_sent(U)
+    or count(pgrp_near) > bar.pgrp_n
+    or (sum over V in pgrp_near of type_of(V).cost) - type_of(U).cost >= bar.pgrp_metal
+  -- The field push's members near U, itself among them.
+  with     pgrp_near: set(own_unit) = {V in fpu_group : unit_within(V, pos(U), bar.pgrp_elmos)}

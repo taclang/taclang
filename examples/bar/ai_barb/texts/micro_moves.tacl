@@ -1,0 +1,64 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > unit_safety > micro_moves, ten times a second: against enemies with splash weapons our units keep apart,
+-- so one blast meets one unit.
+
+enum mk_clock { mk_step };  -- when a unit last took a spread step
+
+tactic micro_moves "the micro units step apart where an enemy's blast would meet two, ten times a second"
+  rules    P1
+  cycle    bar.micro_s
+  runs     mk_spread_out
+
+-- A unit in reach of a splash weapon steps away from its nearest mate while one blast would hit both. The conditions stand
+-- in order of cost: whether it retreats or dodges is the dearest and read last.
+rule mk_spread_out "a unit a splash weapon reaches steps away from its nearest mate until one blast meets one unit"
+  do       micro_step(unit: U, to: away_from(pos(U), step_off(U), max(bar.mk_step_min_elmos, step_len(U))))
+             for U in mr_units if spread_due(U) and mk_ready(U) and not mr_retreats(U) and not mr_dodges(U);
+           micro_stamp(unit: U, as: mk_step)
+             for U in mr_units if spread_due(U) and mk_ready(U) and not mr_retreats(U) and not mr_dodges(U)
+  -- A unit going at a long-range shooter (lg_ar_go) does not spread: the steps aside would hold it in the shells just
+  -- outside its own range. Nor does a unit that walks: ordered to move, not to fight, by its task or its own micro, or
+  -- stepping back.
+  with     spread_due(U: own_unit) = not gsa_off_m(U) and not lg_ar_go(U) and not walks(U) and spreads(U)
+             or og_foe(U) != none and not walks(U) and not fs_class(U)
+           step_off(U: own_unit): point tier seen = (enemy_pos(og_foe(U)) if og_foe(U) != none; pos(mk_crowd(U)) otherwise)
+           step_len(U: own_unit): elmos tier seen =
+             (og_keep(U) - dist(pos(U), enemy_pos(og_foe(U))) if og_foe(U) != none;
+              mk_spacing(U) - dist(pos(U), pos(mk_crowd(U)))  otherwise)
+           mk_ready(U: own_unit) = not micro_held(U) and micro_stamp_s(U, mk_step) * bar.mt_tenths >= bar.mk_gap_tenths_s
+           walks(U: own_unit) =
+             (back(U) or not U.idle and current_command(U) = task_move and command_at(U) != none
+                             and dist(pos(U), command_at(U)) > bar.mk_there_elmos and not strafes(U))
+           spreads(U: own_unit) =
+             mk_splasher(U) != none and mk_crowd(U) != none and dist(pos(U), pos(mk_crowd(U))) < mk_spacing(U)
+           -- A Gunslinger strafing round its enemy fights, though its order is a move: it keeps its gaps.
+           strafes(U: own_unit) = owned_by(U, own_gsm) and gsm_on_m(U) and (not gsm_hurt_m(U) or gsm_exempt(U))
+
+-- Nimble enough: a fast walker that turns fast, of a middle range. Vehicles turn too slowly, longer ranges are support.
+query arc_type(T: unit_type): bool =
+    T.speed * bar.one_s >= bar.arc_speed_min_elmos and lrs_turn_s(T) <= bar.arc_turn
+    and T.ground_range >= bar.arc_range_min_elmos and T.ground_range <= bar.arc_range_max_elmos
+
+-- The nearest enemy our long guns fire at, while the unit stands nearer to it than their blast allows, and that
+-- distance: never more than a share of its own range, so it goes on firing.
+-- Only the micro's own states carry what a unit aims at, so this is asked here, in the micro loop.
+query og_foe(U: own_unit): enemy tier seen =
+    argmin over E in {E in enemies_near(pos(U), og_keep(U)) : some V in og_guns : firing_at(V) = E} of dist(pos(U), enemy_pos(E))
+query og_keep(U: own_unit): elmos = min(bar.own_side_elmos, type_of(U).ground_range * bar.arc_share)
+-- our guns with the large blast that aim at an enemy now
+query og_guns: set(own_unit) =
+    {V in own(combat) : V.done and (type_is(type_of(V), vanguard) or type_is(type_of(V), fatboy))
+                        and firing_at(V) != none}
+
+-- The enemy with the largest blast that reaches it.
+query mk_splasher(U: own_unit): enemy tier seen =
+    argmin over E in {E in foes : mt_splash(enemy_type(E)) >= bar.mk_splash_min_elmos
+                       and in_reach_seen(pos(U), E, bar.mk_spread_reach_elmos)}
+    of bar.mk_splash_max_elmos - mt_splash(enemy_type(E))
+  with     foes: set(enemy) tier seen = {E in enemies_near(pos(U), type_of(U).ground_range + bar.mk_scan_elmos) : mr_armed(E)}
+
+-- The spacing that blast asks for.
+query mk_spacing(U: own_unit): elmos tier seen =
+    mt_splash(enemy_type(mk_splasher(U))) + type_of(U).radius + type_of(U).radius + bar.mk_spread_slack_elmos
+query mk_crowd(U: own_unit): own_unit =
+    argmin over O in {O in mr_units : O != U and dist(pos(U), pos(O)) < bar.mk_spread_look_elmos} of dist(pos(U), pos(O))

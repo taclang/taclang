@@ -1,0 +1,227 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- builder > spot_taking: taking metal spots outside the main queue: the quiet spots, one queued on a builder soon free,
+-- those the army cleared in the far half; and the notes on spots safe to rebuild, refused, lost, held or at sea.
+
+tactic spot_taking "the metal spots: one queued on a builder soon free, those the army cleared, the notes on lost, safe and sea spots"
+  rules    P3
+  runs     ssp_note, ssp_pick, ssp_keep, sj_again, sj_beside, soon_queue, ske_note, ske_take, sss_note, loss_note, rb_note
+
+-- On a small map one constructor works on the quiet metal spots, one after the other, and needs no escort there; until
+-- escort_until_s the others take an outer spot only with cover (escort_ok).
+-- ssp_quiet: a metal spot near which no armed land enemy was seen lately
+-- ssp_man: this constructor works on the quiet spots until it dies
+rule ssp_note "the metal spots with no armed enemy seen near them lately are noted on a small map"
+  when     ssp_on
+  do       mark ssp_quiet(S) for bar.sc_mark_s for S in {S in metal_spots() : quiet(S)}
+  tier     remembered
+  with     quiet(S: point) tier remembered = ssp_on
+             and not (some E in enemies_near(S, bar.esq_r_elmos) :
+                        enemy_type(E) != none and enemy_type(E).speed > 0 and enemy_type(E).dps > 0
+                        and not enemy_type(E).air and last_seen_s(E) <= bar.esq_quiet_s)
+rule ssp_pick "the constructor nearest a quiet spot is given the quiet spots, when none has them"
+  when     ssp_on and count(ssp_spots) > 0 and count(t1_cons) >= bar.ssp_from_n and count({B in t1_cons : ssp_man(B)}) = 0
+  do       mark ssp_man(U) for bar.forever_s
+             for U in {argmin over B in {B in t1_cons : type_of(B).speed > 0 and not type_of(B).air and not retreating(B)}
+                         of (min over S in ssp_spots of dist(pos(B), S))}
+-- ssp_held: this constructor has a quiet spot to take, or is on one: no other job takes it (read as a mark: cheap)
+-- Not energy_stalling: that holds for any store under a share of it with the pull above the income, and the constructor
+-- would come off every few seconds.
+rule ssp_keep "the quiet spots' constructor is held for them, not with the energy store empty"
+  when     ssp_on and not energy_empty
+  do       mark ssp_held(B) for bar.sc_mark_s
+             for B in {B in t1_cons : ssp_man(B) and (count(ssp_spots) > 0 or busy(B))}
+  with     busy(B: own_unit) = current_command(B) = task_build and command_type(B) != none
+             and (class_of(command_type(B)) = extractor or class_of(command_type(B)) = defence)
+
+-- A constructor on its way to an extractor alone, because another one was to build the spot's turret, builds the turret first
+-- itself once nobody else has it queued any more: that builder died, was driven off or took other work.
+-- Not at a sea spot in a known water weapon's reach (sss_bad): that spot waits.
+rule sj_again "a constructor on its way to an extractor builds the spot's turret first once nobody else is going to"
+  each     B in own(constructor) : sj_way(B) != none and not xt_queued(sj_way(B))
+                                   and not sss_bad(sj_way(B)) and sj_tf(B, sj_way(B))
+  do       build(unit: B, type: sj_tt(B, sj_way(B)), at: sj_tp(B, sj_way(B)), search: sj_search(B));
+           build(unit: B, type: command_type(B), at: command_at(B), queue: 1);
+           mark xt_sent(sj_way(B)) for bar.xt_hold_s;
+           mark sj_re(B) for bar.xt_hold_s  -- its orders were changed so: not again at once
+  priority P1
+
+-- One of our extractors without its turret, beside this constructor: its turret goes before every other job.
+goal sj_beside "a constructor beside an extractor of ours that has no turret builds the turret before it takes any other job"
+  each     B in {RX in ready_builders : not com_is(RX)} : sj_bare(B) != none
+  score    -dist(pos(B), sj_bare(B))
+  do       build(unit: B, type: sj_tt(B, sj_bare(B)), at: sj_tp(B, sj_bare(B)), search: sj_search(B));
+           mark xt_sent(sj_bare(B)) for bar.xt_hold_s
+  priority P0
+
+-- A constructor out in the field that stands idle is marked each think, so the mark's age tells how long it stands.
+-- cfe_idle: a constructor out stands idle (renewed each think: since() is how long)
+rule cfe_note "a constructor standing idle out in the field is noted, and for how long"
+  do       mark cfe_idle(B) for bar.think_s + bar.think_s for B in cfe_cons if cfo_open and B.idle and not cfe_home(B)
+
+-- A busy builder that is free in a few seconds gets the open spot beside it queued behind its job, when a free builder
+-- would reach it clearly later; the greatest saving first. The spot passes the queue's own tests, and its turret is
+-- queued with it, before or behind it (sj_tf, xt_behind).
+goal soon_queue "a builder about to finish its job gets the open spot beside it queued behind that job"
+  twin     com(V, P, com_build_s(V, option_of(V, metal_extractor)))
+  each     V in {RX in busy : not com_is(RX) and sj_bare(RX) = none}
+           for P in open_spots : dist(pos(V), P) <= bar.bmo_near_elmos and not op_tower_task(V, P)
+                                 and reach_ok(V, P) and escort_ok(V, P) and flc_job_ok(V, P) and bf_ok(P)
+                                 and mex_ok_for(V) and sx_spot_ok(P) and op_home_ok(V, P)
+                                 and co_ok(V, P)
+                                 and cj_ok(V, P)
+                                 and stk_esc_ok(V, P)
+                                 and not bd_leave(V, P)
+                                 and saving(V, P) > bar.soon_margin_s
+                                 and not sj_wait(V, P)
+  score    saving(V, P)
+  do       build(unit: V, type: xt_type_at(V, P), at: sj_tp(V, P), search: bar.task_search_elmos, queue: 1) if sj_tf(V, P);  -- the spot's turret before its extractor
+           build(unit: V, type: option_of(V, metal_extractor), at: P, queue: 1);
+           build(unit: V, type: xt_type_at(V, P), at: cf_place(V, xt_type_at(V, P), xt_pt(P), P, bar.xt_search_elmos), search: bar.task_search_elmos, queue: 1) if xt_behind(V, P) and dist(cf_place(V, xt_type_at(V, P), xt_pt(P), P, bar.xt_search_elmos), P) <= bar.tcap_elmos and not twd_wet(xt_type_at(V, P), cf_place(V, xt_type_at(V, P), xt_pt(P), P, bar.xt_search_elmos)) and fnc_fits(V, xt_type_at(V, P), xt_pt(P), P, bar.xt_search_elmos);  -- or its turret behind the extractor
+           mark tow_queued(V) for bar.tow_queued_s if xt_behind(V, P) and dist(cf_place(V, xt_type_at(V, P), xt_pt(P), P, bar.xt_search_elmos), P) <= bar.tcap_elmos and not twd_wet(xt_type_at(V, P), cf_place(V, xt_type_at(V, P), xt_pt(P), P, bar.xt_search_elmos)) and fnc_fits(V, xt_type_at(V, P), xt_pt(P), P, bar.xt_search_elmos);
+           mark xt_sent(P) for bar.xt_hold_s if xt_behind(V, P) or sj_tf(V, P);
+           mark spot_taken(P) for bar.spot_order_s
+  priority P1
+  with     busy: set(own_unit) = {V in soon_free : not V.idle}
+           -- The most seconds V saves over a free builder that would walk to the spot instead.
+           saving(V: own_unit, P: point): s =
+             (max over B in {B in ready_builders : B != V and move_domain(type_of(B)) = move_domain(type_of(V))
+                               and option_of(B, metal_extractor) != none
+                               and soon_eta(B, P) > soon_eta(V, P) + bar.soon_margin_s}
+                of soon_eta(B, P) - soon_eta(V, P)) else 0
+
+-- A metal spot in the enemy's half that our army stands at, with no enemy building left near it, counts as cleared for
+-- ske_clear_s: ske_take sends a builder there.
+rule ske_note "a spot in the enemy's half that our army cleared is marked"
+  do       mark ske_clear(S) for bar.ske_clear_s for S in wiped  -- army stood at this far-half spot, no enemy building near
+  -- The spots there that our force stands at, with no enemy building near.
+  with     wiped: set(point) tier remembered = ({S in metal_spots() :
+                                    force_near(S, bar.stk_cover_elmos) >= bar.stk_cover_metal
+                                    and dealt_near(S, bar.ske_clear_elmos, bar.ske_dealt_s) >= bar.ske_dealt_metal
+                                    and count({E in enemies_near(S, bar.ske_clear_elmos) : enemy_type(E) = none or enemy_type(E).speed <= 0}) = 0
+                                    and ske_far(S)} if ske_w_on;
+              ({S in metal_spots() : dist(S, far_side) < dist(S, my_start(self))
+                                    and force_near(S, bar.stk_cover_elmos) >= bar.stk_cover_metal
+                                    and count({E in enemies_near(S, bar.ske_clear_elmos) : enemy_type(E) = none or enemy_type(E).speed <= 0}) = 0}) otherwise)
+           ske_far(S: point) =
+             walk_dist(kind_type(pawn), far_side, S) != none and walk_dist(kind_type(pawn), my_start(self), S) != none
+             and walk_dist(kind_type(pawn), far_side, S) <= walk_dist(kind_type(pawn), my_start(self), S) * bar.ske_far_ratio
+
+-- An idle unarmed builder takes a spot in the enemy's half that our army cleared, with its escort or under our force's
+-- cover, once it has no open spot near; its tower goes up before or after the extractor, as sj_tf says.
+goal ske_take "an idle builder, escorted or covered, takes a spot in the enemy's half that our army cleared"
+  each     B in ready_builders : type_of(B).speed > 0 and type_of(B).dps <= 0
+                                 and option_of(B, metal_extractor) != none and not busy and sj_bare(B) = none and not ag_held(B)
+           for S in ske_spots : (m_escorted(B) and m_guards_of(B) > 0 or ske_covered(S)) and (not near_open(B, S) and real(S)) and reach_ok(B, S) and bf_ok(S)
+                         and sx_spot_ok(S)  -- this and the next: the build queue's own tests of a spot
+                         and soon_ok(B, S)
+                         and not sj_wait(B, S)
+  score    -dist(pos(B), S)
+  do       build(unit: B, type: option_of(B, metal_extractor), at: S) if not sj_tf(B, S);
+           build(unit: B, type: xt_type_at(B, S), at: sj_tp(B, S), search: bar.task_search_elmos) if sj_tf(B, S);  -- a lone constructor builds the turret first
+           build(unit: B, type: option_of(B, metal_extractor), at: S, queue: 1) if sj_tf(B, S);
+           mark xt_sent(S) for bar.xt_hold_s if sj_tf(B, S);
+           build(unit: B, type: xt_type(B), at: cf_place(B, xt_type(B), xt_pt(S), S, bar.xt_search_elmos), search: bar.task_search_elmos, queue: 1) if not sj_tf(B, S) and S in xt_bare_open and xt_can(B) and dist(cf_place(B, xt_type(B), xt_pt(S), S, bar.xt_search_elmos), S) <= bar.tcap_elmos and not twd_wet(xt_type(B), cf_place(B, xt_type(B), xt_pt(S), S, bar.xt_search_elmos)) and fnc_fits(B, xt_type(B), xt_pt(S), S, bar.xt_search_elmos);  -- an escorted one builds it after the extractor
+           mark tow_queued(B) for bar.tow_queued_s if not sj_tf(B, S) and S in xt_bare_open and xt_can(B) and dist(cf_place(B, xt_type(B), xt_pt(S), S, bar.xt_search_elmos), S) <= bar.tcap_elmos and not twd_wet(xt_type(B), cf_place(B, xt_type(B), xt_pt(S), S, bar.xt_search_elmos)) and fnc_fits(B, xt_type(B), xt_pt(S), S, bar.xt_search_elmos);  -- a tower is in its queue
+           mark xt_sent(S) for bar.xt_hold_s if S in xt_bare_open and xt_can(B);
+           mark spot_taken(S) for bar.spot_order_s;
+           mark ske_job(B) for bar.ske_job_s  -- escorted builder sent to a cleared far-half spot lately
+  priority P0
+  with     busy = count({V in own(constructor) : ske_job(V)}) >= max_now
+           -- The open spots marked cleared with no armed or unknown enemy near them.
+           ske_spots: set(point) tier remembered = ({S in ({S in open_spots : ske_clear(S)
+                                 and count({E in enemies_near(S, bar.ske_clear_elmos) : enemy_type(E) = none or enemy_type(E).dps > 0}) = 0}) : since(ske_clear(S)) <= life_s} if ske_w_on;
+              ({S in open_spots : ske_clear(S)
+                                 and count({E in enemies_near(S, bar.ske_clear_elmos) : enemy_type(E) = none or enemy_type(E).dps > 0}) = 0}) otherwise)
+           -- S is a far spot and the builder still has an open one near it: that one goes first.
+           near_open(B: own_unit, S: point) = dist(pos(B), S) > msc_qtf_r
+             and (some T in open_spots_for(B) : T != S and dist(pos(B), T) <= msc_qtf_r)
+           -- The spot is really cleared: our force stands there, or we just destroyed something there.
+           real(S: point) tier remembered =
+             ske_covered(S) or dealt_near(S, bar.ske_clear_elmos, bar.ske_dealt_s) >= bar.ske_kill_metal
+           -- how many far spots builders may take under escort at once
+           max_now: 1 = bar.cq_take_max
+           life_s: s = (owa_walk_s * bar.ske_clear_walks if owa_walk_s != none; bar.ske_clear_s otherwise)
+
+-- sub_hot: a submarine in contact reached this sea spot lately
+rule sub_note "a sea spot in a submarine's reach is marked, and the place of one at our own spots is noted"
+  when     as_foe_subs > 0
+  do       mark sub_hot(S) for bar.sub_hold_s for S in metal_spots() if wet_at(S) and sub_reaches(S);
+           micro_note(unit: our_com, as: sub_key, at: enemy_pos(at_ours, seen)) if our_com != none and at_ours != none
+  with     ours: set(point) = {S in metal_spots() : rbs_held(S) and wet_at(S)
+                                                    and dist(S, my_start(self)) < dist(S, far_side) * bar.rtk_mid_lo}
+           at_ours: enemy tier seen =
+             argmin over E in {E in enemies() : in_view(E) and enemy_type(E) != none and as_sub(enemy_type(E))
+                                 and (some S in ours : dist(enemy_pos(E), S) <= enemy_type(E).water_range + bar.sss_pad_elmos)}
+               of dist(enemy_pos(E), my_start(self))
+
+-- some fit ship of ours can look under water and shoot there: it may free a spot the enemy built at
+query sea_eyes_any: bool tier remembered =
+    some U in own(combat) : sea_fit_noted(U) and type_is(type_of(U), sonar_unit) and type_of(U).water_dps > 0
+
+-- A metal spot in the sea that a known water weapon reaches, or where we lost metal lately, is not open to a builder; nor
+-- one the enemy had a building at, until our sonar has looked, while we have a ship that can.
+-- sss_bad: sea spot in water weapon reach, near a recent loss or not looked at since the enemy built there
+rule sss_note "a sea spot under a water weapon, or where we lost lately, waits"
+  do       mark sss_bad(S) for bar.think_s + bar.think_s for S in metal_spots() if wet_at(S) and (sss_hot(S) or sub_waits(S) or sea_shut(S) and sea_eyes_any)
+  -- A known water weapon reaches the spot, or we lost metal near it lately.
+  with     sss_hot(S: point) tier remembered = count({E in enemies_near(S, bar.sss_scan_elmos) :
+                    enemy_type(E) != none and enemy_type(E).water_dps > 0
+                    and dist(enemy_pos(E), S) <= enemy_type(E).water_range + bar.sss_pad_elmos}) > 0
+             or lost_near(S, bar.sss_lost_elmos, bar.sss_lost_s) >= bar.sss_lost_metal
+
+-- A metal spot in the enemy's half where we lost much lately and have little power near is not built on for now. Marked
+-- once a think: read inside rb_wait_spots it would carry beats_queue over the step budget.
+rule loss_note "a metal spot in the enemy's half where we lost lately and our power is short is marked: it waits"
+  do       mark loss_at(S) for bar.sc_mark_s for S in metal_spots() if loss_hot(S)  -- a metal spot that waits
+  with     loss_hot(S: point) = lost_near(S, bar.loss_elmos, bar.loss_s) >= bar.loss_metal
+             and their_half(S)
+             and power_near(S, bar.rb_cover_elmos) < bar.rb_cover_power
+
+-- A spot whose extractor dies again and again is not rebuilt at once: after the second loss it waits, and later it is
+-- taken only with cover. An extractor's frame is no loss; a turret's frame lost at the spot is.
+-- rb_twice: it was lost twice: taken again only with cover
+-- rb_gone: ... and its loss was counted (one count a loss)
+-- rb_held: an extractor of ours stood on this spot lately
+-- rb_tf: a turret frame of ours stood at this spot lately
+rule rb_note "a spot whose extractor of ours is gone counts a loss; a second loss within rb_window_s makes it wait"
+  do       mark rb_lost2(S) for bar.rb_hold_s for S in metal_spots() if drop(S) and rb_lost1(S);  -- ... a second time: it waits
+           mark rb_twice(S) for bar.rb_twice_s for S in metal_spots() if drop(S) and rb_lost1(S);
+           mark rb_lost1(S) for bar.rb_window_s for S in metal_spots() if drop(S);  -- the spot's extractor was lost lately
+           mark rb_gone(S) for bar.rb_gone_s for S in metal_spots() if drop(S);
+           mark rb_held(S) for bar.rb_seen_s for S in metal_spots() if own_mex_at(S) and rbs_mex_done(S);
+           mark rb_tf(S) for bar.rb_seen_s for S in metal_spots() if some D in own(defence) : not D.done and at_spot(D, S)
+  priority P1
+  with     drop(S: point) = (rb_held(S) and not own_mex_at(S) or rb_tf(S) and not towered(S)) and not rb_gone(S)
+           -- A ground turret at the spot, finished or begun: a frame that was finished is no loss.
+           towered(S: point) = some D in own(defence) : at_spot(D, S)
+           at_spot(D: own_unit, S: point) = type_of(D).ground_range > 0 and dist(pos(D), S) <= bar.rb_tower_elmos
+
+-- Each think: the spots where a finished extractor of ours stands are marked held for rbs_held_s, and the held spots
+-- that are safe are marked for the rebuild.
+-- rbs_held: a finished extractor of ours stood on this spot lately
+-- rbs_at: the spot is safe this think (noted once a think by rbs_note)
+rule rbs_note "the spots of our finished extractors are remembered, and those safe to rebuild on are marked"
+  do       mark rbs_held(S) for bar.rbs_held_s for S in metal_spots() if rbs_mex_done(S);
+           mark rbs_at(S) for bar.sc_mark_s for S in metal_spots() if safe(S)
+  tier     remembered
+  -- Safe to rebuild on: we held S lately, it lies on our side or under a tower of ours, and no armed enemy seen lately and
+  -- no known enemy tower reaches it.
+  with     safe(S: point) tier remembered = rbs_held(S) and (home(S) or tower_cover(S) and not rb_twice(S))
+             and not foe_reach(S) and not tower_reach(S) and not sub_waits(S)
+           -- S lies clearly on our side of the map.
+           home(S: point) = dist(S, my_start(self)) < dist(S, far_side) * bar.rtk_mid_lo
+           tower_cover(S: point) = some T in own(defence) : T.done and type_of(T).dps > 0 and type_of(T).ground_range > 0
+                                      and dist(pos(T), S) <= type_of(T).ground_range + bar.rbs_cover_pad_elmos
+           foe_reach(S: point) tier remembered = some E in enemies_near(S, bar.rbs_foe_scan_elmos) :
+               armed_mover(E) and last_seen_s(E) <= bar.rbs_seen_s and in_reach(S, E, bar.rbs_foe_pad_elmos)
+           tower_reach(S: point) tier remembered = some E in enemies_near(S, bar.rbs_foe_scan_elmos) :
+               built_tower(E) and in_reach(S, E, bar.rbs_foe_pad_elmos)
+
+query ske_covered(S: point): bool = force_near(S, bar.stk_cover_elmos) >= bar.stk_cover_metal
+
+-- Where the bases are not far apart by the walk, a spot in the enemy's half counts as cleared only where we just
+-- destroyed something, "the enemy's half" is measured by the walk, and the mark lasts as long as some walks between the
+-- bases.
+query ske_w_on: bool = owa_walk_s != none and owa_walk_s < bar.ccs_far_s
+
+define their_half(P: point): bool = dist(P, far_side) < dist(P, my_start(self))

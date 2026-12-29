@@ -1,0 +1,270 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- builder > builder_safety: the builders' retreat and its release, the front builders' guard, leaving a lost fight,
+-- stops under threat.
+
+tactic builder_safety "the builders' safety: the retreat and its end, no job on insecure ground, stepping back from an enemy, stops under threat"
+  rules    P2
+  runs     alo_note, alo_bar, alo_drop, builder_retreat, keep_retreating, retreat_release, laz_leave, sf_b_leave,
+             flc_guard, rtr_note, jk_note, jk_kept_note, jk_free_note, bk_laz_leave, cs_stop, tw_stop
+
+-- A constructor out in the field that cannot reach our start from where it stands is marked each think. Without terrain
+-- neither search finds a place and none is marked. A construction ship is never marked: our start is on land and no
+-- ship reaches it.
+-- alo_stuck: this constructor cannot leave where it stands by itself (renewed each think)
+rule alo_note "a constructor that cannot reach our start from where it stands is marked"
+  do       mark alo_stuck(B) for bar.think_s + bar.think_s
+             for B in own(constructor) if B.done and not type_of(B).air and type_of(B).speed > 0
+                                          and not cxe_sea_con(B) and alone(B)
+  priority P0
+  with     alone(B: own_unit) = dist(pos(B), my_start(self)) > bar.alo_home_elmos
+             and area_point(type_of(B), pos(B), my_start(self), bar.alo_home_elmos) = none
+             and area_point(type_of(B), pos(B), pos(B), type_of(B).build_range) != none
+
+-- A turret such a constructor has not begun after alo_begin_s: the place is barred for alo_bar_s and the order taken out,
+-- so that the next place is taken (sj_tp).
+-- alo_wait: a turret ordered at this place is not begun (renewed each think: since() is how long)
+-- alo_barred: no stranded constructor's turret goes to this place
+rule alo_bar "a turret place not begun by a constructor that cannot leave is barred for a time"
+  do       mark alo_wait(command_at(B)) for bar.think_s + bar.think_s for B in alo_waits;
+           mark alo_barred(command_at(B)) for bar.alo_bar_s for B in alo_due
+  priority P1
+-- A rule of its own: where the airlift holds the constructor the stop is refused, and the place is barred all the same.
+rule alo_drop "the order for a barred turret place is taken out"
+  do       stop(unit: B) for B in alo_due
+  priority P1
+query alo_waits: set(own_unit) = {B in own(constructor) : alo_stuck(B) and current_command(B) = task_build
+    and command_type(B) != none and class_of(command_type(B)) = defence
+    and command_unit(B) = none and command_at(B) != none}
+query alo_due: set(own_unit) = {B in alo_waits : alo_wait(command_at(B)) and since(alo_wait(command_at(B))) >= bar.alo_begin_s}
+
+-- A constructor hit while below its retreat health (drawn per type) walks to the nearest factory, or to secure ground
+-- when the way there is insecure, to be repaired.
+-- retreating: builder retreats to a factory to be repaired
+rule builder_retreat "a constructor hit below its retreat health goes to the nearest factory, or secure ground, to be repaired"
+  each     B in own(constructor) : retreat_due(B)
+  do       move_to(unit: B, to: haven_of(B)); mark retreating(B) for bar.think_s + bar.think_s;
+           mark retreat_move(B) for bar.retreat_hold_s  -- move home was a retreat (stopped when recovered)
+  priority P0
+
+-- A retreating constructor stays out of the tasks until no threat reaches it, it is repaired or retreat_max_s is over;
+-- with few workers left, being home is enough.
+rule keep_retreating "a retreating constructor stays out of the tasks while an enemy threat reaches it and it is not repaired"
+  do       mark retreating(B) for bar.think_s + bar.think_s
+             for B in own(constructor) if retreating(B) and hp_share(B) < bar.repaired_share
+                                          and since(retreating(B)) < bar.retreat_max_s
+                                          and retreat_threat(B)
+                                          and not (workers <= bar.comm_workers_min
+                                                   and unit_within(B, haven_of(B), bar.haven_elmos))
+  with     retreat_threat(B: own_unit) = m_threat(pos(B)) > 0
+
+-- A constructor that recovered on its walk home is stopped, so it is idle and takes tasks again.
+rule retreat_release "a recovered constructor still walking home from its retreat is stopped, so it takes tasks again"
+  do       stop(unit: B)
+             for B in own(constructor) if retreat_move(B) and not retreating(B) and current_command(B) = task_move
+                                          and rel_ok(B)
+  -- The walk home may end: the front's guard does not hold it, and it does not stand insecure with secure ground to go to.
+  with     rel_ok(B: own_unit) =
+             not ((flc_held(B) and not jk_free(B)) or flc_builder(B) and not fl_secure(pos(B)) and fl_haven(pos(B)) != none)
+
+-- A Lazarus out on a reclaim that sees an armed enemy near steps back toward the nearest factory and is sent to no wreck
+-- for laz_left_s.
+-- laz_left: Lazarus that stepped back from a threat lately
+rule laz_leave "a Lazarus out on a reclaim that sees an armed enemy near steps back toward the nearest factory"
+  each     B in own_kind(lazarus) : leave_due(B)
+  do       move_to(unit: B, to: laz_back_to(B)); mark laz_left(B) for bar.laz_left_s
+  with     leave_due(B: own_unit) = B.done and now() >= bar.bg_rec_from_s and not laz_left(B)
+             and (current_command(B) = task_reclaim or laz_sent(B))
+             and dist(pos(B), haven_of(B)) > bar.laz_home_elmos
+             and laz_threat_near(pos(B), bar.laz_leave_elmos) and alo_walk(B, laz_back_to(B))
+
+-- An unarmed ground constructor away from home that sees an armed enemy, or an unknown radar blip, near it where our power
+-- does not outweigh the enemy's steps back toward the nearest factory.
+-- sf_b_left: constructor that stepped back from a threat lately
+rule sf_b_leave "a constructor our force does not cover steps back toward the nearest factory from an armed enemy or a blip near it"
+  each     B in own(constructor) : sf_b_due(B)
+  do       move_to(unit: B, to: laz_back_to(B)); mark sf_b_left(B) for bar.laz_left_s
+
+-- The front line that constructors do not cross, drawn from our scouting and our forces: one that is caught beyond it, or
+-- whose way leads there, comes back and waits before it takes work again.
+-- flc_held: a constructor stopped short of an insecure job: it waits (bar.fl_wait_s)
+rule flc_guard "a constructor whose job, way or place turned insecure goes to secure ground and waits"
+  each     B in own(constructor) : (flc_walk_bad(B) or flc_site_bad(B) or flc_out_bad(B) or flc_restop_bad(B))
+                                   and not isf_frame_keep(B) and alo_walk(B, stop_at(B))  -- none off its mesa: it works on
+  do       move_to(unit: B, to: stop_at(B)); mark flc_held(B) for hold_s(B)
+  priority P1
+  -- Where it stops: at the way's last secure point, else on the nearest secure ground.
+  with     stop_at(B: own_unit): point =
+             (fl_last_secure(pos(B), flc_job_at(B)) if flc_walk_bad(B) and fl_secure(fl_last_secure(pos(B), flc_job_at(B)));
+              fl_haven(pos(B)) otherwise)
+           -- An idle constructor that only left insecure ground waits less, so that it takes work again soon.
+           hold_s(B: own_unit): s =
+             (bar.flc_own_wait_s if flc_out_bad(B) and not flc_walk_bad(B) and not flc_site_bad(B) and not flc_restop_bad(B);
+              bar.fl_wait_s otherwise)
+
+-- A constructor that starts a retreat from fire notes the place it leaves, for rtr_keep.
+rule rtr_note "a constructor's retreat from fire notes the place it left"
+  do       micro_note(unit: B, as: rtr_at, at: pos(B))
+             for B in own(constructor) if retreat_move(B) and since(retreat_move(B)) <= bar.think_s
+  priority P3
+
+-- A constructor taken from its extractor job by flc_guard, builder_retreat, sf_b_leave or tw_stop notes the spot, so it goes
+-- back to that job (jk_back). The takers' own tests are read here, in the think their order goes out: the old build
+-- order still stands in that think, and a later retreat out of the first one's walk finds a move, not a build, and
+-- leaves the note as it is.
+rule jk_note "a constructor driven from its metal spot notes the spot, to go back to it"
+  do       micro_note(unit: B, as: jk_at, at: jk_job_spot(B))
+             for B in own(constructor) if jk_taken(B) and jk_job_spot(B) != none
+  priority P3
+  with     jk_taken(B: own_unit) = B.done and not com_is(B) and not unit_is(B, lazarus)
+             and (retreat_due(B) or sf_b_due(B) or tw_walk_hot(B)
+                  or ((flc_walk_bad(B) or flc_site_bad(B) or flc_out_bad(B) or flc_restop_bad(B)) and not isf_frame_keep(B)))
+
+-- The kept job and the sooner freeing are marked each think (two thinks, renewed), so ready_builders and the
+-- other readers pay a mark, not a search.
+-- jk_kept: a constructor with a kept metal-spot job (marked each think, jk_kept_note)
+-- jk_gave: one that stood idle out for cfe_idle_max_s with it could not begin it and gives it back (for as long as the
+-- note could live)
+rule jk_kept_note "a constructor with a kept metal-spot job is marked"
+  do       mark jk_kept(B) for bar.think_s + bar.think_s for B in own(constructor) if spot0(B);
+           mark jk_gave(B) for bar.jk_keep_s
+             for B in own(constructor) if cfe_idle(B)
+                                          and since(cfe_idle(B)) >= bar.cfe_idle_max_s and jk_noted_spot(B) != none
+  priority P3
+  -- The kept job: the noted spot while fresh, no finished extractor of ours there, no other builder on its way or at
+  -- work there (nobody's build queued at the spot or its turret), and no known enemy tower reaching it (flc_spot_ok);
+  -- nor a spot lost twice that waits.
+  with     spot0(B: own_unit) = jk_noted_spot(B) != none and not rbs_mex_done(jk_noted_spot(B))
+             and queued_at(jk_noted_spot(B), bar.tcap_elmos) = 0 and flc_spot_ok(jk_noted_spot(B))
+             and not (rb_twice(jk_noted_spot(B)) and jk_noted_spot(B) in rb_wait_spots)
+
+-- jk_free: a kept-job constructor freed sooner (marked each think, jk_free_note)
+rule jk_free_note "a kept-job constructor that is clear is marked free"
+  do       mark jk_free(B) for bar.think_s + bar.think_s for B in own(constructor) if jk_open0(B)
+  priority P3
+
+-- A Lazarus away from home flees an attack at once; the army's own repairers are left to their task.
+rule bk_laz_leave "a Lazarus out of its home that is hit or sees an armed enemy near steps back toward the nearest factory"
+  each     B in own_kind(lazarus) : laz_due(B)
+  do       move_to(unit: B, to: laz_back_to(B)); mark laz_left(B) for bar.laz_left_s
+  with     laz_due(B: own_unit) = (B.done and not laz_left(B) and dist(pos(B), haven_of(B)) > bar.laz_home_elmos
+             and (hit_s(B) < bar.bk_hit_s or laz_threat_near(pos(B), bar.bk_laz_elmos))) and not owned_by(B, own_rpt)
+             and alo_walk(B, laz_back_to(B))
+
+-- A builder still on its way to begin a factory at the outer place stops when danger comes near that place (fwd_acute);
+-- the next order puts the factory in the base.
+rule cs_stop "a builder walking to a factory at the outer place stops when that place is in acute danger"
+  twin     com
+  do       stop(unit: B) for B in {RX in own(constructor) + own(commander) : not com_is(RX)} if cs_walk_out(B)
+
+-- Free of it: a builder at its begun frame, one whose escort outmatches the threat, the commander in the centre
+-- (tw_walk_hot).
+rule tw_stop "a builder still walking to a tower build where seen enemy fire now reaches stops: the tower waits"
+  twin     com
+  do       stop(unit: B) for B in {RX in own(constructor) + own(commander) : not com_is(RX)} if tw_walk_hot(B)
+
+query retreat_share(B: own_unit): 1 =
+    draw uniform(bar.retreat_builder_min, bar.retreat_builder_max) once per type_of(B)
+
+-- Where a hurt builder goes: the nearest factory, or the nearest secure ground while the way there is insecure.
+-- A lightly hurt constructor with a kept job, or with an extractor job in this think, steps back short:
+-- to its nearest escort within jk_esc_elmos, else the nearest finished tower of ours within the same, else secure
+-- ground; below jk_hurt_share a retreat for repair comes first. The escorts are every kind of
+-- besc_guards, the trial_escort's member too, wherever it stands within that distance.
+query haven_of(B: own_unit): point =
+    haven_pt if haven_due and haven_pt != none;
+    fl_haven(pos(B)) if flc_builder(B) and not fl_secure_way(pos(B), fac)
+                        and fl_haven(pos(B)) != none;
+    fac otherwise
+  with     haven_pt: point = (pos(argmin over G in guard_set of dist(pos(G), pos(B)))
+                  if count(guard_set) > 0;
+              pos(argmin over D in {D in own(defence) : D.done and unit_within(D, pos(B), bar.jk_esc_elmos)} of dist(pos(D), pos(B)))
+                  if count({D in own(defence) : D.done and unit_within(D, pos(B), bar.jk_esc_elmos)}) > 0;
+              fl_haven(pos(B)) otherwise)
+           haven_due = not com_is(B) and not unit_is(B, lazarus) and class_of(type_of(B)) = constructor
+             and hp_share(B) >= bar.jk_hurt_share
+             and (jk_spot(B) != none or extractor_job)
+           fac: point = (pos(argmin over F in {F in own(factory) : F.done} of dist(pos(F), pos(B))) if finished_factories > 0;
+              my_start(self) otherwise)
+           guard_set: set(own_unit) =
+             {G in own(combat) : G.done and type_of(G).dps > 0 and unit_within(G, pos(B), bar.jk_esc_elmos)
+                                 and (m_guard(G, B)
+                                      or (G in oesc_set and opn_is_pr(G, B))
+                                      or (G in cxe_mine(B))
+                                      or (ctr_esc_b(B) != none and G = ctr_esc_b(B)))}
+           -- B has an extractor job in this think: its present build is an extractor, or an extractor is queued at a metal spot.
+           extractor_job = current_command(B) = task_build and command_type(B) != none
+             and (class_of(command_type(B)) = extractor
+                  or (queued_builds(B) > 0 and queue_end(B) != none
+                      and (some S in metal_spots() : dist(queue_end(B), S) <= bar.spot_elmos)))
+
+-- Reads hit_s, not a damage event: the host raises those in micro states only.
+query retreat_due(B: own_unit): bool =
+    B.done and not unit_is(B, construction_turret) and count(options(B)) > 0
+    and hp_share(B) < retreat_share(B) and not retreating(B)
+    and dist(pos(B), haven_of(B)) > bar.haven_elmos and alo_walk(B, haven_of(B))
+    and hit_s(B) < bar.mil_hit_window_s
+    and not isf_frame_keep(B)  -- it stays on an island factory's frame unless it would die
+
+-- One step toward the haven, not all the way: from home a Lazarus finds no wreck within its look.
+query laz_back_to(B: own_unit): point =
+    haven_of(B)                                       if unit_within(B, haven_of(B), bar.laz_back_elmos);
+    toward(pos(B), haven_of(B), bar.laz_back_elmos)   otherwise
+
+query sf_b_due(B: own_unit): bool =
+    now() >= sf_from and B.done and not sf_b_left(B) and not retreating(B)
+    and not isf_frame_keep(B)
+    and not flc_held(B)  -- the front's guard has it already
+    and type_of(B).dps = 0 and not type_of(B).air and count(options(B)) > 0
+    and not unit_is(B, lazarus) and not unit_is(B, construction_turret)
+    and dist(pos(B), haven_of(B)) > bar.laz_home_elmos
+    and (laz_threat_near(pos(B), bar.laz_leave_elmos) or blip_near)
+    and uncovered
+           and alo_walk(B, laz_back_to(B))
+  -- From sf_from on a constructor leaves when nothing of ours covers it, or too little for the enemies seen near
+  -- (uncovered); an unknown radar contact near it counts too (blip_near).
+  with     sf_from: s = bar.fl_from_s
+           blip_near tier seen = some E in enemies_near(pos(B), bar.fl_blip_elmos) : enemy_type(E) = none
+           uncovered tier seen = power_near(pos(B), bar.fl_cover_elmos) <= 0
+             or power_near(pos(B), bar.fl_cover_elmos) < bar.fl_beat * enemy_power_near(pos(B), bar.fl_threat_elmos)
+
+query flc_site_bad(B: own_unit): bool =
+    flc_moving(B) and in_build_range(B, flc_job_at(B)) and (not fl_secure(flc_job_at(B)) or pr_hot(flc_job_at(B)))
+    and fl_haven(pos(B)) != none
+
+-- A waiting constructor whose stop place turned insecure too is sent on.
+query flc_restop_bad(B: own_unit): bool =
+    flc_builder(B) and B.done and flc_held(B) and not retreating(B)
+    and fl_haven(pos(B)) != none
+    and (stop_place != none and not fl_secure(stop_place)
+         or B.idle and not fl_secure(pos(B)))
+  with     stop_place: point = (command_at(B) if current_command(B) = task_move)
+
+-- A builder walks to a tower's place under enemy fire and stops (tw_stop); not at a begun building, not with an escort that
+-- holds, not the commander in the centre.
+query tw_walk_hot(B: own_unit): bool =
+    (walking_to_build(B, defence) and tw_hot(command_at(B))
+    and not fkf_keep(B) and not besc_holds) and not (ctw_ok and class_of(type_of(B)) = commander and command_at(B) != none and ccs_target != none
+                      and dist(command_at(B), ccs_target) <= bar.xt_ctr_zone_elmos)
+  -- The escort outmatches the enemies whose fire reaches the builder's site: the builder does not stop for them.
+  with     besc_holds = besc_escorted(B) and foe_metal <= guard_metal * bar.besc_outmatch
+           foe_metal: metal tier remembered = (sum over E in {E in enemies_near(command_at(B), bar.tw_scan_elmos) :
+                              tw_foe(E) and in_reach(command_at(B), E, bar.tw_margin_elmos)}
+                of enemy_cost(E)
+                if command_at(B) != none;
+              0 otherwise)
+           guard_metal: metal = sum over G in besc_guards(B) of type_of(G).cost
+
+query cs_walk_out(B: own_unit): bool =
+    fwd_out and walking_to_build(B, factory)
+    and dist(command_at(B), outer_factory_place) <= bar.cs_place_elmos
+  with     fwd_out = fwd_hot(outer_factory_place)
+
+-- A healthy builder on an island factory well begun stays on it, whatever the front line's guard says.
+query isf_frame_keep(B: own_unit): bool =
+    B.done and isf_on_frame(B) and hp_share(command_unit(B)) >= bar.isf_frame_share and hp_share(B) >= bar.isf_frame_die_hp
+
+-- a builder on its way to build something of class K, not yet in build range
+define walking_to_build(B: own_unit, K: unit_class): bool =
+    B.done and not B.idle and current_command(B) = task_build
+    and command_type(B) != none and class_of(command_type(B)) = K and command_at(B) != none
+    and not in_build_range(B, command_at(B))

@@ -1,0 +1,611 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- builder > lift: the Stork service. Every constructor rides whenever that pays: the lift crew to the metal and vents
+-- no land vehicle reaches, the upgraders to rich extractors no walk leads to (builder_mex_up), every other one along a
+-- long way to its build. lft_storks Storks stand from the moment the aircraft plant does, more up to lft_storks_max
+-- while a rider waits; a lost one is replaced. The crew builds the extractor, then its tower (a small turret, then an
+-- Overwatch on an island a Beaver reaches too, elsewhere a Nettle), then a vent's plant when the economy carries it,
+-- and flies on.
+
+param bar.lft_geo_income: number metal;  -- the metal of a second's income
+
+enum  lft_noted { lftn_v1, lftn_v2, lftn_job,     -- on the commander the two vents; on a lifted constructor its place
+                  lftn_want, lftn_dest,           -- on a rider the place it wants to be at, the place it is flown to
+                  lftn_rjob,                      -- and where the build it was on stands (lft_rjob)
+                  lft_spot };                     -- where a rider's spell with an order it cannot reach began (lft_in)
+
+tactic lift "the Storks carry constructors to the metal and the vents no land vehicle reaches"
+  rules    P0
+  runs     lft_places, lft_places_vents, lft_flown, lft_note, lft_wish, lft_take, lft_plan, lft_work, lft_fly, lft_land, lft_set, lfe_keep, lfe_note, lfe_give, lfe_detour, lfe_take, lfe_pairing, lfe_fly, lfe_spots, lfe_bar
+
+-- ---- the places -------------------------------------------------------------------------------------------------------
+-- lft_at_spot: a place; lft_at_rich: a rich spot or one beside it; lft_at_bv: a Beaver comes there too
+rule lft_places "the metal spots no land vehicle reaches are marked once"
+  when     not lft_placed(my_start(self)) and count(lft_find) > 0
+  do       mark lft_at_rich(S) for bar.forever_s for S in lft_find if lft_rich_near(S);
+           mark lft_at_spot(S) for bar.forever_s for S in lft_find;
+           mark lft_at_bv(S) for bar.forever_s for S in lft_find if isl_beaver_reaches(S);
+           mark lft_placed(my_start(self)) for bar.forever_s
+
+-- The features come later than the terrain, so the vents have a rule of their own.
+rule lft_places_vents "the near and the far vent are noted on the commander"
+  when     not lft_vplaced(my_start(self)) and count(lft_vents) > 0
+  do       micro_note(unit: C, as: lftn_v1, at: lft_v1) for C in {our_com} if our_com != none;
+           micro_note(unit: C, as: lftn_v2, at: lft_v2) for C in {our_com} if our_com != none and lft_v2 != none;
+           mark lft_vplaced(my_start(self)) for bar.forever_s
+
+query lft_rich_near(S: point): bool = some R in ric_rich : dist(R, S) <= bar.lft_isl_elmos
+-- A place of the lift: no land vehicle reaches it; dry ground (no land constructor builds under water); not at the
+-- enemy's start.
+query lft_place(S: point): bool =
+    not mg_land_reaches(S) and ground_height(S) >= 0
+    and (mg_estart = none or dist(S, mg_estart) > bar.aj_foe_elmos) and not needs_plane(S)  -- those are the aircraft's
+
+query lft_find: set(point) = {S in metal_spots() : lft_place(S)}
+query lft_vents: set(feature) =
+    {F in features_near(map_centre, bar.lft_scan_elmos) : feature_metal(F) <= 0
+       and feature_energy(F) <= 0 and feature_type(F) = none and not their_half(feature_pos(F))
+       and not mg_land_reaches(feature_pos(F)) and not needs_plane(feature_pos(F))}
+query lft_vnoted: bool = our_com != none and noted(our_com, lftn_v1) != none
+query lft_v1: point =
+    noted(our_com, lftn_v1) if lft_vnoted;
+    feature_pos(F) if F != none
+  with F: feature = argmin over X in lft_vents of dist(feature_pos(X), my_start(self))
+query lft_v2: point =
+    noted(our_com, lftn_v2) if lft_vnoted;
+    feature_pos(F) if F != none and feature_pos(F) != lft_v1
+  with F: feature = argmax over X in lft_vents of dist(feature_pos(X), my_start(self))
+query lft_is_vent(P: point): bool = P = lft_v1 or P = lft_v2
+query lft_spots: set(point) = {S in metal_spots() : lft_at_spot(S)}
+query lft_vent_ps: set(point) = {P in {lft_v1} : P != none} + {P in {lft_v2} : P != none}
+
+-- ---- what a place still needs ----------------------------------------------------------------------------------------
+query lft_foe_mex(S: point): enemy tier remembered =
+    argmin over E in {E in enemies() : enemy_type(E) != none and class_of(enemy_type(E)) = extractor
+                                       and dist(enemy_pos(E), S) <= bar.spot_elmos}
+      of dist(enemy_pos(E), S)
+query lft_covered(S: point): bool tier remembered =
+    some E in enemies() : enemy_type(E) != none
+      and (enemy_type(E).speed = 0 and enemy_type(E).dps > 0 and dist(enemy_pos(E), S) <= enemy_type(E).ground_range
+           or af_fig_t(enemy_type(E)) and last_seen_s(E) <= bar.ad_mem_s and dist(enemy_pos(E), S) <= bar.lft_cover_elmos)
+-- A vent's plant is due while none stands: when the economy carries it, or it was promised or begun.
+query lft_geo_at(V: point): bool =
+    some X in own(energy_maker) : type_of(X).geo and X.done and dist(pos(X), V) <= bar.lft_geo_elmos
+query lft_geo_frame(V: point): own_unit =
+    argmin over X in {X in own(energy_maker) : type_of(X).geo and not X.done and dist(pos(X), V) <= bar.lft_geo_elmos}
+      of dist(pos(X), V)
+query lft_geo_t(B: own_unit): unit_type = argmin over T in {T in options(B) : T.geo and not T.water} of T.cost
+query lft_geo_now: bool =
+    energy_income(self) * bar.one_s >= bar.lft_geo_energy and energy_stock(self) >= energy_cap(self) * bar.lft_geo_store
+    and (metal_stock(self) >= bar.lft_geo_metal or metal_income(self) * bar.one_s >= bar.lft_geo_income)
+query lft_geo_ok: bool =
+    lft_geo_now and not lft_bad(my_start(self)) and (now() < bar.lft_geo_to_s or abl_t2)
+query lft_vent_due(V: point): bool =
+    V != none and not lft_geo_at(V) and (lft_geo_ok or lft_go(V) or lft_geo_frame(V) != none)
+-- Open: no extractor of ours (an enemy one only while no enemy tower or fighter covers it); or a vent's plant that is
+-- due. A spot left out (lft_out, lft_set below) is neither open nor wants a tower.
+query lft_open(P: point): bool =
+    lft_vent_due(P) and not lft_out(P) if lft_is_vent(P);
+    not lft_out(P) and not rbs_mex_done(P) and (lft_foe_mex(P) = none or not lft_covered(P)) otherwise
+
+-- A place a Construction Aircraft has: one was sent there lately, is ordered there, or is on its tower's job.
+query aca_on(P: point): bool =
+    aca_sent(P)
+    or (some B in aca_units : command_at(B) != none and dist(command_at(B), P) <= bar.spot_elmos
+                              or rs_job(B) and rs_at_of(B) != none and dist(rs_at_of(B), P) <= bar.spot_elmos)
+
+-- An island's small spot: beside a rich one that a Beaver reaches too.
+query lft_isl_small(S: point): bool =
+    lft_at_bv(S) and not (S in ric_rich) and (some R in ric_rich : lft_at_bv(R) and dist(R, S) <= bar.lft_isl_elmos)
+-- Towers: beside each new extractor one, before the constructor leaves, so no spot stands without one. On an island a
+-- Beaver reaches: both extractors, the small spot's with its Beamer, then the Overwatch at the rich one (lft_ow_1st) as
+-- the last work; it comes before the small spot when an enemy is near (lft_hot). On the high ground the small turret,
+-- then a Nettle: when no free spot of the plan is left that it could take (lft_ow_time), or an armed enemy other than a
+-- scout was seen near lately (lft_hot). Where another tower stood at the rich spot first, the Overwatch follows from
+-- tcap_until_s: before it the cap refuses a second ground tower at an extractor (tcap_keep). A vent's Nettle comes with
+-- its plant.
+query lft_built(S: point): bool = lft_geo_at(S) if lft_is_vent(S); rbs_mex_done(S) otherwise
+query lft_turret(S: point): bool =
+    some D in own(defence) : D.done and fnc_tower_t(type_of(D)) and dist(pos(D), S) <= bar.lft_rl_near_elmos
+query lft_sentry_due(S: point): bool =
+    not lft_is_vent(S) and rbs_mex_done(S) and not lft_turret(S) and not lft_out(S) and (lft_hot(S) or not lft_ow_1st(S))
+query lft_big_wanted(S: point): bool =
+    not lft_isl_small(S)
+    and not (some D in own(defence) : D.done
+                        and (lft_at_bv(S) and unit_is(D, overwatch) and dist(pos(D), S) <= bar.lft_isl_elmos
+                             or not lft_at_bv(S) and unit_is(D, nettle) and dist(pos(D), S) <= bar.lft_rl_near_elmos))
+-- The Overwatch is S's first tower (lft_ow_1st, noted by lft_note, also before the extractor stands): the island has none
+-- yet, and its place beside the spot keeps the gap to other towers.
+query lft_ow_may(S: point): bool =
+    lft_at_bv(S) and lft_big_wanted(S) and not lft_turret(S) and lft_ow_ok(lft_ow_by(S))
+query lft_threat(S: point): bool tier remembered =
+    some E in enemies() : enemy_type(E) != none and enemy_type(E).dps > 0
+      and not type_is(enemy_type(E), role_enemy_scout) and last_seen_s(E) <= bar.lft_ow_mem_s
+      and dist(enemy_pos(E), S) <= bar.lft_isl_elmos
+query lft_big_due(S: point): bool =
+    lft_built(S) and lft_big_wanted(S) and not lft_out(S)
+    and (lft_tower_frame(S) != none  -- a begun one is finished, whatever called for it
+         or (lft_is_vent(S) or lft_ow_time(my_start(self)) or lft_hot(S) or lft_at_bv(S))
+            and (not lft_at_bv(S) or lft_ow_1st(S) or xt_typ_live and lft_ow_at(S) != none))
+query lft_tower_due(S: point): bool = lft_sentry_due(S) or lft_big_due(S)
+
+-- The frame of the turret that is due: the Overwatch stands a gap off its spot, so it is looked for over the island.
+query lft_frame_fits(D: own_unit, S: point): bool =
+    fnc_tower_t(type_of(D)) and dist(pos(D), S) <= bar.lft_rl_near_elmos if lft_sentry_due(S);
+    unit_is(D, overwatch) and dist(pos(D), S) <= bar.lft_isl_elmos if lft_at_bv(S) and not lft_isl_small(S);
+    unit_is(D, nettle) and dist(pos(D), S) <= bar.lft_rl_near_elmos otherwise
+query lft_tower_frame(S: point): own_unit =
+    argmin over D in {D in own(defence) : not D.done and lft_frame_fits(D, S)} of dist(pos(D), S)
+-- The small turret is the Sentry; a Beamer at an island's small spot and once new Sentries are over
+-- (xt_typ_keep).
+query lft_small_t(B: own_unit, S: point): unit_type =
+    xt_bmr(type_of(B)) if (xt_typ_live or lft_isl_small(S)) and xt_bmr(type_of(B)) != none;
+    option_of(B, sentry) otherwise
+query lft_tower_t(B: own_unit, S: point): unit_type =
+    rs_hlt_t if lft_sentry_due(S) and lft_ow_1st(S);
+    lft_small_t(B, S) if lft_sentry_due(S);
+    rs_hlt_t if lft_at_bv(S);
+    option_of(B, nettle) otherwise
+-- The first tower towards the enemy's start, a Nettle right beside the spot; an Overwatch after another tower at
+-- lft_ow_at.
+query lft_ow_by(S: point): point = build_place(rs_hlt_t, toward(S, mg_estart, bar.lft_hlt_elmos), bar.lft_place_elmos)
+query lft_tower_at(B: own_unit, S: point): point =
+    lft_ow_by(S) if lft_ow_1st(S) and not lft_turret(S);
+    lft_ow_at(S) if not lft_sentry_due(S) and lft_at_bv(S);
+    build_place(lft_tower_t(B, S), toward(S, mg_estart, bar.lft_hlt_elmos), bar.lft_place_elmos) otherwise
+-- That Overwatch a Fatboy shell's gap (fnc_gap, builder's fnc_keep refuses a nearer one) from the Sentry and any other
+-- tower: behind the spot, else to a side; none where the island has no such place.
+query lft_ow_try(S: point, R: elmos, A: 1): point =
+    build_place(rs_hlt_t, arc_point(S, mg_estart, R, A), bar.lft_place_elmos)
+query lft_ow_ok(P: point): bool = P != none and not fnc_crowd(P)
+query lft_ow_at(S: point): point =
+    B if lft_ow_ok(B);
+    L if lft_ow_ok(L);
+    Q if lft_ow_ok(Q);
+    none otherwise
+  with B: point = lft_ow_try(S, fnc_step - bar.lft_hlt_elmos + bar.lft_place_elmos, bar.lft_half_deg)
+       L: point = lft_ow_try(S, fnc_step + bar.lft_place_elmos, bar.lft_quarter_deg)
+       Q: point = lft_ow_try(S, fnc_step + bar.lft_place_elmos, bar.lft_quarter_deg + bar.lft_half_deg)
+
+-- ---- the notes of a think ---------------------------------------------------------------------------------------------
+-- lft_openm, lft_towm: the place is open, wants its tower (noted each think, read by the queries below)
+-- lft_go: a constructor was sent to build this vent's plant; lft_bad: the plant's condition did not hold lately
+-- lft_took: the lift has taken this constructor; lft_down: let go; lft_idle: it has no place; lft_free: it waits for a
+-- ride with no Stork on its way; lft_dud: a Stork flying to one who needs no ride
+-- lft_rid: held by the lift for a ride (renewed while a Stork flies for it or carries it); lft_was: it was carried a
+-- moment ago; lft_done: it was set down a moment ago; lft_rjob: the build it was on, given again once it is down;
+-- lft_shut_ride: it is carried out of where it was shut in (lft_shut)
+-- lft_want: a rider that may be flown now (lft_wish), lft_want_rich: a crew member to a rich place, lft_want_up: an
+-- upgrader to a rich extractor, lft_want_must: a ride that is one; lft_ride_waits: a rider waits and no Stork is free
+-- esr_cut: it was carried once; esr_off: a Stork is on its way to it, carries it, or set it down where no land unit
+-- gets to. Its escorts on the ground are released (lib_escort, military_escort).
+-- esr_let: a fighter released so: a raider of the army, no builder's guard again (m_to_guard): a guard of one at home stands
+rule lft_note "what the places and the riders need, the plant's condition, who is let go, a Stork's loss known"
+  do       -- a Stork stood or was begun: factory_air_line replaces a lost one while the enemy's pressure silences the plant
+           mark lft_had(my_start(self)) for bar.forever_s if not lft_had(my_start(self)) and count(own_kind(stork)) > 0;
+           mark lft_bad(my_start(self)) for bar.lft_geo_hold_s if not lft_geo_now;
+           mark lft_free(U) for bar.lft_gap_s for U in lft_crew if lft_strand(U);
+           mark lft_dud(T) for bar.lft_gap_s for T in lft_stale;
+           -- not a spot the escort's danger shuts (lfe_shut), that is to be attacked first (lfd_first) or that a
+           -- Construction Aircraft has (aca_on)
+           mark lft_openm(P) for bar.lft_note_s for P in lft_spots + lft_vent_ps
+             if lft_open(P) and not lfe_shut(P) and not lfd_first(P) and not aca_on(P);
+           mark lft_towm(S) for bar.lft_note_s for S in lft_spots + lft_vent_ps
+             if lft_tower_due(S) and not lfe_shut(S) and not lfd_first(S) and not aca_on(S);
+           -- the big towers' time: an enemy near a spot that lacks its one; no free spot left (from the second think
+           -- on, when the open places are noted)
+           mark lft_hot(S) for bar.lft_note_s for S in lft_spots if (rbs_mex_done(S) or lft_at_bv(S)) and lft_big_wanted(S) and lft_threat(S);
+           mark lft_ow_1st(S) for bar.lft_note_s for S in lft_spots if lft_ow_may(S);
+           mark lft_ow_time(my_start(self)) for bar.lft_gap_s
+             if lft_looked(my_start(self))
+                and not (some P in lft_spots : lft_openm(P) and not rbs_mex_done(P) and lft_way(my_start(self), P)
+                                             and not (some V in lft_crew : lft_at(V) != none and lft_at(V) = P));
+           mark lft_looked(my_start(self)) for bar.forever_s;
+           mark lft_go(lft_at(U)) for bar.forever_s
+             for U in lft_crew if lft_at(U) != none and lft_is_vent(lft_at(U)) and lft_geo_ok;
+           -- no place and no vent to wait for: let go once it can walk home by itself
+           mark lft_down(U) for bar.forever_s
+             for U in lft_crew if carrier(U) = none and lft_idle(U) and not lft_waits(U) and lft_walks(U, my_start(self));
+           mark lft_rid(U) for bar.lft_note_s
+             for U in lft_riders if lft_rid(U) and (carrier(U) != none or lft_coming(U));
+           mark lft_shut_ride(U) for bar.lft_note_s
+             for U in lft_riders if lft_shut_ride(U) and (carrier(U) != none or lft_coming(U));
+           mark lft_was(U) for bar.lft_note_s for U in lft_riders if carrier(U) != none;
+           -- how long a rider has stood with an order it cannot reach from where it stands (lft_shut)
+           mark lft_in(U) for bar.sc_mark_s for U in lft_riders if lft_unreached(U) and (not lft_in(U) or not lft_moved(U));
+           micro_note(unit: U, as: lft_spot, at: pos(U)) for U in lft_riders if not lft_in(U) or lft_moved(U);
+           mark esr_cut(U) for bar.forever_s for U in lft_riders if carrier(U) != none;
+           mark esr_let(U) for bar.forever_s
+             for U in own(combat) if (some B in lft_carried : m_guard(U, B) or opn_pair_of(U, B));
+           mark esr_off(U) for bar.think_s + bar.think_s for U in lft_riders if lft_coming(U) or esr_away(U);
+           -- a pick-up the lift itself breaks off is not asked again in the same rhythm
+           mark lft_again(command_unit(T)) for bar.lft_again_s for T in lft_stale;
+           mark lft_rjob(U, lft_rtype(U)) for bar.lft_note_s for U in lft_riders if lft_riding(U) and lft_rtype(U) != none;
+           mark lft_ride_waits(my_start(self)) for bar.lft_gap_s if lft_pick != none and count(lft_free_storks) = 0;
+           mark lft_has_free(my_start(self)) for bar.lft_gap_s if count(lft_free_storks) > 0;
+           -- its loss is remembered as an aircraft's: the way it was lost on is kept off (lib_air, air_loss)
+           mark air_mine(T) for bar.forever_s for T in own_kind(stork) if not air_mine(T)
+
+-- ---- the constructors -------------------------------------------------------------------------------------------------
+query lft_crew: set(own_unit) = {U in own(constructor) : U.done and lft_took(U) and not lft_down(U)}
+query lft_crew_has(U: own_unit): bool = lft_took(U) and not lft_down(U)
+query lft_member(U: own_unit): bool = lft_crew_has(U) and not rp_booked(U)
+query lft_riding(U: own_unit): bool = lft_rid(U) and not lft_done(U)
+
+-- On its way: a load order a moment ago, or a Stork whose order's target it is.
+query lft_coming(U: own_unit): bool =
+    lft_sent(U)
+    or (some T in own_kind(stork) : T.done and (command_unit(T) = U or lfe_tried(T) and lfe_ride(T, U)))  -- also round
+query esr_away(U: own_unit): bool =
+    (carrier(U) != none or esr_cut(U) and not mg_land_reaches(pos(U)))
+-- It waits for a ride, no Stork is on its way and none is free that may fly it: free for the normal jobs around it.
+-- lft_note marks it each think (lft_free): many builder loops read lft_held, too many for the query itself.
+query lft_strand(U: own_unit): bool =
+    carrier(U) = none and not lft_coming(U) and (lft_has(U) and not lft_near(U, lft_at(U)) or lft_goes_home(U))
+    and not (count(lft_free_storks) > 0 and lft_want(U))
+-- Held by the lift (also read by builder_build_job: high priority, no wait for energy; and by the escorts).
+query lft_held(U: own_unit): bool = lft_riding(U) or lft_member(U) and not lft_free(U)
+-- Nothing is ordered of a Beaver the lift has taken (the shipyard goes to another), but while it is free as above.
+query lft_takes(B: own_unit): bool = lft_riding(B) or lft_crew_has(B) and not lft_free(B)
+
+-- Free to be taken: a Construction Vehicle, or a Beaver while another one stands or the shipyard is begun; on land, on
+-- no frame, at no work that matters.
+query lft_cand: set(own_unit) =
+    {U in own(constructor) : U.done and (unit_is(U, armada_construction_vehicle) or unit_is(U, beaver) and lft_spare(U))
+                             and not lft_took(U) and not energizer(U) and not rs_job(U) and carrier(U) = none
+                             and not (command_unit(U) != none and not command_unit(U).done) and not lft_riding(U) and not mxu_plant(U)
+                             and not lft_here_work(U) and not ag_held(U)
+                             and free_for(U, own_lft) and mg_land_reaches(pos(U))}
+query lft_spare(B: own_unit): bool =
+    (some V in own(constructor) : V != B and V.done and unit_is(V, beaver) and not lft_takes(V))
+    or (some F in own(factory) : type_of(F).water and not ap_type_is(type_of(F)))
+
+rule lft_take "a free Stork and an open place: the free constructor nearest the Stork is taken, at most lft_crew_n"
+  when     lft_take_due
+  do       mark lft_took(N) for bar.forever_s;
+           mark lft_fresh(my_start(self)) for bar.lft_gap_s;  -- it is wanted a think later (lft_wish): no other goes first
+           stop(unit: N);
+           micro_note(unit: N, as: lftn_job, at: P) if P != none
+  with     N: own_unit = lft_new
+           P: point = lft_best(lft_new)
+
+query lft_take_due: bool =
+    count(lft_free_storks) > 0 and count(lft_crew) < min(count({T in own_kind(stork) : T.done}), bar.lft_crew_n)
+    and lft_any_open and lft_new != none
+query lft_any_open: bool =
+    some P in lft_spots + lft_vent_ps :
+      lft_openm(P) and not (some V in lft_crew : lft_at(V) != none and lft_at(V) = P) and lft_way(my_start(self), P)
+
+query lft_new: own_unit = argmin over U in lft_cand of dist(pos(U), pos(lft_stork))
+
+-- ---- its place --------------------------------------------------------------------------------------------------------
+query lft_at(U: own_unit): point = noted(U, lftn_job)
+query lft_walks(U: own_unit, P: point): bool = reachable_near(type_of(U), pos(U), P, type_of(U).build_range)
+-- A place it works without a ride: one it can build from where it stands, also on a cell the host finds no way from, or
+-- one it can walk to; a Beaver, which swims anywhere, only a near one.
+query lft_near(U: own_unit, P: point): bool =
+    in_build_range(U, P) or lft_walks(U, P) and (not unit_is(U, beaver) or dist(pos(U), P) <= bar.lft_fly_elmos)
+-- Another one's place, or its own that wants nothing more (the note of a think may still name it).
+query lft_taken(U: own_unit, P: point): bool =
+    (some V in lft_crew : V != U and lft_at(V) != none and lft_at(V) = P)
+    or lft_at(U) != none and lft_at(U) = P and not lft_wants(P)
+query lft_wants(P: point): bool = lft_open(P) or lft_tower_due(P)
+query lft_has(U: own_unit): bool = lft_at(U) != none and lft_wants(lft_at(U)) and not lft_idle(U)
+-- It waits up there for a vent's plant to become due.
+query lft_waits(U: own_unit): bool =
+    some P in lft_vent_ps : not lft_geo_at(P) and lft_near(U, P) and not lft_taken(U, P)
+
+-- The next place to fly to: the islands' rich spots (a Beaver reaches them; so each island has its constructor early),
+-- the other rich spots, the plain spots, the vents, then a spot left that wants a tower; in each the nearest to our start.
+query lft_best(U: own_unit): point =
+    I else R else S else V
+    else (argmin over P in {P in lft_spots : lft_towm(P) and lft_tower_due(P) and not lft_taken(U, P) and lft_way(pos(U), P)}
+      of dist(P, my_start(self)))
+  with V: point = argmin over P in {P in lft_vent_ps : lft_openm(P) and not lft_taken(U, P) and lft_way(pos(U), P)}
+                    of dist(P, my_start(self))
+       I: point = argmin over P in {P in lft_spots : lft_openm(P) and not rbs_mex_done(P) and lft_at_bv(P)
+                                                    and spot_worth(P) >= ric_ref * bar.ric_rich_k and not lft_taken(U, P)
+                                                    and lft_way(pos(U), P)} of dist(P, my_start(self))
+       R: point = argmin over P in {P in lft_spots : lft_openm(P) and not rbs_mex_done(P) and lft_at_rich(P)
+                                                    and not lft_taken(U, P) and lft_way(pos(U), P)}
+                    of dist(P, my_start(self))
+       S: point = argmin over P in {P in lft_spots : lft_openm(P) and not rbs_mex_done(P) and not lft_taken(U, P)
+                                                    and lft_way(pos(U), P)} of dist(P, my_start(self))
+-- Its place: the extractor it has while it can walk there, then that spot's first tower; else the nearest open spot it walks
+-- to, then a tower wanted there, then a vent due; else the one it was to fly to, or the next one.
+query lft_job(U: own_unit): point =
+    lft_at(U) if lft_at(U) != none and lft_open(lft_at(U)) and (carrier(U) != none or lft_near(U, lft_at(U)));
+    none if carrier(U) != none;
+    lft_at(U) if lft_at(U) != none and lft_sentry_due(lft_at(U)) and lft_near(U, lft_at(U));
+    (lft_walk_open(U) else lft_walk_tower(U) else V
+     else (lft_at(U) if lft_at(U) != none and lft_open(lft_at(U)) and not lfe_shut(lft_at(U)) and not lfd_first(lft_at(U)) and not lft_taken(U, lft_at(U));
+           lft_best(U) otherwise)) otherwise
+  with V: point = argmin over P in {P in lft_vent_ps : lft_openm(P) and lft_near(U, P) and not lft_taken(U, P)}
+                    of dist(pos(U), P)
+-- Within walking reach: the next spot without its extractor (not the one it has), then the nearest that wants a tower.
+-- Its own place is asked directly: the note of the think before does not yet know an extractor just finished.
+query lft_walk_open(U: own_unit): point =
+    argmin over P in {P in lft_spots : lft_openm(P) and not rbs_mex_done(P) and lft_near(U, P) and not lft_taken(U, P)}
+      of dist(pos(U), P)
+query lft_walk_tower(U: own_unit): point =
+    argmin over P in {P in lft_spots : (lft_towm(P) or lft_at(U) != none and lft_at(U) = P) and lft_tower_due(P)
+                                       and lft_near(U, P) and not lft_taken(U, P)}
+      of dist(pos(U), P)
+-- A tower is begun at its place: the spot's first at once; another when no extractor is left to build in reach and
+-- this place is the tower's first.
+query lft_tower_turn(U: own_unit): bool =
+    lft_at(U) != none and lft_sentry_due(lft_at(U)) or lft_walk_open(U) = none and lft_walk_tower(U) = lft_at(U)
+
+-- All three constructors (lft_crew_n) every think, but not one a Stork is coming for; never one place for two.
+rule lft_plan "each constructor of the lift keeps its place or gets the next one"
+  when     lft_replan != none
+  do       micro_note(unit: R, as: lftn_job, at: P) if P != none;
+           mark lft_idle(R) for bar.lft_note_s if P = none;
+           micro_note(unit: S, as: lftn_job, at: Q) if S != none and Q != none and Q != P;
+           mark lft_idle(S) for bar.lft_note_s if S != none and Q = none;
+           micro_note(unit: T, as: lftn_job, at: Z) if T != none and Z != none and Z != P and Z != Q;
+           mark lft_idle(T) for bar.lft_note_s if T != none and Z = none
+  with     R: own_unit = lft_replan
+           P: point = lft_job(lft_replan)
+           S: own_unit = lft_replan2
+           Q: point = lft_job(lft_replan2)
+           T: own_unit = lft_replan3
+           Z: point = lft_job(lft_replan3)
+
+query lft_awaits(U: own_unit): bool = lft_coming(U) and lft_at(U) != none and not lft_near(U, lft_at(U))
+query lft_replan: own_unit =
+    argmin over U in {U in lft_crew : not lft_awaits(U)} of dist(pos(U), my_start(self))
+query lft_replan2: own_unit =
+    argmin over U in {U in lft_crew : U != lft_replan and not lft_awaits(U)} of dist(pos(U), my_start(self))
+query lft_replan3: own_unit =
+    argmin over U in {U in lft_crew : U != lft_replan and U != lft_replan2 and not lft_awaits(U)}
+      of dist(pos(U), my_start(self))
+
+-- ---- the work and the rides -------------------------------------------------------------------------------------------
+-- lft_flying: this Stork was sent to fetch; lft_sent: a load order a moment ago, for this Stork and this rider (the
+-- order lag); lft_active: this Stork flew or carried lately; lfe_ride: this Stork flies for this rider
+rule lft_flown "a Stork that flew or carried a moment ago"
+  do       mark lft_active(T) for bar.lft_wait_s for T in own_kind(stork) if not T.idle or count(cargo(T)) > 0
+
+rule lft_work "the lift holds its riders and Storks; the crew builds what its places want"
+  when     count(lft_mine) > 0
+
+  claims   unit(lft_mine, as: own_lft, hold: bar.air_hold_s)
+  do       -- a Stork on its way to one who needs no ride any more is stopped: free for the next
+           stop(unit: T) for T in lft_duds;
+           -- the rider stands still once its Stork is about to load it (not before: its work goes on)
+           stop(unit: U) for U in lft_riders
+             if lft_held(U) and carrier(U) = none and not U.idle and not lft_here_work(U) and lft_arriving(U);
+           -- a set-down that failed is given again
+           unload(unit: carrier(U), at: lft_drop(U, lft_carry_to(U))) for U in lft_carried if carrier(U) in lft_idle_storks;
+           -- with no ride waiting, a Stork idle and empty for lft_wait_s flies home, inside our anti-air
+           move_to(unit: T, to: my_start(self)) for T in lft_homing;
+
+           -- at the place: the enemy's extractor reclaimed, ours built, its tower, a vent's plant
+           reclaim(unit: U, enemy: lft_foe_mex(lft_at(U)))
+             for U in lft_acting if lft_foe_mex(lft_at(U)) != none and not (not U.idle and current_command(U) = task_reclaim);
+           build(unit: U, type: option_of(U, metal_extractor), at: lft_at(U))
+             for U in lft_acting if not lft_is_vent(lft_at(U)) and not rbs_mex_done(lft_at(U))
+                                    and lft_foe_mex(lft_at(U)) = none and not lft_busy(U, lft_at(U));
+           assist(unit: U, target: lft_tower_frame(lft_at(U)))
+             for U in lft_acting if lft_tower_turn(U) and lft_tower_frame(lft_at(U)) != none
+                                    and not lft_busy(U, pos(lft_tower_frame(lft_at(U))));
+           build(unit: U, type: lft_tower_t(U, lft_at(U)), at: lft_tower_at(U, lft_at(U)), search: bar.lft_place_elmos)
+             for U in lft_acting if lft_tower_turn(U) and lft_tower_due(lft_at(U)) and lft_tower_frame(lft_at(U)) = none
+                                    and not lft_busy(U, lft_tower_at(U, lft_at(U)));
+           assist(unit: U, target: lft_geo_frame(lft_at(U)))
+             for U in lft_acting if lft_is_vent(lft_at(U)) and lft_geo_frame(lft_at(U)) != none
+                                    and not lft_busy(U, lft_at(U));
+           build(unit: U, type: lft_geo_t(U), at: lft_at(U))
+             for U in lft_acting if lft_is_vent(lft_at(U)) and lft_geo_frame(lft_at(U)) = none
+                                    and lft_vent_due(lft_at(U)) and not lft_busy(U, lft_at(U))
+
+query lft_arriving(U: own_unit): bool =
+    some T in own_kind(stork) : (command_unit(T) = U or lfe_ride(T, U)) and dist(pos(T), pos(U)) <= bar.lft_stop_elmos
+query lft_acting: set(own_unit) =
+    {U in lft_crew : lft_held(U) and carrier(U) = none and lft_has(U) and lft_near(U, lft_at(U))}
+query lft_busy(U: own_unit, P: point): bool =
+    not U.idle and (command_at(U) != none and dist(command_at(U), P) <= bar.lft_at_elmos
+                    or command_unit(U) != none and dist(pos(command_unit(U)), P) <= bar.lft_at_elmos)
+query lft_mine: set(own_unit) =
+    {U in own(constructor) : lft_held(U)}
+    + {T in own_kind(stork) : lft_flying(T) and not T.idle or (some U in lft_carried : carrier(U) = T)}
+    + {T in lft_free_storks : lft_pick != none}
+    + lft_homing
+    + lft_duds
+
+-- The plant's line (factory_air_line): lft_storks stand, and one more up to lft_storks_max while a rider waits and no
+-- Stork is free. A lost one is replaced by the same test.
+query lft_stork_due: bool =
+    (lft_n < bar.lft_storks or lft_n < bar.lft_storks_max and lft_ride_waits(my_start(self)))
+query lft_n: 1 = count(own_kind(stork))
+
+query lft_stork: own_unit = argmin over T in {T in own_kind(stork) : T.done} of dist(pos(T), my_start(self))
+query lft_idle_storks: set(own_unit) = {T in own_kind(stork) : T.done and T.idle}
+query lft_free_storks: set(own_unit) = {T in lft_idle_storks : cargo_room(T) = 1 and not lft_sent(T)}
+-- A Stork idle and empty for lft_wait_s with no ride waiting, far from home.
+query lft_far_storks: set(own_unit) =
+    {T in lft_free_storks : not lft_active(T) and dist(pos(T), my_start(self)) > bar.lft_home_elmos}
+query lft_homing: set(own_unit) = {T in lft_far_storks : lft_pick = none}
+
+-- ---- who is carried next, and where -----------------------------------------------------------------------------------
+-- A rider: every finished constructor of escorted_builders (never the commander, never a ship). One a think is flown,
+-- by the free Stork nearest to it: a crew member to a rich place; then an upgrader to a rich extractor no walk leads to;
+-- then every other ride that is a must (no walk, or the crew's and the upgraders' own); within these the nearest to a
+-- Stork first. Then the ride that saves the most time, where it saves any.
+query lft_goes_home(U: own_unit): bool = lft_idle(U) and not lft_waits(U) and not lft_walks(U, my_start(self))
+-- Still in need of a ride: its place is out of reach, or it has none (lft_idle) and cannot walk home. In the think
+-- between a job done and the next place noted it has neither: no ride. Not lft_member: a factory ordered while the
+-- Stork is on its way does not end the need (rp_booked only keeps a new Stork from being sent).
+query lft_needs(U: own_unit): bool =
+    lft_took(U) and not lft_down(U) and carrier(U) = none
+    and (lft_has(U) and not lft_near(U, lft_at(U)) or lft_goes_home(U))
+-- A build order it has not begun.
+query lft_order(U: own_unit): bool = command_type(U) != none and command_unit(U) = none and command_at(U) != none
+-- Shut in between our own buildings: for door_stuck_s it has not left its spot although its order lies beyond its build
+-- range (lft_in), or its order was dropped there (trp_stuck). One that helps (bh_helps: a guard at a plant) is not.
+-- The time is the spot note's age: the mark keeps its start over a short lapse, so one that walks would add up.
+query lft_shut(U: own_unit): bool =
+    trp_stuck(U) or lft_in(U) and not lft_moved(U) and noted_s(U, lft_spot) >= bar.door_stuck_s
+query lft_unreached(U: own_unit): bool =
+    command_at(U) != none and not in_build_range(U, command_at(U)) and not bh_helps(U) and not lft_at_work(U)
+-- At work on a unit from the edge of its reach: in_build_range measures to the centre, the game to the rim.
+query lft_at_work(U: own_unit): bool =
+    command_unit(U) != none and dist(pos(U), pos(command_unit(U))) <= type_of(U).build_range + type_of(command_unit(U)).radius
+query lft_moved(U: own_unit): bool = noted(U, lft_spot) = none or dist(pos(U), noted(U, lft_spot)) > bar.door_move_elmos
+-- Where it wants to be (none: nowhere to be flown). One that cannot leave where it stands (alo_stuck) and has had
+-- nothing to do there for lft_wait_s is flown back to ground that land reaches; one shut in (lft_shut) is flown to the
+-- place of its build order, else to such ground.
+query lft_dest(U: own_unit): point tier remembered =
+    lft_ride_to(U) if lft_crew_has(U) and (lft_needs(U) or lft_goes_home(U));
+    none if lft_crew_has(U);
+    (mxu_of(U) else (apl_drop if apl_far(U);  -- a helper of the Advanced Aircraft Plant's frame (economy_air_plant, apl_help)
+    command_at(U) if lft_order(U);
+    lft_ground(U) if lft_shut(U) or alo_stuck(U) and U.idle and cfe_idle(U) and since(cfe_idle(U)) >= bar.lft_wait_s;
+    none otherwise)) otherwise
+query lft_riders: set(own_unit) =
+    {U in own(constructor) : U.done and type_is(type_of(U), escorted_builders)}
+-- A turret or an extractor ordered or in work at its own place: it is neither stopped nor flown off it; the pick-up
+-- waits until that is done.
+query lft_here_work(U: own_unit): bool =
+    command_type(U) != none and command_at(U) != none and dist(command_at(U), pos(U)) <= bar.lft_here_elmos
+    and (class_of(command_type(U)) = extractor or class_of(command_type(U)) = defence)
+-- May be flown: not one the builders' safety holds, stands in water, was set down a moment ago, or is on a frame. One
+-- shut in (lft_shut) is flown also off a turret or extractor order at its place.
+query lft_fit(U: own_unit): bool =
+    carrier(U) = none and not lft_coming(U) and not lft_done(U) and not retreating(U) and not flc_held(U)
+    and (lft_shut(U) or not lft_here_work(U)) and not lft_again(U)
+    and not sf_b_left(U) and not rp_booked(U) and (ground_height(pos(U)) else 0) >= 0
+    and (command_unit(U) = none or command_unit(U).done or apl_far(U))
+-- The way is free. To a rich place only the way on which an aircraft of ours was shot down lately is not: a lost Stork
+-- is an accepted risk there. Any other way must also be off known anti-air and patrol boats.
+query lft_lost(A: point, P: point): bool = air_lost(my_start(self)) and al_pt != none and m_seg_dist(al_pt, A, P) <= bar.al_elmos
+query lft_way(A: point, P: point): bool =
+    not lft_lost(A, P) if lft_at_rich(P);
+    aca_leg(A, P) and not ad_at(P) otherwise
+query lft_safe(U: own_unit, P: point): bool =
+    not lft_lost(pos(U), P) if lft_crew_has(U) and lft_at_rich(P) or mxu_up(U) and mxu_rich_pt(P);
+    aca_leg(pos(U), P) and not ad_at(P) otherwise
+
+-- The wishes are worked out once a think, here; the queue reads the marks and notes.
+rule lft_wish "each rider that may be flown now is noted with the place it wants to be at"
+  do       micro_note(unit: U, as: lftn_want, at: lft_dest(U)) for U in lft_riders if wanted(U);
+           mark lft_want(U) for bar.lft_gap_s for U in lft_riders if wanted(U);
+           mark lft_want_rich(U) for bar.lft_gap_s
+             for U in lft_riders if wanted(U) and lft_crew_has(U) and lft_has(U) and lft_at_rich(lft_at(U));
+           mark lft_want_up(U) for bar.lft_gap_s
+             for U in lft_riders if wanted(U) and not lft_crew_has(U) and mxu_of(U) != none and mxu_rich_pt(mxu_of(U));
+           mark lft_want_must(U) for bar.lft_gap_s
+             for U in lft_riders if wanted(U) and (lft_crew_has(U) or mxu_of(U) != none or lft_shut(U)
+                                                  or walk_dist(type_of(U), pos(U), lft_dest(U)) = none)
+  with     wanted(U: own_unit) =
+             lft_dest(U) != none and lft_fit(U) and (ground_height(lft_dest(U)) else 0) >= 0 and lft_safe(U, lft_dest(U))
+             and not lft_out(lft_dest(U)) and not lfe_barred(U) and not lfd_first(lft_dest(U))
+
+query lft_wanting: set(own_unit) =
+    {U in lft_riders : lft_want(U) and carrier(U) = none and not lft_coming(U) and not lft_done(U)}
+query lft_wd(U: own_unit): point = noted(U, lftn_want)
+query lft_near_stork(U: own_unit): own_unit = argmin over T in lft_free_storks of dist(pos(T), pos(U))
+-- Where the fetch flight starts: the free Stork nearest to it, else the plant a new one comes from.
+query lft_from(U: own_unit): point =
+    pos(lft_near_stork(U)) if lft_near_stork(U) != none;
+    pos(argmin over F in ap_plants of dist(pos(F), pos(U))) if ap_have;
+    my_start(self) otherwise
+-- What the ride saves: the walk's time less both flights and lft_hop_s (load and set down).
+query lft_gain(U: own_unit): s =
+    walk_dist(type_of(U), pos(U), lft_wd(U)) / type_of(U).speed
+    - (dist(lft_from(U), pos(U)) + dist(pos(U), lft_wd(U))) / kind_type(stork).speed - bar.lft_hop_s
+query lft_c1: set(own_unit) tier remembered = {U in lft_wanting : lft_want_rich(U)}
+query lft_c2: set(own_unit) tier remembered = {U in lft_wanting : lft_want_up(U)}
+query lft_c3: set(own_unit) tier remembered = {U in lft_wanting : lft_want_must(U)}
+query lft_c4: set(own_unit) tier remembered =
+    {U in lft_wanting : not lft_want_must(U) and walk_dist(type_of(U), pos(U), lft_wd(U)) != none and lft_gain(U) > 0}
+query lft_pick: own_unit tier remembered =
+    (argmin over U in lft_c1 of dist(lft_from(U), pos(U)))
+    else (argmin over U in lft_c2 of dist(lft_from(U), pos(U)))
+    else (argmin over U in lft_c3 of dist(lft_from(U), pos(U)))
+    else (argmax over U in lft_c4 of lft_gain(U))
+-- A Stork flying empty to a lifted constructor that needs no ride any more (noted by lft_note, stopped by lft_work).
+query lft_stale: set(own_unit) =
+    {T in own_kind(stork) : T.done and not T.idle and count(cargo(T)) = 0 and command_unit(T) != none
+                            and lft_took(command_unit(T)) and not lft_down(command_unit(T))
+                            and not lft_needs(command_unit(T))}
+query lft_duds: set(own_unit) = {T in own_kind(stork) : lft_dud(T) and not T.idle and count(cargo(T)) = 0}
+query lft_flier: own_unit = argmin over T in lft_free_storks of dist(pos(T), pos(lft_pick)) if lft_pick != none
+-- A crew member to be taken has the free Stork first.
+query lft_flies: bool tier remembered = lft_flier != none and not lft_take_due and not lft_fresh(my_start(self))
+query lft_carried: set(own_unit) = {U in lft_riders : carrier(U) != none}
+query lft_carry_to(U: own_unit): point =
+    noted(U, lftn_dest) if lfe_gave(U) and noted(U, lftn_dest) != none;  -- a given-up ride: the safe place
+    lft_ride_to(U) if lft_crew_has(U);
+    (noted(U, lftn_dest) else lft_ground(U)) otherwise
+query lft_ground(U: own_unit): point =
+    (argmin over R in {R in open_spots : mg_land_reaches(R) and not their_half(R)} of dist(pos(U), R))
+    else toward(my_start(self), map_centre, bar.outer_factory_elmos * bar.half)  -- between the base and the outer plants: neither among our buildings nor in their turrets' rows
+query lft_ride_to(U: own_unit): point =
+    lft_at(U) if lft_has(U);
+    lft_ground(U) otherwise
+
+-- Set down lft_side_elmos from the place, on ground from which it reaches it; opposite another one standing there.
+query lft_arc(P: point, A: 1): point = arc_point(P, my_start(self), bar.lft_side_elmos, A)
+query lft_drop_ok(U: own_unit, D: point, P: point): bool = reachable_near(type_of(U), D, P, type_of(U).build_range)
+query lft_side_deg(U: own_unit, P: point): 1 =
+    bar.lft_half_deg if some V in lft_crew : V != U and carrier(V) = none and dist(pos(V), P) <= bar.lft_up_elmos;
+    0 otherwise
+query lft_drop(U: own_unit, P: point): point =
+    P if lft_miss(P);  -- the set-down beside it missed: onto the place itself
+    lft_arc(P, A) if lft_drop_ok(U, lft_arc(P, A), P);
+    lft_arc(P, A + bar.lft_half_deg) if lft_drop_ok(U, lft_arc(P, A + bar.lft_half_deg), P);
+    lft_arc(P, A + bar.lft_quarter_deg) if lft_drop_ok(U, lft_arc(P, A + bar.lft_quarter_deg), P);
+    P otherwise
+  with A: 1 = lft_side_deg(U, P)
+
+-- ---- the ride ---------------------------------------------------------------------------------------------------------
+rule lft_fly "the next rider is loaded by the nearest free Stork and set down beside where it wants to be"
+  when     lft_pick != none and lft_flies and lfe_reach_ok(pos(lft_pick), lft_wd(lft_pick))
+  claims   unit({lft_pick, lft_flier}, as: own_lft, hold: bar.air_hold_s)
+  owns     class transport
+  do       load(unit: lft_flier, target: lft_pick);
+           unload(unit: lft_flier, at: lft_drop(lft_pick, lft_wd(lft_pick)), queue: 1);
+           micro_note(unit: lft_pick, as: lftn_dest, at: lft_wd(lft_pick));
+           mark lft_rid(lft_pick) for bar.lft_note_s;
+           mark lft_sent(lft_pick) for bar.lft_gap_s;
+           mark lft_shut_ride(lft_pick) for bar.lft_note_s if lft_shut(lft_pick);
+           mark lfe_ride(lft_flier, lft_pick) for bar.lft_note_s;
+           mark lft_sent(lft_flier) for bar.lft_gap_s;
+           mark lft_flying(lft_flier) for bar.lft_fetch_s;
+           mark lft_rjob(lft_pick, command_type(lft_pick)) for bar.lft_note_s
+             if not lft_crew_has(lft_pick) and lft_order(lft_pick) and lft_wd(lft_pick) = command_at(lft_pick);
+           micro_note(unit: lft_pick, as: lftn_rjob, at: command_at(lft_pick))
+             if not lft_crew_has(lft_pick) and lft_order(lft_pick) and lft_wd(lft_pick) = command_at(lft_pick)
+
+-- The crew and the upgraders order by their own rules; one that was on its way to a build gets that order again.
+query lft_rtype(U: own_unit): unit_type = argmin over T in {T in options(U) : lft_rjob(U, T)} of T.cost
+query lft_landed: set(own_unit) = {U in lft_riders : lft_was(U) and carrier(U) = none and not lft_done(U)}
+query lft_regive: set(own_unit) =
+    {U in lft_landed : lft_rtype(U) != none and noted(U, lftn_dest) != none and not lfe_gave(U) and not lft_e_wait(lft_rtype(U))
+                       -- not the build of an earlier ride, which stands somewhere else
+                       and noted(U, lftn_rjob) != none and dist(noted(U, lftn_rjob), noted(U, lftn_dest)) <= bar.spot_elmos}
+-- No energy storage while energy is low (the store under sb_energy_share, or the income below the demand): it gives none;
+-- the queue gives the constructor a generator.
+query lft_e_wait(T: unit_type): bool =
+    T = kind_type(param_kind(bar.estore_kind))
+    and (energy_stock(self) < energy_cap(self) * bar.sb_energy_share or mean_e < energy_pull(self))
+
+rule lft_land "a rider that was carried and is down again gets its order back"
+  when     count(lft_landed) > 0
+  claims   unit(lft_regive, as: own_lft, hold: bar.air_hold_s)
+  do       build(unit: U, type: lft_rtype(U), at: noted(U, lftn_dest), search: bar.lft_place_elmos) for U in lft_regive;
+           mark lft_regiven(U) for bar.lft_note_s for U in lft_regive
+
+-- A rule of its own, after lft_land: a rule whose claim is empty does nothing, and most riders have no order to get
+-- back; unmarked they would stay riders, held for the lift.
+rule lft_set "a rider that was carried and is down again is the lift's no longer"
+  when     count(lft_landed) > 0
+  do       mark lft_done(U) for bar.lft_note_s for U in lft_landed;
+           -- one carried out of where it was shut in is not lifted again at once
+           mark lft_again(U) for bar.lft_again_s for U in lft_landed if lft_shut_ride(U);
+           -- set down where it can neither walk to its place nor build it: once more onto the place; twice: left out
+           mark lft_out(noted(U, lftn_dest)) for bar.lft_out_s
+             for U in lft_landed if lft_missed(U) and lft_miss(noted(U, lftn_dest));
+           mark lft_miss(noted(U, lftn_dest)) for bar.lft_out_s for U in lft_landed if lft_missed(U)
+query lft_missed(U: own_unit): bool = noted(U, lftn_dest) != none and not lft_near(U, noted(U, lftn_dest))

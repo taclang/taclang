@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- v0's loop tree: one root for the team and four campaigns it spawns. Each campaign runs its forms once per cycle (the
+-- defence's `rest`: every goal and rule that no other campaign names); the host's arbiter then grants their orders by
+-- priority (a unit takes one order a think). The opening ends once a factory is on its way; the others live as long as
+-- the root.
+-- What a form leaves out has the default of the binding (the `default` lines in ../bar.tacl): every mode, a
+-- cycle of bar.think_s, no units wanted, empty blocks.
+--
+-- Resources must be spent: the root says when each store counts as unspent (check 70). Metal is unspent above the full
+-- bank (its share of the storage, at least its floor) for bar.float_s, energy above its share of the storage; the full
+-- bank adds factories and constructors (`bank_full`), unspent energy sends the idle constructors to help the factory
+-- (`help_the_factory`): the answers check 71 asks for.
+
+strategy bar_team "the root: one per team, it holds the three aims the campaigns serve"
+  cycle    bar.root_s
+  goals
+    grow: any
+    fight: any
+    hold: any
+  spend    metal above max(metal_cap(self) * bar.bank_full_share, bar.bank_floor_metal) for bar.float_s
+  spend    energy above energy_cap(self) * bar.energy_float_share for bar.float_s
+  spawn    campaign opening for self
+  spawn    campaign economy for self
+  spawn    campaign army for self
+  spawn    campaign defence for self
+
+campaign opening "the commander's opener: extractors, energy, the first factory"
+  serves   grow
+  runs     opener_extractors, opener_energy, first_factory
+  continue while not opener_done
+
+campaign economy "constructors, expansion to the metal spots, energy, spending the bank"
+  serves   grow
+  runs     energy_when_short, factory_constructors, expand_to_spots, spend_bank_on_factories, help_the_factory,
+             commander_helps
+
+campaign army "production, gathering at the rally point, attack waves"
+  serves   fight
+  runs     factory_fighters, gather_army, attack_wave, hunt_after_wave
+
+campaign defence "the base's defence and the commander's safety"
+  serves   hold
+  wakes    on lost
+  runs     rest

@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# The arc's numbers (squad/arc.tacl), to add to a version's params.toml. Times in whole seconds where the key ends in
+# _s.
+[bar]
+arc_live = 1                  # 1: the arc; 0: off
+arc_from_s = 0                # no arc before this game time
+arc_min_units = 3             # a squad of at least this many finished members
+arc_foes_min = 2              # ... that sees at least this many mobile armed enemies ...
+arc_trigger_elmos = 1200      # ... within this distance of its centre ...
+arc_seen_s = 2                # ... in sight within this many seconds ...
+arc_min_ratio = 0.5           # ... and has at least this share of the group's strength (metal x health share)
+arc_scan_elmos = 1600         # the enemy group: the armed ground enemies within this distance of the squad's centre ...
+arc_memory_s = 10             # ... seen within this many seconds
+arc_rally_margin_elmos = 150  # the rally: the nearest enemy this far beyond the group's longest ground range
+arc_coh_elmos = 140           # gathered: arc_share of the members within 140 + 14 sqrt(n) + 40 of the rally
+arc_coh_unit_elmos = 14
+arc_coh_margin_elmos = 40
+arc_share = 0.85
+arc_gather_s = 8              # the gathering lasts at most this long
+arc_deg = 55                  # the slots: this many degrees to either side of the rally's direction from the group's centre
+arc_slot_margin_elmos = 60    # ... at the rally's distance, at least the group's reach plus this
+arc_place_elmos = 90          # in its slot: this near it
+arc_place_share = 0.8         # all engage once this share stand in their slots ...
+arc_form_s = 15               # ... or after this long
+arc_arrive_elmos = 16         # a move is not given to a unit this near its point
+arc_same_elmos = 40           # an order is given again only when its point moved this far ...
+arc_resend_s = 4              # ... or this long after the last (a unit stuck on its move gets it anew)
+arc_quiet_s = 6               # the arc ends when no enemy of the group was near for this long ...
+arc_broken_ratio = 4          # ... or the group's strength is this many times ours ...
+arc_max_s = 90                # ... or this long after its start
+arc_hold_s = 2                # the phase marks' hold (renewed every think)
+arc_cooldown_s = 20           # no new arc for the squad this long after one ended

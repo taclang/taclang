@@ -1,0 +1,113 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- factory > air_line, one a finished aircraft plant: its queue, one aircraft at a time by a short table. The plant has
+-- its factory_line too, for its rally point; that line's draws read the plant as held (cmf_door_hold).
+
+tactic air_line(F: own_unit) "one aircraft plant's queue: a Construction Aircraft, scouts, interceptors, then gunships and bombers"
+
+-- One at a time, so that each choice sees what flies and what is in the plant.
+rule ap_draw "the aircraft plant builds its table's next aircraft, one at a time"
+  when     ap_fac(F) and F.done and queue_length(F) < bar.draw_queue and ap_pick != none
+  do       build(unit: F, type: ap_pick, at: pos(F))
+  priority P2
+  -- The table, the first line that holds: a Construction Aircraft while a job waits and the map has spots for planes, on a
+  -- map with rich spots ric_con_n of them after the first Stork and its Blink, a lost one replaced, then scouts (one for
+  -- each of the map's air areas, ap_scout_n to ap_scout_max_n), interceptors (ap_fig_n at first, ap_fig_max_n once
+  -- ap_early_n gunships and bombers fly, more while the enemy's aircraft seen are worth more), then gunships to bombers
+  -- ap_gun_k to 1. The strike's size: room, abl_cap.
+  -- One air force from all plants: the T1 plant alone makes the Construction Aircraft, the dearest finished plant alone
+  -- the scouts and fighters, the platform alone the torpedo aircraft.
+  with     ap_next: unit_type = (con   if unit_is(F, aircraft_plant) and con != none and n_con < bar.ap_con_n
+                       and (aj_any or ap_aap_due) and plane_spots() > 0;  -- only it builds the Advanced Aircraft Plant
+              -- with no spot for planes: exactly one while the Advanced Aircraft Plant is due or not finished
+              con   if unit_is(F, aircraft_plant) and con != none and apl_due;
+              -- a Blink to escort each Stork, the first right after the first Stork (lfe_short)
+              scout if unit_is(F, aircraft_plant) and scout != none and lfe_short;
+              -- The air builders, once a Stork stands or none is wanted: ric_con_n of them, a lost one replaced; after the
+              -- opening (ric_open_s) only while the energy store can pay one.
+              con   if ric_go and unit_is(F, aircraft_plant) and con != none and n_con < bar.ric_con_n
+                       and (count(own_kind(stork)) > 0 or not stork_due) and (now() < bar.ric_open_s or ap_e_ok(con));
+              -- the Storks that lift constructors (builder_lift)
+              option_of(F, stork) if stork_due;
+              none  if ric_go and now() < bar.ric_rest_s;
+
+              scout if ap_top and scout != none and n_scout < scout_want;
+              fig   if fig_due;
+              torp  if torp_due(torp);
+              bomb  if room(bomb) and af_n_gun >= bar.ap_gun_k * (af_n_bomb + 1);
+              ap_gun   if room(ap_gun);
+              bomb  if ap_gun = none and room(bomb))
+           ap_top = not (some G in ap_plants : G.done and type_of(G).cost > type_of(F).cost)
+           -- A Stork is wanted here; fighters are.
+           stork_due: bool = unit_is(F, aircraft_plant) and lft_stork_due and option_of(F, stork) != none
+           fig_due: bool = ap_top and fig != none and (n_fig < fig_want or fig_metal < enemy_m_air * bar.ap_fig_k)
+           -- The plant's cheapest aircraft of each role.
+           con: unit_type =
+             (argmin over T in {T in options(F) : af_con_t(T) and unit_allowed(T)} of T.cost if some T in options(F) : af_con_t(T))
+           n_con: 1 = count({U in af_all : af_con_t(type_of(U))})
+           scout: unit_type = argmax over T in {T in options(F) : af_scout_t(T)} of T.sight
+           n_scout: 1 = count({U in af_all : af_scout_t(type_of(U)) and not lfe_mine(U)})  -- the escorts apart
+
+           scout_want: 1 = min(bar.ap_scout_max_n, max(bar.ap_scout_n, air_area))
+           fig: unit_type = argmin over T in {T in options(F) : af_fig_t(T)} of T.cost
+           n_fig: 1 = count({U in af_all : af_fig_t(type_of(U))})
+           fig_want: 1 = (bar.ap_fig_n if af_n_gun + af_n_bomb < bar.ap_early_n; bar.ap_fig_max_n otherwise)
+           fig_metal: metal = sum over U in {U in af_all : af_fig_t(type_of(U))} of type_of(U).cost
+           -- The torpedo aircraft, at the platform only, up to ap_torp_n while there is prey for them. They count in neither
+           -- the strike's size nor room: their prey is another one.
+           torp: unit_type =
+             argmin over T in {T in options(F) : af_torp_t(T)} of T.cost
+           torp_due(T: unit_type) tier remembered =
+             unit_is(F, seaplane_platform) and T != none
+             and count({U in af_all : af_torp_t(type_of(U))}) < bar.ap_torp_n
+             and count(tp_foes) > 0 and not energy_stalling and metal_stock(self) >= T.cost
+           bomb: unit_type = argmin over T in {T in options(F) : af_bomb_t(T)} of T.cost
+           -- One more T: always up to ap_early_n; beyond that after our first T2 factory and while the strike is short,
+           -- or without a limit while metal is plenty and energy keeps up.
+           room(T: unit_type) tier remembered = T != none
+             and (af_n_gun + af_n_bomb < bar.ap_early_n
+                  or abl_t2 and not metal_empty and (not energy_stalling and af_strike_m + T.cost <= abl_want)
+                  or metal_plenty and energy_keeps_up and ap_e_ok(T))
+           ap_gun: unit_type = argmin over T in {T in options(F) : af_gun_t(T)} of T.cost
+           -- While the enemy presses (prs_press, lib_economy.tacl): on a small map (prs_air_silent) the plant orders
+           -- nothing but a Stork in a lost one's place and, against the enemy's known aircraft, fighters up to the
+           -- table's count. On a large map it goes on, gunships first after the Stork and the fighters, until ours are
+           -- worth prs_ap_gun_share of the enemy's known ground army, at most prs_ap_gun_max_metal, while the energy
+           -- store can pay one.
+           ap_pick: unit_type = (prs_next if prs_air_silent; prs_gun_next if gun_due; ap_next otherwise)
+           gun_due = prs_press and ap_gun != none
+             and gun_metal < min(bar.prs_ap_gun_max_metal, bar.prs_ap_gun_share * prs_theirs) and ap_e_ok(ap_gun)
+           gun_metal: metal = sum over U in {U in af_all : af_gun_t(type_of(U))} of type_of(U).cost
+           prs_gun_next: unit_type = (
+              option_of(F, stork) if stork_due;
+              fig if fig_due;
+              ap_gun otherwise)
+           prs_next: unit_type = (
+              option_of(F, stork) if stork_due
+                                     and lft_had(my_start(self)) and count(own_kind(stork)) = 0;
+              fig if enemy_m_air >= bar.prs_air_metal and fig_due)
+
+-- T and all aircraft in work can be paid without the energy store coming down to the share below which factories and
+-- turrets pause.
+query ap_e_ok(T: unit_type): bool =
+    not energy_stalling
+    and energy_stock(self) - (sum over U in {U in af_all : not U.done} of type_of(U).energy_cost) - T.energy_cost
+        >= energy_cap(self) * bar.energy_empty_share
+
+query af_n_gun: 1 = count({U in af_all : af_gun_t(type_of(U))})
+query af_n_bomb: 1 = count({U in af_all : af_bomb_t(type_of(U))})
+
+-- ---- how many gunships and bombers, measured against the enemy's anti-air -------------------------------
+query abl_t2: bool = ap_t2_done(my_start(self)) or ap_t2_stands
+-- At most a share of the army, and never more than abl_max_metal.
+query abl_cap: metal = min(army_m * bar.abl_army_share, bar.abl_max_metal)
+query af_strike_m: metal =
+    sum over U in {U in af_all : af_gun_t(type_of(U)) or af_bomb_t(type_of(U))} of type_of(U).cost
+
+-- The prey: the metal of the enemy's known extractors, energy makers and towers that a strike of the largest size we
+-- allow would take at a profit. A building we have not seen is no prey.
+query abl_prey: metal tier remembered =
+    sum over E in {E in m_statics : aws_cls_w(E) > 0 and not aws_void(E) and aws_pays(E, air_home_pt, abl_cap)}
+        of enemy_cost(E)
+
+-- The strike we want: as much metal as its prey, at most a share of the army, less the aircraft lost lately.
+query abl_want: metal tier remembered = min(abl_prey, abl_cap) - lost_in(bar.abl_dom_air, bar.abl_lost_s)

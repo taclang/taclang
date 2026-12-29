@@ -1,0 +1,9 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- The classes without a form of their own (the binding's taxonomy.tacl sorts every kind into one; the forms with an
+-- `owns` line run the others). Walls and decoy buildings are never built.
+
+binding bar {
+  class       controller follows line;
+  infra_class barrier follows none;
+  infra_class decoy follows none;
+}

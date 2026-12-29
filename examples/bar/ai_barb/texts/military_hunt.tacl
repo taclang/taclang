@@ -1,0 +1,270 @@
+-- GPL-2.0-only. Converted from BARb to Taclang in November 2026 and changed since, up to December 2026; see NOTICE.
+-- military > hunt, one a raider at our buildings: the nearest hunters attack it, those it outruns guard what it goes
+-- for. military > guard_post: a post such a guard holds after it. military > hunt_chase: to where it was last seen.
+
+-- A raider at our buildings is hunted by the nearest fighters, until they, our towers and the force already there outweigh
+-- it; at most three raiders, the one nearest our start first. Hunters attack together (op_hunt); those it outruns guard
+-- what it goes for (op_guard); one led too far away is let go (op_jkeep).
+tactic hunt(E: enemy) "the hunt of one raider at our buildings: the nearest fighters that outweigh it"
+  rules    P0
+  grouped
+  priority P0
+  yields   to mass_guard(X) when mm_way(U) or pr_mass_pt != none and dist(enemy_pos(E, remembered), pr_mass_pt) <= bar.pr_warn_elmos
+  score    bar.op_task_score + bar.ans_rank_step * task_rank
+  wants    main_group: until op_own_pow(main_group, tk) + fixed_pow + held_pow >= op_need(E) of own_unit as: own_op
+  give by  dist(pos(U), enemy_pos(E, seen)) if op_jfit(U, E) and (fnt_lets(U, enemy_pos(E, seen)) or dist(enemy_pos(E, seen), my_start(self)) <= m_base_range or key_of(task_of_unit(U), hunt) = E)  -- nobody turns round for it, except at home
+  trims
+  leaves   when not op_jkeep(U, E)
+  continue while E in op_hunt_keys_free(self)
+  with     task_rank: 1 = (1 + 1 + 1 if E = op_r1; 1 + 1     if E = op_r2; 1         otherwise)
+           tk: task = (task_of(hunt, E) if live(hunt, E))
+           -- Our power at the raider without the hunters: the towers near it, and the commander when it hunts it.
+           fixed_pow: 1 tier seen =
+             sum over T in {T in own(defence) : T.done and type_of(T).dps > 0 and unit_within(T, enemy_pos(E), bar.op_hunt_group_elmos)}
+               of power(T)
+             + (power(our_com) if op_comm_at(E); 0 otherwise)
+           -- The power other tasks already have at the raider, counted toward the hunt's need as ans_held_m counts metal. A hurt unit
+           -- on its way to safety is no such force.
+           held_pow: 1 tier seen = sum over V in {V in own(combat) : task_fighter(V) and not free(V)
+                            and (unit_within(V, enemy_pos(E), bar.spl_group_elmos) or ans_fights(V) and unit_within(V, enemy_pos(E), bar.op_hunt_reach_elmos))
+                            and not ans_other(V)
+                            and not (uf_arr and owned_by(V, own_safe))} of power(V)
+
+-- A hunt's members attack its raider once they stand gathered; until then they meet at a point short of it. The commander
+-- helps with a raider in its reach. Every hunter is marked, for the chase after a raider that goes out of view.
+-- op_hunt_on: the hunter was sent at that raider (no attack sent again)
+-- op_hunt_was: the commander hunted a moment ago: it is stopped once after the hunt
+rule op_hunt "the hunters of a raider at our buildings gather, then attack it; the commander helps within its reach"
+  when     op_any_raid and (count(op_hunt_at(E)) > 0 or op_comm_at(E) or comm_let_go(E))
+  -- Only the commander is claimed: the hunters are the task's members.
+  claims   unit({C in own(commander) : op_comm_at(E) and C = our_com}, as: own_op, hold: bar.op_hunt_mark_s)
+  do       attack(unit: U, target: op_task_raider(U))
+             for U in {U in op_hunt_at(E) : held_here(U)}
+             if op_attack_due(U) and not op_outrun(U, op_task_raider(U))
+                                    and gw_raid_go(U, op_task_raider(U));
+           fight_to(unit: U, to: gw_raid_pt(U, op_task_raider(U)))  -- gather short of the raider
+             for U in {U in op_hunt_at(E) : held_here(U)}
+             if not gw_raid_go(U, op_task_raider(U)) and gw_raid_pt(U, op_task_raider(U)) != none
+                                    and m_due(U, gw_raid_pt(U, op_task_raider(U)));
+           attack(unit: U, target: E)
+             for U in {U in task_units(my_task()) : U in own(combat) and U not in op_hunt_at(E)} if U.idle;
+           mark op_hunt_on(U, op_task_raider(U)) for bar.op_hunt_mark_s for U in op_hunters if gw_raid_go(U, op_task_raider(U));
+           mark op_terr_was(U) for bar.op_terr_keep_s
+             for U in op_hunters if op_terr_chase_on and not op_outrun(U, op_task_raider(U));
+           micro_note(unit: U, as: op_terr_key, at: enemy_pos(op_task_raider(U), seen))
+             for U in op_hunt_at(E) if op_terr_chase_on and not op_outrun(U, op_task_raider(U)) and in_view(op_task_raider(U));
+           attack(unit: our_com, target: op_comm_raider) if op_comm_at(E) and comm_attack_due;
+           mark op_hunt_on(our_com, op_comm_raider) for bar.op_hunt_mark_s if op_comm_hunts;
+           mark op_hunt_was(our_com) for bar.op_hunt_was_s if op_comm_hunts;
+           stop(unit: our_com) if comm_let_go(E)
+  with     op_attack_due(U: own_unit) = attack_due(U, op_hunt_on(U, op_task_raider(U)))
+           -- The commander was sent at this raider and now leaves it alone (opw_leaves): one stop, so its job follows;
+           -- only the task that claimed it may order it.
+           comm_let_go(R: enemy) tier seen = our_com != none and op_hunt_on(our_com, R)
+             and current_command(our_com) = task_attack and opw_leaves(our_com, R) and not op_comm_hunts
+           comm_attack_due =
+             op_idle(our_com) or current_command(our_com) != task_attack or not op_hunt_on(our_com, op_comm_raider)
+           op_idle(U: own_unit) = U.idle
+
+-- A raider faster than its hunter is not chased: the hunter stands at the building or constructor of ours nearest the
+-- raider, on the raider's side, if we are strong enough there (op_gd_safe).
+rule op_guard "a hunter whose raider is faster than itself guards what the raider threatens"
+  when     count(op_guards_at(E)) > 0
+  do      fight_to(unit: U, to: gw_go(U, guard_pt(U)))
+             for U in {U in op_guards_at(E) : held_here(U)}
+             if op_post_to(U) != none and m_due(U, gw_go(U, guard_pt(U)))
+                                      and op_gd_safe(U, guard_pt(U))
+  -- The guard stands between its post and the raider.
+  with     guard_pt(U: own_unit): point tier seen =
+             (cmf_go(U, toward(pos(op_post_to(U)), enemy_pos(op_task_raider(U)), bar.op_guard_ahead_elmos))
+                if op_task_raider(U) != none
+                   and dist(pos(op_post_to(U)), enemy_pos(op_task_raider(U))) > bar.op_guard_ahead_elmos;
+              cmf_go(U, pos(op_post_to(U))) otherwise)
+
+-- Each guard's post is marked, and its hold on it renewed, every think. Apart from op_guard: a firing's marks are dropped
+-- when all its orders are refused.
+-- op_guard_on: the guard's post: that building or constructor of ours
+-- op_guard_hold: the guard holds its post (renewed while its raider is a raider)
+rule op_guard_mark "the hunt's guards keep their posts in mind"
+  when     count(op_guards_at(E)) > 0
+  do       mark op_guard_on(U, op_post_to(U)) for bar.op_guard_hold_s for U in guards_now if op_post_to(U) != none;
+           mark op_guard_hold(U) for bar.op_guard_hold_s for U in guards_now
+  priority P3
+  with     guards_now: set(own_unit) = {U in op_hunters : op_outrun(U, op_task_raider(U))}
+
+-- The guards of a hunt that let them go stay at their post until their hold ends. The task runs already while they are still
+-- hunters, so that it has them in the very think the hunt lets go, before any other.
+tactic guard_post(X: own_unit) "a post a hunt's guards hold once the hunt lets them go, until their hold ends"
+  grouped
+  priority P0
+  score    bar.op_task_score - 1
+  wants    garrison: (post_n) own_unit as: own_op
+  give by  dist(pos(U), pos(X)) if op_guard_on(U, X) and op_guard_hold(U) and texts_fit(U)
+  leaves   when not op_guard_hold(U)
+  continue while X in guard_post_keys(self)
+  with     post_n: 1 = count(post_guards)
+           post_guards: set(own_unit) = {U in op_guard_holds : op_guard_on(U, X)}
+
+-- They stand at the building or constructor they guarded, if we are strong enough there (op_gd_safe).
+rule op_post_hold "a guard post's members stay at the post they guarded"
+  when     count(task_units(my_task())) > 0
+  do       fight_to(unit: U, to: gw_go(U, cmf_go(U, pos(op_post(U)))))
+             for U in task_units(my_task()) if op_post(U) != none and m_due(U, gw_go(U, cmf_go(U, pos(op_post(U)))))
+                                                and op_gd_safe(U, cmf_go(U, pos(op_post(U))))
+  priority P0
+
+-- A hunter whose raider went out of view walks on to where it last saw it (op_terr_chase), as its own task.
+tactic hunt_chase(C: own_unit) "a hunter whose raider went out of view walks to where it last saw it"
+  grouped
+  priority P0
+  score    bar.op_task_score - 1  -- after every hunt, before the nest hunt
+  wants    main_group: 1 own_unit as: own_op
+  give by  0 if U = C
+  continue while C in op_chase_keys(self)
+
+-- After the opening a hunter does not stop when its raider goes out of view: for op_terr_keep_s it walks, fighting, to where
+-- it last saw it, but not into a known tower's reach or toward a stronger enemy.
+rule op_terr_chase "after the opening a hunter whose raider went out of view walks to where it last saw it"
+  when     count(task_units(my_task())) > 0
+  do       fight_to(unit: C, to: chase_pt(C))
+             if m_due(C, chase_pt(C)) and not csl_stop_pt(C, noted(C, op_terr_key))
+  priority P0
+  with     chase_pt(U: own_unit): point = ptc_pt(U, dz_pt(U, gw_go(U, cmf_go(U, noted(U, op_terr_key)))))
+
+-- The test for a hunted raider: no tower's fire reaches it, and we outmatch what stands round it.
+query gw_raid_ok(E: enemy): bool tier remembered =
+    E = none
+    or not trk_hot(enemy_pos(E))
+       and (dist(enemy_pos(E), my_start(self)) <= bar.gw_home_elmos or gw_their(enemy_pos(E)) <= 0
+            or max(power_near(enemy_pos(E), bar.gw_enemy_elmos + bar.gw_elmos),
+                   power_near(gw_gp(enemy_pos(E)), bar.gw_elmos))
+               >= bar.gw_beat * gw_their(enemy_pos(E)))
+query gw_raid_tower_ok(E: enemy): bool tier remembered = E = none or not trk_hot(enemy_pos(E))
+
+-- The hunter attacks; else it goes to the hunt's gathering point (gw_raid_pt).
+query gw_raid_go(U: own_unit, E: enemy): bool = hgrp_pre(U, E)
+                                                         and hgrp_go(E)
+
+-- The raider hunt wants the commander's help; never while it steps back.
+query op_comm_hunts: bool =
+    op_any_raid and our_com != none and count(op_comm_picks) > 0 and not ccs_out and not ccs_gone(my_start(self))
+
+query ptc_raider_no(U: own_unit, E: enemy): bool tier remembered = E != none and ptc_no(enemy_pos(E))
+  -- P is no place for the chaser U: in reach of a tower that outranges U itself (not its squad), or a danger place.
+  with     ptc_no(P: point) tier remembered = P != none and (far_tower(P, type_of(U).ground_range, bar.ptc_pad_elmos) != none or ptc_dz(P))
+
+-- Where the hunters of a raider gather: beside it, or stepped out of a tower's reach.
+query gw_raid_pt(U: own_unit, E: enemy): point =
+    ptc_pt(U, enemy_pos(E, remembered)) if E != none and ptc_raider_no(U, E);
+    gw_pt(U, enemy_pos(E, remembered)) if E != none
+
+query csl_stop(U: own_unit, E: enemy): bool tier seen =
+    E != none and csl_stop_pt(U, enemy_pos(E))
+
+-- The commander wants to hunt this raider: near enough, and not beyond its leash. The leash is read here and not in
+-- op_comm_ok, where it would cost ten times the step budget.
+query op_comm_wants(E: enemy, D: elmos): bool tier seen = (E != none and op_comm_ok(E) and dist(pos(our_com), enemy_pos(E)) <= D) and not leash_block
+                                                    and not opw_leaves(our_com, E)  -- its opening walk (commander.tacl)
+  -- The commander's leash: it does not hunt a raider that outruns it or stands far from its station, except one close
+  -- to it that is hitting us (leash_hit).
+  with     leash_block tier seen = (E != none and our_com != none
+             and (op_outrun(our_com, E) or dist(enemy_pos(E), bd_station_line) > bar.op_leash_elmos)) and not leash_hit
+           leash_hit tier seen = ra_comm_near(E) and enemy_hit_s(E) <= bar.op_leash_hit_s
+
+-- The hunt is clearly ours at the raider: its leash does not bind.
+query hgrp_beat(E: enemy): bool tier seen =
+    power_near(enemy_pos(E), bar.hgrp_foe_elmos) >= bar.hgrp_ratio * enemy_power_near(enemy_pos(E), bar.hgrp_foe_elmos)
+
+-- The metal of the raider's group, itself left out.
+query hgrp_foe_metal(E: enemy): metal tier remembered =
+    max(0, enemy_force_near(enemy_pos(E), bar.hgrp_foe_elmos, remembered) - enemy_cost(E))
+
+-- The hunter's raider walks back to a group stronger than our force here: the hunter is let go.
+query hgrp_back(U: own_unit): bool tier seen =
+    op_task_raider(U) != none
+    and hgrp_foe_metal(op_task_raider(U)) >= bar.hgrp_ratio * force_near(pos(U), bar.hgrp_gather_elmos)
+    and enemy_centre(enemy_pos(op_task_raider(U)), bar.hgrp_foe_elmos, remembered) != none
+    and enemy_heading(op_task_raider(U), enemy_centre(enemy_pos(op_task_raider(U)), bar.hgrp_foe_elmos, remembered)) >= bar.hgrp_cos
+
+query hgrp_go(E: enemy): bool = E = none or hgrp_tight(E)
+
+-- The hunter may attack this raider at all: power enough, and no outranging tower there or place where a chase is stopped.
+query hgrp_pre(U: own_unit, E: enemy): bool =
+    gw_raid_ok(E)
+    and not ptc_raider_no(U, E)
+    and not csl_stop(U, E)
+
+query op_hunt_keys(Pl: player): set(enemy) tier seen =
+    {E in op_able_raiders : E = op_r1 or E = op_r2 or E = op_r3}
+query op_hunt_at(E: enemy): set(own_unit) =
+    task_units(task_of(hunt, E))
+query op_comm_at(E: enemy): bool = op_comm_hunts and op_comm_raider = E
+
+-- E's hunters that it outruns: they guard instead of chasing.
+query op_guards_at(E: enemy): set(own_unit) = {U in op_hunt_at(E) : op_outrun(U, E)}
+query op_hunt_keys_free(Pl: player): set(enemy) = {E in op_hunt_keys(Pl) : not pr_at_mass(E)}  -- a raider at an enemy mass is the mass answer's
+
+-- A fighter that may join the hunt of E: near it, able to hit it, neither scout nor fire-support gun, and not let go by a
+-- hunt within the last hgrp_off_s.
+define op_jfit(U: own_unit, E: enemy): bool tier seen =
+    task_fighter(U) and m_kind_of(type_of(U)) != mk_scout and not fs_class(U)
+    and unit_within(U, enemy_pos(E), bar.op_hunt_reach_elmos) and op_fighter_ok(U)
+    and not cmf_cannot(U, E) and raid_lets and not ship_waits(U, E) and ary_lets(U, enemy_pos(E)) and flt_dares(U, E)
+    and (task_left_s(U, hunt) >= bar.hgrp_off_s)
+  with     raid_lets = (gw_raid_tower_ok(E)
+             and (type_of(U).water_dps > 0 or class_of(type_of(U)) = commander or not uw_sub(E))) and hit_lets(U, E)
+
+-- The hunt's leash. A hunter stays until its raider has led it too far from where the raider stood when it joined (unless
+-- the hunt is clearly stronger there), or walks back to a stronger group.
+define op_jkeep(U: own_unit, E: enemy): bool tier seen =
+    op_jfit(U, E)
+    and not (joined_at(U) != none and not hgrp_beat(E)
+             and dist(enemy_pos(E, seen), joined_at(U)) > bar.hgrp_leash_elmos)
+    and not hgrp_back(U)
+
+define op_own_pow(G: group, T: task): 1 =
+    sum over V in G of (power(V) if free(V) or T != none and task_of_unit(V) = T; 0 otherwise)
+
+-- After the opening phase (cq_one) a chase ends op_chase_max_s after its hunt.
+query op_chase_keys(Pl: player): set(own_unit) =
+    {C in op_terr_chasers : not cq_one or task_left_s(C, hunt) <= bar.op_chase_max_s}
+
+-- The smallest circle round the raider in which our power outweighs it: the commander joins the hunt only from inside it.
+query op_cut(E: enemy): elmos =
+    rows 1 .. 7: bar.op_cut#_elmos if op_power_within(E, bar.op_cut#_elmos) >= op_need(E);
+    bar.op_hunt_reach_elmos otherwise
+
+-- The raiders the commander would hunt, and the nearest of them.
+query op_comm_picks: set(enemy) = {E in {op_r1, op_r2, op_r3} : E != none and op_comm_wants(E, op_cut(E))}
+query op_comm_raider: enemy tier seen = (argmin over E in op_comm_picks of dist(pos(our_com), enemy_pos(E))) else op_r1
+
+-- The raider is too fast for this hunter to catch, and not close by.
+query op_outrun(U: own_unit, E: enemy): bool tier seen =
+    (op_opening or eg_on) and E != none and enemy_type(E) != none
+    and enemy_type(E).speed > type_of(U).speed
+                                    * bar.op_guard_speed_share
+    and not ra_close
+  -- A raider this close is attacked whatever its speed.
+  with     ra_close tier seen = E != none and dist(pos(U), enemy_pos(E)) <= bar.ra_near_elmos
+query op_guardable: set(own_unit) =
+    own(extractor) + own(constructor) + own(factory) + own(energy_maker) + own(defence) + own(other)
+
+-- The building or constructor the guard holds: the latest marked; none when that died.
+query op_post(U: own_unit): own_unit =
+    argmin over X in {X in op_guardable : op_guard_on(U, X)} of since(op_guard_on(U, X))
+
+-- It keeps its post unless the raider now threatens one far from it.
+query op_post_to(U: own_unit): own_unit =
+    op_post(U) if op_post(U) != none and dist(pos(op_post(U)), pos(new_post)) <= bar.op_guard_keep_elmos;
+    new_post otherwise
+  with     new_post: own_unit = post_of(op_task_raider(U))
+           post_of(E: enemy): own_unit tier seen = argmin over X in op_guardable of dist(pos(X), enemy_pos(E))
+
+query op_guard_holds: set(own_unit) = {U in own(combat) : U.done and op_guard_hold(U)}
+query guard_post_keys(Pl: player): set(own_unit) =
+    {X in op_guardable : (some U in op_guard_holds : op_guard_on(U, X))}
+
+-- With the guard, our power at the post matches the enemy's there; else the guard stays where it stands.
+query op_gd_safe(U: own_unit, P: point): bool tier seen =
+    power_near(P, bar.op_guard_safe_elmos) + gd_own >= bar.op_guard_beat * enemy_power_near(P, bar.op_guard_safe_elmos)
+  with     gd_own: 1 = (power(U) if dist(pos(U), P) > bar.op_guard_safe_elmos; 0 otherwise)
